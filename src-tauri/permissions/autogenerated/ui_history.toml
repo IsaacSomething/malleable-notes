@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ui-history"
+description = "Enables the ui_history command without any pre-configured scope."
+commands.allow = ["ui_history"]
+
+[[permission]]
+identifier = "deny-ui-history"
+description = "Denies the ui_history command without any pre-configured scope."
+commands.deny = ["ui_history"]

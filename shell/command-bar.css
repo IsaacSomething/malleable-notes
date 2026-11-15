@@ -1,0 +1,164 @@
+/* The AI panel: a column docked to the left edge of the main window. Colours and type
+   come from appearance.css; these are the panel's own names for them. The accent is
+   plain ink: buttons are text-coloured, not blue. */
+:root {
+  --panel-border: var(--line);
+  --accent: var(--text);
+  --accent-soft: var(--hover);
+  --row: var(--raised);
+}
+html, body { background: var(--bg); font-size: 14px; line-height: 1.5; overflow: hidden; }
+.dock {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  background: var(--bg); border-right: 1px solid var(--line-strong);
+}
+.head {
+  /* The panel runs the full height of the window, so its header sits beside the title bar's logo
+     and menus and their bottom lines must meet. The title bar (titlebar.js) is 32px tall with its
+     1px line inside that, so this is 32px too (measured: 33px put the line one pixel lower), and the
+     line is mixed the same way the bar mixes its own (15% text over the background). */
+  flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px 0 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 15%, var(--bg)); font-size: 12.5px; color: var(--muted); user-select: none;
+}
+.status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.keys { white-space: nowrap; font-size: 12px; }
+.log { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 16px 14px; }
+.hint { color: var(--muted); font-size: 13px; }
+.hint ul { list-style: none; padding: 0; margin: 10px 0 0; }
+.hint li { padding: 7px 10px; margin: 0 -10px; border-radius: 8px; cursor: pointer; }
+.hint li:hover { background: var(--accent-soft); color: var(--text); }
+.msg { margin: 10px 0; white-space: pre-wrap; word-wrap: break-word; }
+.msg.user { font-weight: 600; }
+.msg.user::before { content: "You  "; color: var(--muted); font-weight: 500; font-size: 12px; }
+.msg.agent { color: var(--text); }
+.msg.thought { color: var(--muted); font-style: italic; font-size: 12.5px; max-height: 3.2em; overflow: hidden; }
+.msg.notice { color: var(--muted); font-size: 12.5px; }
+.msg.error { color: var(--bad); font-size: 13px; }
+.tool {
+  display: flex; align-items: center; gap: 8px; margin: 4px 0; padding: 5px 10px;
+  background: var(--row); border-radius: 7px; font-size: 12.5px; color: var(--muted);
+}
+.tool .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.tool .state { font-size: 12px; }
+.tool.completed .state { color: var(--ok); }
+.tool.failed .state { color: var(--bad); }
+.plan { margin: 8px 0; padding: 8px 12px; border-radius: 8px; background: var(--row); font-size: 12.5px; }
+.plan div { position: relative; padding-left: 18px; }
+.plan div::before { content: ""; position: absolute; left: 2px; top: 0.5em; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--muted); }
+.plan div.completed { color: var(--muted); text-decoration: line-through; }
+.plan div.completed::before { background: var(--ok); border-color: var(--ok); }
+.plan div.in_progress::before { border-color: var(--accent); background: linear-gradient(90deg, var(--accent) 50%, transparent 50%); }
+.permission { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; }
+.permission .title { font-weight: 600; margin-bottom: 8px; }
+.permission .detail { font: 12px var(--mono); color: var(--muted); max-height: 90px; overflow: auto; white-space: pre-wrap; margin-bottom: 8px; }
+.permission button { border: 0; border-radius: 7px; padding: 5px 12px; margin-right: 6px; cursor: pointer; background: var(--text); color: var(--bg); font-size: 13px; }
+.permission button.reject { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1px var(--panel-border); }
+.setup-card .detail { font: inherit; font-size: 13px; max-height: none; }
+.permission.answered { opacity: 0.55; }
+.permission.answered button { display: none; }
+.divider { border: 0; border-top: 1px solid var(--panel-border); margin: 14px 0 6px; }
+
+/* The composer sits at the bottom, like a chat box in a side bar. */
+.composer { flex: none; padding: 10px 14px 12px; border-top: 1px solid var(--panel-border); }
+#input {
+  display: block; width: 100%; resize: none; max-height: 200px; padding: 8px 10px;
+  border: 1px solid var(--line-strong); border-radius: 8px; outline: 0; background: var(--raised); color: var(--text);
+  font-size: 14px; line-height: 1.5;
+}
+#input:focus { border-color: var(--muted); }
+#input::placeholder { color: var(--muted); }
+.composer-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.send {
+  border: 0; border-radius: var(--radius); padding: 0 14px; height: 28px; background: var(--text); color: var(--bg);
+  font-size: 13px; font-weight: 500; cursor: pointer;
+}
+.send:disabled { opacity: 0.35; cursor: default; }
+.spacer { flex: 1; align-self: stretch; }
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.dot.ready { background: var(--ok); }
+.dot.busy, .dot.starting { background: var(--accent); animation: pulse 1s ease-in-out infinite; }
+.dot.error { background: var(--bad); }
+@keyframes pulse { 50% { opacity: 0.3; } }
+.link { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; padding: 0 4px; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.link:hover { color: var(--text); }
+kbd { font-size: 11px; padding: 1px 5px; border: 1px solid var(--panel-border); border-radius: 4px; }
+
+/* The drag handle on the panel's right edge. */
+.grip { position: absolute; top: 0; bottom: 0; right: 0; width: 7px; cursor: col-resize; z-index: 2; }
+.grip:hover, .grip.dragging { box-shadow: inset -2px 0 0 var(--muted); }
+
+/* The AI settings, shown in place of the conversation. The markup comes from ai-connect.js
+   (the same screens as the welcome flow), so these rules restyle its class names at panel size.
+   Everything is scoped to .settings because names like .status and .hint mean something else
+   in the conversation. Text-only, like the rest of the app: underlined words are buttons and
+   the one solid button is the main action. */
+.settings { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 8px; }
+.settings h1 { font-size: 15px; font-weight: 600; line-height: 1.3; margin: 0 0 6px; }
+.settings h2 { font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 22px 0 8px; }
+.settings .lead { font-size: 13px; color: var(--muted); margin: 0 0 14px; }
+.settings .muted { color: var(--muted); }
+.settings .small { font-size: 12.5px; }
+.settings .settings-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding-top: 14px; }
+.settings .settings-head h1 { margin: 0; }
+.settings .back { margin: 14px 0 10px; }
+
+.settings .btn { border: 1px solid var(--line-strong); background: transparent; border-radius: var(--radius); padding: 5px 14px; font-size: 13px; font-weight: 500; }
+.settings .btn:hover:not(:disabled) { background: var(--hover); }
+.settings .btn.primary, .settings .btn.primary:hover:not(:disabled) { background: var(--text); color: var(--bg); border-color: var(--text); }
+.settings .btn.primary:hover:not(:disabled) { opacity: 0.86; }
+.settings .btn:disabled { opacity: 0.45; cursor: default; }
+.settings .btn.small { border: 0; background: none; border-radius: 0; padding: 2px 0; font-size: 12.5px; font-weight: 400; white-space: nowrap; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.settings .btn.small:hover:not(:disabled) { background: none; text-decoration-color: currentColor; }
+.settings .btn.small.primary, .settings .btn.small.primary:hover:not(:disabled) { background: none; border: 0; color: var(--text); font-weight: 600; text-decoration-color: var(--text); opacity: 1; }
+.settings .btn.small.danger { color: var(--muted); }
+.settings .btn.small.danger:hover:not(:disabled) { color: var(--bad); }
+
+/* Rows: the AIs you have, what was found here, and the services you can add. */
+.settings .panel { padding: 12px 0; border-top: 1px solid var(--line); }
+.settings .panel:last-child { border-bottom: 1px solid var(--line); }
+.settings .row { display: flex; align-items: center; gap: 12px; }
+.settings .row .grow { flex: 1; min-width: 0; }
+.settings .row .title { font-weight: 600; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.settings .row .detail { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings .found .extra { margin-top: 10px; font-size: 13px; }
+.settings .badge { font: 400 11.5px var(--mono); color: var(--muted); }
+.settings .badge.ok { color: var(--ok); }
+.settings .badge.ok::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 1px 0; border-radius: 50%; background: currentColor; }
+.settings .badge.warn { color: var(--warn); }
+.settings .grid { display: flex; flex-direction: column; }
+.settings .tile { text-align: left; padding: 10px 0; border: 0; border-top: 1px solid var(--line); background: none; display: flex; flex-direction: column; gap: 2px; }
+.settings .tile:last-child { border-bottom: 1px solid var(--line); }
+.settings .tile .name { font-weight: 600; display: flex; align-items: baseline; gap: 8px; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; }
+.settings .tile:hover .name { text-decoration-color: var(--line-strong); }
+.settings .tile .sub { color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+.settings .skeleton { height: 44px; border-top: 1px solid var(--line); background: linear-gradient(90deg, transparent, var(--hover), transparent); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+/* Forms: a line to write on, not a box. */
+.settings .field { margin: 16px 0; }
+.settings .field > label { display: block; font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 3px; }
+.settings .hint { color: var(--muted); font-size: 12px; margin-top: 5px; }
+.settings .inline { display: flex; gap: 12px; align-items: center; }
+.settings select, .settings input[type="text"], .settings input[type="password"], .settings input[type="number"], .settings input:not([type]) {
+  width: 100%; padding: 6px 0; border: 0; border-bottom: 1px solid var(--line-strong); border-radius: 0; background: transparent; outline: 0; font-size: 14px;
+}
+.settings select option { background: var(--bg); color: var(--text); }
+.settings select:focus, .settings input:focus { border-bottom-color: var(--text); }
+.settings details { margin: 16px 0; }
+.settings summary { cursor: pointer; color: var(--muted); user-select: none; }
+.settings details[open] summary { margin-bottom: 2px; }
+.settings .check { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; }
+.settings .check input { margin-top: 5px; accent-color: var(--text); }
+.settings .note { margin: 16px 0; padding: 1px 0 1px 12px; border-left: 2px solid var(--line-strong); color: var(--muted); font-size: 12.5px; }
+.settings .actions { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: flex-end; gap: 14px; margin-top: 16px; padding: 16px 0 8px; background: linear-gradient(to top, var(--bg) 70%, transparent); }
+
+/* Messages: coloured text, nothing else. (.status is the header's text in the conversation.) */
+.settings .status { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; overflow: visible; text-overflow: clip; white-space: pre-wrap; font-size: 13px; color: var(--text); }
+.settings .status.busy { color: var(--muted); }
+.settings .status.ok { color: var(--ok); }
+.settings .status.bad { color: var(--bad); }
+.settings .status.warn { color: var(--warn); }
+.spinner { flex: none; width: 12px; height: 12px; margin-top: 4px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 5; max-width: calc(100% - 24px); background: var(--text); color: var(--bg); padding: 7px 14px; border-radius: var(--radius); font-size: 12.5px; }
+@media (prefers-reduced-motion: reduce) { .settings .skeleton, .spinner { animation: none; } }

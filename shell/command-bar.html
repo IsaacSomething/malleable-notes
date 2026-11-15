@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Panel</title>
+  <link rel="stylesheet" href="appearance.css">
+  <link rel="stylesheet" href="command-bar.css">
+  <script src="ai-connect.js" defer></script>
+  <script src="command-bar.js" defer></script>
+</head>
+<body>
+  <div class="dock">
+    <header class="head">
+      <span id="dot" class="dot idle"></span>
+      <span id="status" class="status">Agent idle</span>
+      <span id="stop-hint" class="keys" hidden><kbd>Esc</kbd> to stop</span>
+      <span class="spacer"></span>
+      <button id="close" class="link" title="Close the panel (Ctrl+K)">Close</button>
+    </header>
+    <main id="log" class="log">
+      <div class="hint" id="hint">
+        <p>Your AI edits this app's UI while you watch. Every change is saved, so <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> undoes it.</p>
+        <ul>
+          <li data-example>Add a Pomodoro timer to the header</li>
+          <li data-example>Turn the note list into a Kanban board with To do / Doing / Done columns</li>
+          <li data-example>Switch to a warm sepia theme with a serif font</li>
+        </ul>
+      </div>
+    </main>
+    <!-- The AI settings, shown in place of the conversation (see command-bar.js). -->
+    <section id="settings" class="settings" hidden>
+      <div id="settings-body"></div>
+    </section>
+    <footer class="composer">
+      <textarea id="input" rows="2" placeholder="Describe how this app should change…" autocomplete="off" spellcheck="false"></textarea>
+      <div class="composer-row">
+        <button id="new-session" class="link" title="Start a fresh conversation">New session</button>
+        <button id="ai-settings" class="link" title="Connect or switch the AI">AI settings</button>
+        <span class="spacer"></span>
+        <button id="send" class="send" title="Send (Enter)">Send</button>
+      </div>
+    </footer>
+    <div id="grip" class="grip" title="Drag to resize"></div>
+  </div>
+</body>
+</html>

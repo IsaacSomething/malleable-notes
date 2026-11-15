@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-command-bar-resize"
+description = "Enables the command_bar_resize command without any pre-configured scope."
+commands.allow = ["command_bar_resize"]
+
+[[permission]]
+identifier = "deny-command-bar-resize"
+description = "Denies the command_bar_resize command without any pre-configured scope."
+commands.deny = ["command_bar_resize"]

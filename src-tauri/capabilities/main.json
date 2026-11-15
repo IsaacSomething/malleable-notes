@@ -1,0 +1,27 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window",
+  "description": "The main window: the mutable, AI-written UI gets the data SDK, error reporting and escape-hatch commands. setup_call is also granted because the bundled setup page runs in this window, but the command itself refuses unless that page is showing (see onboarding.rs).",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:default",
+    "core:window:default",
+    "core:app:default",
+    "allow-items-list",
+    "allow-items-get",
+    "allow-items-upsert",
+    "allow-items-delete",
+    "allow-items-search",
+    "allow-ui-revert",
+    "allow-ui-reset-default",
+    "allow-ui-reload",
+    "allow-ui-ready",
+    "allow-report-ui-error",
+    "allow-command-bar-toggle",    "allow-dock-width",
+    "allow-app-status",
+    "allow-menu-action",
+    "allow-ui-history",
+    "allow-window-control",
+    "allow-setup-call"
+  ]
+}

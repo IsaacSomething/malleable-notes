@@ -1,0 +1,36 @@
+fn main() {
+    // The seed UI is embedded with include_dir!, which cargo does not track.
+    println!("cargo:rerun-if-changed=../default-ui");
+    println!("cargo:rerun-if-changed=../shell");
+    // Listing the app's commands in a manifest makes them subject to the
+    // capability files, so each window only gets the commands it needs.
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(&[
+            "items_list",
+            "items_get",
+            "items_upsert",
+            "items_delete",
+            "items_search",
+            "ui_revert",
+            "ui_reset_default",
+            "ui_reload",
+            "ui_ready",
+            "report_ui_error",
+            "command_bar_toggle",
+            "app_status",
+            "menu_action",
+            "ui_history",
+            "window_control",
+            "command_bar_hide",            "command_bar_resize",
+            "dock_width",
+            "acp_prompt",
+            "acp_cancel",
+            "acp_new_session",
+            "acp_permission_respond",
+            "acp_status",
+            "command_bar_take_prefill",
+            "setup_call",
+        ]),
+    ))
+    .expect("failed to run tauri-build");
+}

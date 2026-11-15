@@ -1,0 +1,58 @@
+[package]
+name = "malleable-notes"
+version = "0.1.0"
+description = "Local-first note app whose UI is rewritten at runtime by AI agents"
+edition = "2021"
+rust-version = "1.90"
+default-run = "malleable-notes"
+
+[lib]
+name = "malleable_notes_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "malleable-notes"
+path = "src/main.rs"
+
+[[bin]]
+name = "malleable-notes-mcp"
+path = "src/bin/malleable-notes-mcp.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }
+
+[dependencies]
+# "unstable" is Tauri's name for multiple web views in one window: the AI panel is a second
+# web view docked inside the main window (see command_bar.rs).
+tauri = { version = "2.12", features = ["devtools", "unstable"] }
+tauri-plugin-single-instance = "2.5"
+tauri-plugin-clipboard-manager = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.42", features = ["bundled"] }
+git2 = { version = "0.21", default-features = false }
+notify = "8.2"
+rmcp = { version = "3.10", features = ["server", "client", "macros", "transport-async-rw", "transport-streamable-http-server"] }
+agent-client-protocol = "5.3"
+interprocess = { version = "2.4", features = ["tokio"] }
+include_dir = "0.7"
+uuid = { version = "1", features = ["v4", "v7"] }
+dunce = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+futures = "0.3"
+reqwest = { version = "0.13", features = ["json", "stream"] }
+axum = "0.8"
+toml = "0.9"
+mime_guess = "2"
+percent-encoding = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "6"
+anyhow = "1"
+thiserror = "2"
+schemars = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"

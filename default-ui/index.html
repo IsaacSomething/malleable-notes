@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Notes</title>
+  <!-- Thin shell: keep it that way. Features live in features/<name>/ and are
+       described in FEATURES.md. -->
+  <link rel="stylesheet" href="core/theme.css">
+  <link rel="stylesheet" href="core/base.css">
+</head>
+<body>
+  <div id="app">
+    <header id="slot-header"></header>
+    <main id="slot-content"></main>
+    <footer id="slot-footer"></footer>
+    <div id="slot-overlay"></div>
+  </div>
+
+  <script src="core/features.js"></script>
+  <!-- One line per feature, in display order. Each registers itself into a slot. -->
+  <script src="features/notes/notes.js"></script>
+  <script src="features/status/status.js"></script>
+
+  <script defer src="vendor/alpine.min.js"></script>
+</body>
+</html>

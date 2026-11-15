@@ -1,0 +1,271 @@
+// Immutable bootstrap injected by the Rust core before any page script runs.
+// It provides the data and status SDKs, error telemetry for AI self-healing, state
+// preservation across hot reloads, and the escape-hatch keyboard shortcuts.
+(() => {
+  if (window.__MALLEABLE_BOOTSTRAP__) return;
+  Object.defineProperty(window, '__MALLEABLE_BOOTSTRAP__', { value: true });
+
+  const CONFIG = /*__MALLEABLE_CONFIG__*/ { hotkeys: {} };
+  const rawWarn = console.warn.bind(console);
+
+  // Tauri internals are captured lazily, so load order doesn't matter, and
+  // kept once found, so page code overwriting the global can't break us.
+  let internals = null;
+  const invoke = (cmd, args) => {
+    internals = internals || window.__TAURI_INTERNALS__;
+    if (!internals || typeof internals.invoke !== 'function') {
+      return Promise.reject(new Error('Tauri IPC is not available'));
+    }
+    return internals.invoke(cmd, args);
+  };
+
+  // 1. Data SDK. Frozen and non-writable so generated code can't clobber it.
+  const api = Object.freeze({
+    list: (filter = {}) => invoke('items_list', { filter }),
+    get: (id) => invoke('items_get', { id }),
+    upsert: (item) => invoke('items_upsert', { item }),
+    remove: (id) => invoke('items_delete', { id }),
+    search: (query) => invoke('items_search', { query: String(query ?? '') }),
+    revert: (steps = 1) => invoke('ui_revert', { steps }),
+  });
+  Object.defineProperty(window, 'notesApi', { value: api, writable: false, configurable: false });
+
+  // 1b. What the core knows that an interface may show (read-only): the AI's state
+  // and the last change an AI made to the UI. The status bar is built on this.
+  //   get() -> { ai: { state, agent, message }, last_ui_change: { summary, time } | null }
+  //   onChange(cb) calls cb now and whenever the status changes; returns a stop function.
+  //   openCommandBar() toggles the Ctrl+K bar.
+  // ai.state is one of: unconfigured | idle | starting | ready | busy | error.
+  const appStatus = Object.freeze({
+    get: () => invoke('app_status'),
+    onChange(cb) {
+      let last = '';
+      let stopped = false;
+      const tick = async () => {
+        if (stopped || document.visibilityState === 'hidden') return;
+        try {
+          const status = await invoke('app_status');
+          const key = JSON.stringify(status);
+          if (key !== last) {
+            last = key;
+            cb(status);
+          }
+        } catch (_) {}
+      };
+      const timer = setInterval(tick, 1500);
+      tick();
+      return () => {
+        stopped = true;
+        clearInterval(timer);
+      };
+    },
+    openCommandBar: () => invoke('command_bar_toggle'),
+  });
+  Object.defineProperty(window, 'appStatus', { value: appStatus, writable: false, configurable: false });
+
+  // 2. Transient UI state that survives hot reloads (sessionStorage).
+  const NS = 'malleable:state:';
+  const uiState = Object.freeze({
+    get(key, fallback = null) {
+      try {
+        const raw = sessionStorage.getItem(NS + key);
+        return raw === null ? fallback : JSON.parse(raw);
+      } catch (_) {
+        return fallback;
+      }
+    },
+    set(key, value) {
+      try {
+        if (value === undefined) sessionStorage.removeItem(NS + key);
+        else sessionStorage.setItem(NS + key, JSON.stringify(value));
+      } catch (_) {}
+    },
+  });
+  Object.defineProperty(window, 'uiState', { value: uiState, writable: false, configurable: false });
+
+  // Scroll positions of the page and of elements with an id or
+  // [data-preserve-scroll] are saved before unload and restored after load.
+  const SCROLL_KEY = '__scroll';
+  const scrollTargets = () =>
+    Array.from(document.querySelectorAll('[data-preserve-scroll], [id]')).filter(
+      (el) => el.scrollTop > 0 || el.scrollLeft > 0,
+    );
+  window.addEventListener('pagehide', () => {
+    const saved = { window: [window.scrollX, window.scrollY], elements: {} };
+    for (const el of scrollTargets()) {
+      const key = el.id ? '#' + el.id : el.getAttribute('data-preserve-scroll');
+      if (key) saved.elements[key] = [el.scrollLeft, el.scrollTop];
+    }
+    uiState.set(SCROLL_KEY, saved);
+  });
+  const restoreScroll = () => {
+    const saved = uiState.get(SCROLL_KEY);
+    if (!saved) return;
+    window.scrollTo(saved.window[0], saved.window[1]);
+    for (const [key, [x, y]] of Object.entries(saved.elements || {})) {
+      const el = key.startsWith('#')
+        ? document.getElementById(key.slice(1))
+        : document.querySelector(`[data-preserve-scroll="${CSS.escape(key)}"]`);
+      if (el) {
+        el.scrollLeft = x;
+        el.scrollTop = y;
+      }
+    }
+  };
+
+  // 3. Block WebRTC: data channels can reach the network around CSP.
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel']) {
+    try {
+      Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false });
+    } catch (_) {}
+  }
+
+  // 4. Error telemetry → runtime_errors.log → MCP tool results.
+  let reports = 0;
+  const report = (type, detail) => {
+    if (reports++ > 200) return;
+    invoke('report_ui_error', { payload: `[${type}] ${detail}` }).catch(() => {});
+  };
+  const short = (url) =>
+    String(url || '').replace(/(?:http:\/\/ui\.localhost|ui:\/\/localhost)\//g, '');
+  // Keep reports readable for an AI agent: short stacks, compact elements.
+  const trimStack = (s) => short(s).split('\n').slice(0, 4).join('\n');
+  const describeEl = (el) => {
+    const id = el.id ? '#' + el.id : '';
+    const cls = el.classList && el.classList.length ? '.' + Array.from(el.classList).slice(0, 3).join('.') : '';
+    return `<${el.tagName.toLowerCase()}${id}${cls}>`;
+  };
+  const fmt = (v) => {
+    if (v instanceof Error) return trimStack(v.stack || `${v.name}: ${v.message}`);
+    if (typeof Element !== 'undefined' && v instanceof Element) return describeEl(v);
+    if (typeof v === 'string') return short(v);
+    try {
+      return short(JSON.stringify(v));
+    } catch (_) {
+      return String(v);
+    }
+  };
+
+  window.addEventListener(
+    'error',
+    (e) => {
+      const t = e.target;
+      if (t && t !== window && (t.src || t.href)) {
+        report('ResourceError', `failed to load <${t.tagName.toLowerCase()}> ${short(t.src || t.href)}`);
+        return;
+      }
+      const where = e.filename ? ` (${short(e.filename)}:${e.lineno}:${e.colno})` : '';
+      const stack = e.error && e.error.stack ? `\n${trimStack(e.error.stack)}` : '';
+      report('RuntimeError', `${e.message}${where}${stack}`);
+    },
+    true,
+  );
+  window.addEventListener('unhandledrejection', (e) => report('UnhandledPromise', fmt(e.reason)));
+  document.addEventListener('securitypolicyviolation', (e) => {
+    report(
+      'CSPViolation',
+      `${e.effectiveDirective} blocked ${e.blockedURI || 'inline'} (the app is offline-only: vendor files locally, no network)`,
+    );
+  });
+  // Tauri's own transport notices are not UI bugs; don't send them to agents.
+  const IGNORED = [/^IPC custom protocol failed/];
+  for (const level of ['error', 'warn']) {
+    const original = console[level].bind(console);
+    console[level] = (...args) => {
+      original(...args);
+      const text = args.map(fmt).join(' ');
+      if (IGNORED.some((re) => re.test(text))) return;
+      report(level === 'error' ? 'ConsoleError' : 'ConsoleWarn', text);
+    };
+  }
+
+  // 5. Page-ready signal (used by MCP writes to know the reload finished).
+  window.addEventListener('load', () => {
+    restoreScroll();
+    invoke('ui_ready').catch(() => {});
+  });
+
+  // 5b. The AI panel is docked to the window's left edge, full height. The core
+  // says how many pixels it covers (--mn-dock; 0 while it is closed) and the page keeps
+  // its content out from under it with a left margin on <body>. The last value is cached
+  // for the session so a hot reload doesn't jump, then confirmed with the core.
+  const DOCK_KEY = 'malleable:dock';
+  const whenRoot = (fn) => {
+    if (document.documentElement) return fn(document.documentElement);
+    new MutationObserver((_, o) => {
+      if (document.documentElement) {
+        o.disconnect();
+        fn(document.documentElement);
+      }
+    }).observe(document, { childList: true });
+  };
+  const setDock = (px) => {
+    px = Math.max(0, Math.round(Number(px) || 0));
+    try {
+      sessionStorage.setItem(DOCK_KEY, String(px));
+    } catch (_) {}
+    whenRoot((html) => html.style.setProperty('--mn-dock', `${px}px`));
+  };
+  whenRoot((html) => {
+    const style = document.createElement('style');
+    style.textContent = 'html > body { margin-left: var(--mn-dock, 0px) !important; }';
+    html.append(style);
+  });
+  try {
+    setDock(sessionStorage.getItem(DOCK_KEY));
+  } catch (_) {
+    setDock(0);
+  }
+  Object.defineProperty(window, '__MALLEABLE_DOCK__', { value: setDock, writable: false, configurable: false });
+  const confirmDock = () => invoke('dock_width').then(setDock, () => {});
+  confirmDock();
+  window.addEventListener('DOMContentLoaded', confirmDock);
+
+  // 6. Escape-hatch shortcuts, handled before any page listener.
+  const parse = (spec) => {
+    if (!spec) return null;
+    const parts = String(spec).toLowerCase().split('+');
+    const key = parts.pop();
+    return {
+      key,
+      mod: parts.some((p) => ['cmdorctrl', 'commandorcontrol', 'ctrl', 'control', 'cmd', 'command', 'super', 'meta'].includes(p)),
+      shift: parts.includes('shift'),
+      alt: parts.includes('alt') || parts.includes('option'),
+    };
+  };
+  const matches = (e, hk) => {
+    if (!hk) return false;
+    const key = (e.key || '').toLowerCase();
+    const code = (e.code || '').toLowerCase().replace(/^key/, '');
+    return (
+      (key === hk.key || code === hk.key) &&
+      (e.ctrlKey || e.metaKey) === hk.mod &&
+      e.shiftKey === hk.shift &&
+      e.altKey === hk.alt
+    );
+  };
+  const hk = {
+    revert: parse(CONFIG.hotkeys.revert),
+    commandBar: parse(CONFIG.hotkeys.command_bar),
+    reload: parse(CONFIG.hotkeys.reload),
+  };
+  const editable = (el) =>
+    el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName));
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      let action = null;
+      // Inside text fields Ctrl+Shift+Z keeps its usual meaning (redo).
+      if (matches(e, hk.revert) && !editable(e.target)) action = 'ui_revert';
+      else if (matches(e, hk.commandBar)) action = 'command_bar_toggle';
+      else if (matches(e, hk.reload)) action = 'ui_reload';
+      if (!action) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      invoke(action, action === 'ui_revert' ? { steps: 1 } : {}).catch((err) =>
+        rawWarn(`[malleable] ${action} failed: ${fmt(err)}`),
+      );
+    },
+    true,
+  );
+})();

@@ -1,0 +1,45 @@
+/* Design tokens: restyle the whole app by changing these.
+   Each colour is written light-dark(<light>, <dark>), so both modes sit on one line.
+   The app puts data-appearance="light" | "dark" | "reading" on <html> when the user
+   has chosen a base look; with no attribute the page follows the system. "Reading"
+   is a third set of values, at the bottom. Dark is #2b2b2b to match the native menu bar. */
+:root {
+  color-scheme: light dark;
+  --bg-primary: light-dark(#ffffff, #2b2b2b);
+  --bg-surface: light-dark(#f6f6f7, #333333);
+  --bg-hover: light-dark(#f2f2f3, #353535);
+  --bg-active: light-dark(#ebebed, #3d3d3d);
+  --border: light-dark(#e6e6e8, #404040);
+  --text-primary: light-dark(#1b1b1d, #e8e8e8);
+  --text-muted: light-dark(#6c6c72, #9d9d9d);
+  --accent: light-dark(#1b1b1d, #e8e8e8);
+  --accent-contrast: light-dark(#ffffff, #2b2b2b);
+  --accent-soft: light-dark(rgba(27, 27, 29, 0.07), rgba(255, 255, 255, 0.08));
+  --danger: light-dark(#c4302b, #f0807a);
+  --ok: light-dark(#18794e, #5fc08d);
+  --radius: 8px;
+  --radius-sm: 6px;
+  --shadow: 0 1px 2px light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.3)), 0 8px 28px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.3));
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-text: var(--font-sans); /* what people read and write: note titles and bodies */
+  --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
+}
+
+:root[data-appearance="light"] { color-scheme: light; }
+:root[data-appearance="dark"] { color-scheme: dark; }
+:root[data-appearance="reading"] {
+  color-scheme: light;
+  --bg-primary: #f5f0e6;
+  --bg-surface: #ece5d6;
+  --bg-hover: #eee8da;
+  --bg-active: #e6dfcd;
+  --border: #ddd5c3;
+  --text-primary: #3a3126;
+  --text-muted: #6f6350;
+  --accent: #3a3126;
+  --accent-contrast: #f5f0e6;
+  --accent-soft: rgba(58, 49, 38, 0.08);
+  --danger: #a8402f;
+  --ok: #3f7a4f;
+  --font-text: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+}

@@ -1,0 +1,327 @@
+//! Shared application state and the UI operations used by IPC commands, the
+//! native menu and the MCP tools.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+
+use crate::ai::AiSettings;
+use crate::config::Config;
+use crate::db::Db;
+use crate::jail;
+use crate::nudges;
+use crate::paths::Paths;
+use crate::reload::{ReloadBus, Settled};
+use crate::snapshot::{CommitInfo, Snapshots};
+
+pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+const WRITABLE_EXTENSIONS: &[&str] = &[
+    "html", "htm", "css", "js", "mjs", "json", "svg", "md", "txt", "webmanifest",
+];
+const PROTECTED: &[&str] = &["index.html", "vendor/alpine.min.js"];
+
+pub type Hook = Arc<dyn Fn() + Send + Sync>;
+
+pub struct AppState {
+    pub paths: Paths,
+    pub config: Config,
+    /// Which AI the command bar uses (changes at runtime, unlike `config`).
+    pub ai: AiSettings,
+    pub db: Db,
+    pub snapshots: Arc<Snapshots>,
+    pub reload: Arc<ReloadBus>,
+    /// Called after the UI's git history changed (rebuilds the history menu).
+    pub on_ui_change: Hook,
+    throttle: Mutex<HashMap<&'static str, Instant>>,
+}
+
+impl AppState {
+    pub fn new(
+        paths: Paths,
+        config: Config,
+        db: Db,
+        snapshots: Arc<Snapshots>,
+        reload: Arc<ReloadBus>,
+        on_ui_change: Hook,
+    ) -> Self {
+        Self {
+            ai: AiSettings::new(&config, &paths),
+            paths,
+            config,
+            db,
+            snapshots,
+            reload,
+            on_ui_change,
+            throttle: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn ui_dir(&self) -> &Path {
+        &self.paths.ui_dir
+    }
+
+    /// Returns false if `action` already ran within `window`. Keyboard
+    /// shortcuts can arrive twice (menu accelerator and page handler).
+    pub fn throttle(&self, action: &'static str, window: Duration) -> bool {
+        let mut t = self.throttle.lock().unwrap();
+        let now = Instant::now();
+        if t.get(action).is_some_and(|last| now.duration_since(*last) < window) {
+            return false;
+        }
+        t.insert(action, now);
+        true
+    }
+
+    fn changed(&self) {
+        self.reload.request();
+        (self.on_ui_change)();
+    }
+
+    pub fn revert(&self, steps: usize) -> Result<CommitInfo> {
+        let info = self.snapshots.revert(steps)?;
+        self.changed();
+        Ok(info)
+    }
+
+    pub fn restore(&self, id: &str) -> Result<()> {
+        self.snapshots.restore(id)?;
+        self.changed();
+        Ok(())
+    }
+
+    pub fn reset_to_default(&self) -> Result<()> {
+        self.snapshots.reset_to_default()?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Install `core/features.js` into a UI that predates it, so "Tidy up" can
+    /// rely on the registry existing (a small model can't be trusted to
+    /// reproduce it from a description). One undoable commit; returns whether
+    /// anything was added.
+    pub fn ensure_feature_registry(&self) -> Result<bool> {
+        const REL: &str = "core/features.js";
+        let path = jail::resolve(self.ui_dir(), REL)?;
+        if path.exists() {
+            return Ok(false);
+        }
+        let file = crate::paths::DEFAULT_UI
+            .get_file(REL)
+            .context("the embedded default UI has no core/features.js")?;
+        let added = self.snapshots.with_lock(|s| {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, file.contents())?;
+            s.commit_locked("[app] Add the feature registry (core/features.js)")
+        })?;
+        if added.is_some() {
+            self.changed();
+        }
+        Ok(added.is_some())
+    }
+
+    pub fn read_file(&self, rel: &str) -> Result<String> {
+        let path = jail::resolve(self.ui_dir(), rel)?;
+        let bytes = std::fs::read(&path).with_context(|| format!("cannot read {rel}"))?;
+        if bytes.len() > MAX_FILE_BYTES {
+            bail!("{rel} is larger than 2 MB");
+        }
+        String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("{rel} is not UTF-8 text"))
+    }
+
+    fn check_writable(rel: &str, content: &str) -> Result<String> {
+        let norm = jail::normalize(rel)?;
+        let ext = norm.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+        match ext {
+            Some(e) if WRITABLE_EXTENSIONS.contains(&e.as_str()) => {}
+            _ => bail!(
+                "only text files can be written ({}); got {rel:?}",
+                WRITABLE_EXTENSIONS.join(", ")
+            ),
+        }
+        if content.len() > MAX_FILE_BYTES {
+            bail!("content is larger than 2 MB");
+        }
+        Ok(norm)
+    }
+
+    /// Write a file, commit it with `summary`, reload and report what the
+    /// reloaded page logged.
+    pub async fn write_file(
+        &self,
+        rel: &str,
+        content: &str,
+        summary: &str,
+        session: &str,
+    ) -> Result<String> {
+        let norm = Self::check_writable(rel, content)?;
+        let after = Instant::now();
+        let commit = self.snapshots.with_lock(|s| {
+            let path = jail::resolve(self.ui_dir(), &norm)?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, content)?;
+            s.commit_agent_locked(summary, session)
+        })?;
+        let Some(oid) = commit else {
+            return Ok(format!("No changes: {norm} already had this content."));
+        };
+        self.changed();
+        let settled = self.reload.await_settled(after).await;
+        let mut out = describe(&format!("Wrote {norm}"), &oid.to_string(), &settled);
+        out.push_str(&nudges::render(&nudges::check(self.ui_dir(), &norm)));
+        Ok(out)
+    }
+
+    /// Replace exactly one occurrence of `search` with `replace`.
+    pub async fn patch_file(
+        &self,
+        rel: &str,
+        search: &str,
+        replace: &str,
+        summary: &str,
+        session: &str,
+    ) -> Result<String> {
+        if search.is_empty() {
+            bail!("search must not be empty");
+        }
+        let current = self.read_file(rel)?;
+        let updated = apply_patch(&current, search, replace)
+            .map_err(|why| anyhow::anyhow!("{why} in {rel}"))?;
+        self.write_file(rel, &updated, summary, session).await
+    }
+
+    pub async fn delete_file(&self, rel: &str, session: &str) -> Result<String> {
+        let norm = jail::normalize(rel)?;
+        if PROTECTED.iter().any(|p| p.eq_ignore_ascii_case(&norm)) {
+            bail!("{norm} is required by the app and cannot be deleted (rewrite it instead)");
+        }
+        let after = Instant::now();
+        let commit = self.snapshots.with_lock(|s| {
+            let path = jail::resolve(self.ui_dir(), &norm)?;
+            if !path.is_file() {
+                bail!("{norm} does not exist or is not a file");
+            }
+            std::fs::remove_file(&path)?;
+            // Don't leave empty folders behind (git doesn't track them, and a
+            // leftover `features/<name>/` would look like a live feature).
+            let mut dir = path.parent().map(Path::to_path_buf);
+            for _ in 0..norm.matches('/').count() {
+                let Some(d) = dir else { break };
+                if std::fs::remove_dir(&d).is_err() {
+                    break; // not empty
+                }
+                dir = d.parent().map(Path::to_path_buf);
+            }
+            s.commit_agent_locked(&format!("Delete {norm}"), session)
+        })?;
+        let oid = commit.map(|o| o.to_string()).unwrap_or_default();
+        self.changed();
+        let settled = self.reload.await_settled(after).await;
+        let mut out = describe(&format!("Deleted {norm}"), &oid, &settled);
+        out.push_str(&nudges::render(&nudges::check(self.ui_dir(), &norm)));
+        Ok(out)
+    }
+
+    pub async fn revert_and_settle(&self, steps: usize) -> Result<String> {
+        let after = Instant::now();
+        let info = self.revert(steps)?;
+        let settled = self.reload.await_settled(after).await;
+        Ok(describe(
+            &format!("Reverted {steps} step(s); now at \"{}\"", info.summary),
+            &info.id,
+            &settled,
+        ))
+    }
+}
+
+/// Replace the single occurrence of `search`. If the file uses CRLF line
+/// endings and the agent sent LF (or vice versa), match with the file's
+/// line endings instead of failing.
+pub fn apply_patch(current: &str, search: &str, replace: &str) -> Result<String, String> {
+    let try_once = |s: &str, r: &str| -> Result<Option<String>, String> {
+        match current.matches(s).count() {
+            0 => Ok(None),
+            1 => Ok(Some(current.replacen(s, r, 1))),
+            n => Err(format!(
+                "search text occurs {n} times; include more surrounding context so it is unique"
+            )),
+        }
+    };
+    if let Some(out) = try_once(search, replace)? {
+        return Ok(out);
+    }
+    let lf = |t: &str| t.replace("\r\n", "\n");
+    let (s, r) = if current.contains("\r\n") {
+        (lf(search).replace('\n', "\r\n"), lf(replace).replace('\n', "\r\n"))
+    } else {
+        (lf(search), lf(replace))
+    };
+    if s != search {
+        if let Some(out) = try_once(&s, &r)? {
+            return Ok(out);
+        }
+    }
+    Err("search text not found; read the file again and copy the exact text".into())
+}
+
+fn describe(what: &str, commit: &str, settled: &Settled) -> String {
+    let short = &commit[..commit.len().min(8)];
+    let head = if short.is_empty() {
+        what.to_string()
+    } else {
+        format!("{what} (commit {short})")
+    };
+    if settled.timed_out {
+        let mut s = format!(
+            "{head}, but the UI did not finish loading within 3 s. Look for an infinite loop or a blocking script."
+        );
+        if !settled.errors.is_empty() {
+            s.push_str("\nErrors captured so far:\n");
+            s.push_str(&settled.errors.join("\n"));
+        }
+        return s;
+    }
+    if settled.errors.is_empty() {
+        return format!("Success: UI reloaded cleanly. {head}.");
+    }
+    // Earliest errors come first; they are usually the root cause.
+    const SHOWN: usize = 12;
+    let mut s = format!(
+        "{head}. ACTION REQUIRED: the reloaded UI reported {} error(s). Fix them before finishing (the first one is usually the root cause):\n{}",
+        settled.errors.len(),
+        settled.errors.iter().take(SHOWN).cloned().collect::<Vec<_>>().join("\n")
+    );
+    if settled.errors.len() > SHOWN {
+        s.push_str(&format!(
+            "\n… {} more (see ui_get_errors).",
+            settled.errors.len() - SHOWN
+        ));
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_patch;
+
+    #[test]
+    fn patch_exact_unique_and_line_endings() {
+        assert_eq!(apply_patch("a b c", "b", "X").unwrap(), "a X c");
+        assert!(apply_patch("b b", "b", "X").unwrap_err().contains("2 times"));
+        assert!(apply_patch("abc", "zzz", "X").unwrap_err().contains("not found"));
+        // CRLF file, LF search/replace.
+        let crlf = "one\r\ntwo\r\nthree\r\n";
+        assert_eq!(
+            apply_patch(crlf, "one\ntwo", "uno\ndos").unwrap(),
+            "uno\r\ndos\r\nthree\r\n"
+        );
+        // LF file, CRLF search.
+        assert_eq!(apply_patch("one\ntwo\n", "one\r\ntwo", "x").unwrap(), "x\n");
+    }
+}

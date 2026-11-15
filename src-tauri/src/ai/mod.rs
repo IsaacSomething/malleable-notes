@@ -1,0 +1,792 @@
+//! AI provider settings: which AI the Ctrl+K bar talks to and how to reach it.
+//!
+//! Two kinds of provider exist:
+//! * **CLI agents** (`config.agent.presets`): a coding agent run as a
+//!   subprocess over the Agent Client Protocol (Claude Code, Gemini CLI, …).
+//! * **API providers** (`config.agent.apis`): any service that speaks the
+//!   OpenAI `chat/completions` API: Ollama, LM Studio, OpenAI, OpenRouter, …
+//!   The app drives those itself (see [`chat`]).
+//!
+//! Settings can change at runtime (the setup window edits them), so this is a
+//! small store with interior mutability that writes `config.toml` and
+//! `secrets.toml` back. API keys only ever live in `secrets.toml` (or an
+//! environment variable) and are never sent to any window.
+
+pub mod chat;
+pub mod probe;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::config::{
+    valid_provider_name, AgentConfig, AgentPreset, Appearance, ApiProvider, Config, Protocol,
+    BUILTIN_PRESETS, DEFAULT_OLLAMA_CONTEXT,
+};
+use crate::paths::Paths;
+
+/// A ready-to-use API provider, with its key resolved.
+#[derive(Debug, Clone)]
+pub struct ResolvedApi {
+    pub name: String,
+    pub label: String,
+    pub base_url: String,
+    pub model: String,
+    pub protocol: Protocol,
+    /// Context window to request (Ollama only); never 0.
+    pub context_length: u32,
+    pub api_key: Option<String>,
+}
+
+/// The provider the command bar is currently set to use.
+#[derive(Debug, Clone)]
+pub enum Active {
+    Cli { name: String, preset: AgentPreset },
+    Api(ResolvedApi),
+}
+
+impl Active {
+    /// What the status line shows, for example "Claude Code" or "Ollama · qwen3".
+    pub fn label(&self) -> String {
+        match self {
+            Active::Cli { name, .. } => cli_label(name),
+            Active::Api(a) => {
+                if a.model.is_empty() {
+                    a.label.clone()
+                } else {
+                    format!("{} · {}", a.label, a.model)
+                }
+            }
+        }
+    }
+}
+
+pub fn cli_label(name: &str) -> String {
+    match name {
+        "claude" => "Claude Code".into(),
+        "gemini" => "Gemini CLI".into(),
+        "codex" => "Codex CLI".into(),
+        other => other.into(),
+    }
+}
+
+/// A one-click starting point shown in the setup window.
+#[derive(Debug, Serialize)]
+pub struct Template {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub blurb: &'static str,
+    pub base_url: &'static str,
+    /// "openai" or "ollama" (see [`Protocol`]).
+    pub protocol: &'static str,
+    /// Runs on this computer; nothing leaves it.
+    pub local: bool,
+    pub needs_key: bool,
+    /// Environment variable people commonly keep this key in.
+    pub key_env: &'static str,
+    /// Where to create a key (opened in the system browser).
+    pub key_url: &'static str,
+    pub model_hint: &'static str,
+}
+
+pub const TEMPLATES: &[Template] = &[
+    Template {
+        id: "ollama",
+        label: "Ollama",
+        blurb: "Models running on this computer. Free and private.",
+        base_url: "http://localhost:11434",
+        protocol: "ollama",
+        local: true,
+        needs_key: false,
+        key_env: "",
+        key_url: "",
+        model_hint: "",
+    },
+    Template {
+        id: "lmstudio",
+        label: "LM Studio",
+        blurb: "Local models served by LM Studio. Free and private.",
+        base_url: "http://localhost:1234/v1",
+        protocol: "openai",
+        local: true,
+        needs_key: false,
+        key_env: "",
+        key_url: "",
+        model_hint: "",
+    },
+    Template {
+        id: "openai",
+        label: "OpenAI",
+        blurb: "GPT models with your OpenAI API key.",
+        base_url: "https://api.openai.com/v1",
+        protocol: "openai",
+        local: false,
+        needs_key: true,
+        key_env: "OPENAI_API_KEY",
+        key_url: "https://platform.openai.com/api-keys",
+        model_hint: "",
+    },
+    Template {
+        id: "anthropic",
+        label: "Anthropic",
+        blurb: "Claude models with your Anthropic API key.",
+        base_url: "https://api.anthropic.com/v1",
+        protocol: "openai",
+        local: false,
+        needs_key: true,
+        key_env: "ANTHROPIC_API_KEY",
+        key_url: "https://console.anthropic.com/settings/keys",
+        model_hint: "claude-sonnet-5-5",
+    },
+    Template {
+        id: "gemini",
+        label: "Google Gemini",
+        blurb: "Gemini models with a Google AI Studio key.",
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        protocol: "openai",
+        local: false,
+        needs_key: true,
+        key_env: "GEMINI_API_KEY",
+        key_url: "https://aistudio.google.com/apikey",
+        model_hint: "",
+    },
+    Template {
+        id: "openrouter",
+        label: "OpenRouter",
+        blurb: "One key for hundreds of models from many labs.",
+        base_url: "https://openrouter.ai/api/v1",
+        protocol: "openai",
+        local: false,
+        needs_key: true,
+        key_env: "OPENROUTER_API_KEY",
+        key_url: "https://openrouter.ai/keys",
+        model_hint: "",
+    },
+    Template {
+        id: "groq",
+        label: "Groq",
+        blurb: "Very fast hosted open models.",
+        base_url: "https://api.groq.com/openai/v1",
+        protocol: "openai",
+        local: false,
+        needs_key: true,
+        key_env: "GROQ_API_KEY",
+        key_url: "https://console.groq.com/keys",
+        model_hint: "",
+    },
+];
+
+/// Pages (besides each provider's "get a key" page) the setup window may open.
+const EXTRA_EXTERNAL_URLS: &[&str] = &["https://ollama.com/download", "https://lmstudio.ai"];
+
+/// URLs the setup window may ask the app to open in the browser. Only these
+/// exact addresses: the page can't make the app open anything else.
+pub fn is_allowed_external_url(url: &str) -> bool {
+    EXTRA_EXTERNAL_URLS.contains(&url)
+        || TEMPLATES.iter().any(|t| !t.key_url.is_empty() && t.key_url == url)
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProviderView {
+    pub name: String,
+    /// "api" or "cli".
+    pub kind: &'static str,
+    pub label: String,
+    /// One line for humans: the URL and model, or the command.
+    pub detail: String,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub protocol: Option<Protocol>,
+    pub context_length: Option<u32>,
+    pub has_key: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Overview {
+    pub welcome_done: bool,
+    pub active: Option<String>,
+    pub providers: Vec<ProviderView>,
+    pub templates: &'static [Template],
+}
+
+/// What the setup window sends to add or change a provider.
+#[derive(Debug, Deserialize)]
+pub struct SaveInput {
+    pub name: String,
+    /// "api" or "cli".
+    pub kind: String,
+    pub label: Option<String>,
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+    /// "openai" (default) or "ollama".
+    pub protocol: Option<String>,
+    /// Ollama context window in tokens; 0 or missing means the default.
+    pub context_length: Option<u32>,
+    /// Empty or missing keeps the stored key.
+    pub api_key: Option<String>,
+    pub api_key_env: Option<String>,
+    pub command: Option<String>,
+    pub args: Option<Vec<String>>,
+    pub activate: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SecretsFile {
+    #[serde(default)]
+    keys: BTreeMap<String, String>,
+}
+
+struct Inner {
+    welcome_done: bool,
+    appearance: Appearance,
+    agent: AgentConfig,
+    keys: BTreeMap<String, String>,
+}
+
+pub struct AiSettings {
+    config_path: PathBuf,
+    secrets_path: PathBuf,
+    inner: RwLock<Inner>,
+}
+
+fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.file_name().is_some_and(|n| n == "secrets.toml") {
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// Trim and drop a trailing slash so `base_url + "/chat/completions"` is right.
+pub fn normalize_base_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_string()
+}
+
+/// Like [`normalize_base_url`], and for Ollama's native protocol also drop a
+/// pasted `/v1` suffix (its native API lives at the server root).
+pub fn normalize_for(protocol: Protocol, url: &str) -> String {
+    let url = normalize_base_url(url);
+    match protocol {
+        Protocol::Ollama => url.strip_suffix("/v1").map(str::to_string).unwrap_or(url),
+        Protocol::Openai => url,
+    }
+}
+
+/// Parse the protocol name sent by the setup window.
+pub fn parse_protocol(name: Option<&str>) -> Result<Protocol> {
+    match name.map(str::trim).filter(|n| !n.is_empty()) {
+        None | Some("openai") => Ok(Protocol::Openai),
+        Some("ollama") => Ok(Protocol::Ollama),
+        Some(other) => bail!("unknown protocol {other:?}"),
+    }
+}
+
+impl AiSettings {
+    pub fn new(config: &Config, paths: &Paths) -> Self {
+        let keys = std::fs::read_to_string(&paths.secrets_path)
+            .ok()
+            .and_then(|t| toml::from_str::<SecretsFile>(&t).ok())
+            .map(|s| s.keys)
+            .unwrap_or_default();
+        Self {
+            config_path: paths.config_path.clone(),
+            secrets_path: paths.secrets_path.clone(),
+            inner: RwLock::new(Inner {
+                welcome_done: config.welcome_done,
+                appearance: config.appearance,
+                agent: config.agent.clone(),
+                keys,
+            }),
+        }
+    }
+
+    pub fn welcome_done(&self) -> bool {
+        self.inner.read().unwrap().welcome_done
+    }
+
+    /// The base look. It lives here, not in `AppState::config`, because this
+    /// store is the one writer of `config.toml` while the app runs.
+    pub fn appearance(&self) -> Appearance {
+        self.inner.read().unwrap().appearance
+    }
+
+    pub fn set_appearance(&self, appearance: Appearance) -> Result<()> {
+        let mut inner = self.inner.write().unwrap();
+        if inner.appearance == appearance {
+            return Ok(());
+        }
+        inner.appearance = appearance;
+        self.persist(&inner)
+    }
+
+    /// Back to a first launch: the welcome flow shows again and the look
+    /// follows the system. With `forget_ai`, saved AI connections, custom
+    /// agents and API keys go too (the approval setting is kept).
+    pub fn start_over(&self, forget_ai: bool) -> Result<()> {
+        let mut inner = self.inner.write().unwrap();
+        inner.welcome_done = false;
+        inner.appearance = Appearance::System;
+        if forget_ai {
+            let keep = inner.agent.auto_approve_app_tools;
+            inner.agent = AgentConfig::default();
+            inner.agent.auto_approve_app_tools = keep;
+            inner.keys.clear();
+        }
+        self.persist(&inner)
+    }
+
+    pub fn auto_approve_app_tools(&self) -> bool {
+        self.inner.read().unwrap().agent.auto_approve_app_tools
+    }
+
+    pub fn set_welcome_done(&self, done: bool) -> Result<()> {
+        let mut inner = self.inner.write().unwrap();
+        if inner.welcome_done == done {
+            return Ok(());
+        }
+        inner.welcome_done = done;
+        self.persist(&inner)
+    }
+
+    /// Resolve the stored key for provider `name`, falling back to the
+    /// environment variable it names.
+    fn key_for(inner: &Inner, name: &str, provider: &ApiProvider) -> Option<String> {
+        if let Some(k) = inner.keys.get(name).filter(|k| !k.trim().is_empty()) {
+            return Some(k.trim().to_string());
+        }
+        provider
+            .api_key_env
+            .as_deref()
+            .and_then(|var| std::env::var(var).ok())
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+    }
+
+    /// The key to use for a connection test: the one typed in, else the
+    /// stored one for `name`, else the named environment variable.
+    pub fn key_for_test(
+        &self,
+        name: Option<&str>,
+        typed: Option<&str>,
+        env: Option<&str>,
+    ) -> Option<String> {
+        if let Some(k) = typed.map(str::trim).filter(|k| !k.is_empty()) {
+            return Some(k.to_string());
+        }
+        let inner = self.inner.read().unwrap();
+        if let Some(k) = name
+            .and_then(|n| inner.keys.get(n))
+            .filter(|k| !k.trim().is_empty())
+        {
+            return Some(k.trim().to_string());
+        }
+        env.and_then(|var| std::env::var(var).ok())
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+    }
+
+    pub fn active(&self) -> Option<Active> {
+        let inner = self.inner.read().unwrap();
+        let name = inner.agent.preset.as_str();
+        if let Some(api) = inner.agent.apis.get(name) {
+            return Some(Active::Api(ResolvedApi {
+                name: name.to_string(),
+                label: if api.label.is_empty() { name.to_string() } else { api.label.clone() },
+                base_url: api.base_url.clone(),
+                model: api.model.clone(),
+                protocol: api.protocol,
+                context_length: if api.context_length == 0 {
+                    DEFAULT_OLLAMA_CONTEXT
+                } else {
+                    api.context_length
+                },
+                api_key: Self::key_for(&inner, name, api),
+            }));
+        }
+        inner.agent.presets.get(name).map(|p| Active::Cli {
+            name: name.to_string(),
+            preset: p.clone(),
+        })
+    }
+
+    pub fn overview(&self) -> Overview {
+        let inner = self.inner.read().unwrap();
+        let active = inner.agent.preset.clone();
+        let mut providers = Vec::new();
+        for (name, api) in &inner.agent.apis {
+            providers.push(ProviderView {
+                name: name.clone(),
+                kind: "api",
+                label: if api.label.is_empty() { name.clone() } else { api.label.clone() },
+                detail: format!("{} · {}", api.base_url, if api.model.is_empty() { "no model chosen" } else { &api.model }),
+                model: Some(api.model.clone()),
+                base_url: Some(api.base_url.clone()),
+                protocol: Some(api.protocol),
+                context_length: Some(api.context_length),
+                has_key: Self::key_for(&inner, name, api).is_some(),
+                active: *name == active,
+            });
+        }
+        // The three built-in command-line agents are offered by detection;
+        // list one here only once it is in use, plus any custom agents.
+        for (name, preset) in &inner.agent.presets {
+            let builtin = BUILTIN_PRESETS.contains(&name.as_str());
+            if builtin && *name != active {
+                continue;
+            }
+            providers.push(ProviderView {
+                name: name.clone(),
+                kind: "cli",
+                label: cli_label(name),
+                detail: format!("{} {}", preset.command, preset.args.join(" ")).trim().to_string(),
+                model: None,
+                base_url: None,
+                protocol: None,
+                context_length: None,
+                has_key: false,
+                active: *name == active,
+            });
+        }
+        Overview {
+            welcome_done: inner.welcome_done,
+            active: (!active.is_empty()).then_some(active),
+            providers,
+            templates: TEMPLATES,
+        }
+    }
+
+    pub fn save(&self, input: SaveInput) -> Result<()> {
+        let name = input.name.trim().to_string();
+        if !valid_provider_name(&name) {
+            bail!("the name {name:?} is not allowed (use lowercase letters, digits, - and _)");
+        }
+        let mut inner = self.inner.write().unwrap();
+        match input.kind.as_str() {
+            "api" => {
+                if inner.agent.presets.contains_key(&name) {
+                    bail!("{name:?} is already the name of a command-line agent; pick another name");
+                }
+                let protocol = parse_protocol(input.protocol.as_deref())?;
+                let base_url = normalize_for(protocol, input.base_url.as_deref().unwrap_or(""));
+                if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+                    bail!("the address must start with http:// or https://");
+                }
+                let model = input.model.as_deref().unwrap_or("").trim().to_string();
+                if model.is_empty() {
+                    bail!("choose a model first");
+                }
+                let existing = inner.agent.apis.get(&name).cloned().unwrap_or_default();
+                let label = input
+                    .label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| if existing.label.is_empty() { name.clone() } else { existing.label });
+                let env = input
+                    .api_key_env
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .map(str::to_string);
+                let context_length = match input.context_length {
+                    Some(n) if n != 0 && !(2048..=1_048_576).contains(&n) => {
+                        bail!("the context window must be between 2048 and 1048576 tokens")
+                    }
+                    Some(n) => n,
+                    None => 0,
+                };
+                inner.agent.apis.insert(
+                    name.clone(),
+                    ApiProvider { label, base_url, model, protocol, context_length, api_key_env: env },
+                );
+                if let Some(key) = input.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+                    inner.keys.insert(name.clone(), key.to_string());
+                }
+            }
+            "cli" => {
+                if inner.agent.apis.contains_key(&name) {
+                    bail!("{name:?} is already the name of an API provider; pick another name");
+                }
+                if let Some(command) = input.command.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                    inner.agent.presets.insert(
+                        name.clone(),
+                        AgentPreset {
+                            command: command.to_string(),
+                            args: input.args.unwrap_or_default(),
+                            env: BTreeMap::new(),
+                        },
+                    );
+                } else if !inner.agent.presets.contains_key(&name) {
+                    bail!("enter the command that starts the agent");
+                }
+            }
+            other => bail!("unknown provider kind {other:?}"),
+        }
+        if input.activate {
+            inner.agent.preset = name;
+        }
+        self.persist(&inner)
+    }
+
+    pub fn remove(&self, name: &str) -> Result<()> {
+        let mut inner = self.inner.write().unwrap();
+        let had_api = inner.agent.apis.remove(name).is_some();
+        inner.keys.remove(name);
+        // Built-in agents can't be removed (they are re-added from defaults);
+        // custom ones can.
+        let had_cli = !BUILTIN_PRESETS.contains(&name) && inner.agent.presets.remove(name).is_some();
+        if !had_api && !had_cli && !BUILTIN_PRESETS.contains(&name) {
+            bail!("there is no provider called {name:?}");
+        }
+        if inner.agent.preset == name {
+            inner.agent.preset.clear();
+        }
+        self.persist(&inner)
+    }
+
+    pub fn set_active(&self, name: &str) -> Result<()> {
+        let mut inner = self.inner.write().unwrap();
+        if !inner.agent.apis.contains_key(name) && !inner.agent.presets.contains_key(name) {
+            bail!("there is no provider called {name:?}");
+        }
+        inner.agent.preset = name.to_string();
+        self.persist(&inner)
+    }
+
+    /// Write `config.toml` (re-reading it first so edits made by hand to other
+    /// sections survive) and `secrets.toml`.
+    fn persist(&self, inner: &Inner) -> Result<()> {
+        let mut cfg = if self.config_path.exists() {
+            Config::load_or_create(&self.config_path).unwrap_or_default()
+        } else {
+            Config::default()
+        };
+        cfg.welcome_done = inner.welcome_done;
+        cfg.appearance = inner.appearance;
+        cfg.agent = inner.agent.clone();
+        write_atomic(&self.config_path, &cfg.to_toml()?)?;
+        let secrets = SecretsFile { keys: inner.keys.clone() };
+        let body = toml::to_string_pretty(&secrets)?;
+        write_atomic(
+            &self.secrets_path,
+            &format!("# API keys for Malleable Notes AI providers. Keep this file private.\n\n{body}"),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> (AiSettings, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let cfg = Config::default();
+        (AiSettings::new(&cfg, &paths), dir)
+    }
+
+    fn api(name: &str, key: Option<&str>, activate: bool) -> SaveInput {
+        SaveInput {
+            name: name.into(),
+            kind: "api".into(),
+            label: Some("Ollama".into()),
+            base_url: Some("http://localhost:11434/v1/".into()),
+            model: Some("qwen3".into()),
+            protocol: None,
+            context_length: None,
+            api_key: key.map(str::to_string),
+            api_key_env: None,
+            command: None,
+            args: None,
+            activate,
+        }
+    }
+
+    #[test]
+    fn fresh_install_has_no_active_provider() {
+        let (ai, _d) = settings();
+        assert!(ai.active().is_none());
+        assert!(!ai.welcome_done());
+        let o = ai.overview();
+        assert!(o.active.is_none());
+        assert!(o.providers.is_empty(), "built-in CLIs are offered by detection, not listed");
+    }
+
+    #[test]
+    fn appearance_is_saved_and_survives_other_settings_writes() {
+        let (ai, dir) = settings();
+        assert_eq!(ai.appearance(), Appearance::System);
+        ai.set_appearance(Appearance::Dark).unwrap();
+        // Saving a provider rewrites config.toml; the look must not be lost.
+        ai.save(api("ollama", None, true)).unwrap();
+        let paths = Paths::at(dir.path());
+        let cfg = Config::load_or_create(&paths.config_path).unwrap();
+        assert_eq!(cfg.appearance, Appearance::Dark);
+        assert_eq!(AiSettings::new(&cfg, &paths).appearance(), Appearance::Dark);
+    }
+
+    #[test]
+    fn start_over_returns_to_a_first_launch_and_forgets_the_ai_only_when_asked() {
+        let (ai, dir) = settings();
+        ai.set_welcome_done(true).unwrap();
+        ai.set_appearance(Appearance::Reading).unwrap();
+        ai.save(api("ollama", Some("sk-secret-123"), true)).unwrap();
+
+        // Keep the AI: only the first-run state and the look are reset.
+        ai.start_over(false).unwrap();
+        assert!(!ai.welcome_done());
+        assert_eq!(ai.appearance(), Appearance::System);
+        assert!(ai.active().is_some(), "the AI connection stays");
+
+        // Forget the AI too: connection and key are gone, from disk as well.
+        ai.start_over(true).unwrap();
+        assert!(ai.active().is_none());
+        assert!(ai.overview().providers.is_empty());
+        let secrets = std::fs::read_to_string(dir.path().join("secrets.toml")).unwrap();
+        assert!(!secrets.contains("sk-secret-123"));
+        let paths = Paths::at(dir.path());
+        let cfg = Config::load_or_create(&paths.config_path).unwrap();
+        assert!(!cfg.welcome_done);
+        assert_eq!(cfg.agent.preset, "");
+        assert!(cfg.agent.apis.is_empty());
+    }
+
+    #[test]
+    fn save_activate_and_reload_from_disk() {
+        let (ai, dir) = settings();
+        ai.save(api("ollama", None, true)).unwrap();
+        let Some(Active::Api(a)) = ai.active() else { panic!("expected an API provider") };
+        assert_eq!(a.base_url, "http://localhost:11434/v1", "trailing slash trimmed");
+        assert_eq!(a.model, "qwen3");
+        assert_eq!(a.api_key, None);
+
+        // A new process reads the same settings back.
+        let paths = Paths::at(dir.path());
+        let cfg = Config::load_or_create(&paths.config_path).unwrap();
+        let again = AiSettings::new(&cfg, &paths);
+        assert_eq!(again.overview().active.as_deref(), Some("ollama"));
+    }
+
+    #[test]
+    fn keys_are_stored_apart_from_config_and_never_listed() {
+        let (ai, dir) = settings();
+        ai.save(api("ollama", Some("sk-secret-123"), true)).unwrap();
+        let config = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(!config.contains("sk-secret-123"));
+        let secrets = std::fs::read_to_string(dir.path().join("secrets.toml")).unwrap();
+        assert!(secrets.contains("sk-secret-123"));
+        let overview = serde_json::to_string(&ai.overview()).unwrap();
+        assert!(!overview.contains("sk-secret-123"));
+        assert!(ai.overview().providers[0].has_key);
+
+        // Saving again without a key keeps the stored one.
+        ai.save(api("ollama", None, false)).unwrap();
+        let Some(Active::Api(a)) = ai.active() else { panic!() };
+        assert_eq!(a.api_key.as_deref(), Some("sk-secret-123"));
+
+        // Removing the provider removes its key and deselects it.
+        ai.remove("ollama").unwrap();
+        assert!(ai.active().is_none());
+        let secrets = std::fs::read_to_string(dir.path().join("secrets.toml")).unwrap();
+        assert!(!secrets.contains("sk-secret-123"));
+    }
+
+    #[test]
+    fn env_var_keys_are_resolved_lazily() {
+        let (ai, _d) = settings();
+        std::env::set_var("MN_TEST_KEY_VAR", " from-env ");
+        let mut input = api("openai", None, true);
+        input.api_key_env = Some("MN_TEST_KEY_VAR".into());
+        ai.save(input).unwrap();
+        let Some(Active::Api(a)) = ai.active() else { panic!() };
+        assert_eq!(a.api_key.as_deref(), Some("from-env"));
+        assert_eq!(
+            ai.key_for_test(Some("openai"), None, Some("MN_TEST_KEY_VAR")).as_deref(),
+            Some("from-env")
+        );
+        assert_eq!(ai.key_for_test(None, Some(" typed "), None).as_deref(), Some("typed"));
+    }
+
+    #[test]
+    fn validation_and_cli_agents() {
+        let (ai, _d) = settings();
+        assert!(ai.save(api("Bad Name", None, false)).is_err());
+        let mut no_model = api("x", None, false);
+        no_model.model = Some("  ".into());
+        assert!(ai.save(no_model).is_err());
+        let mut bad_url = api("x", None, false);
+        bad_url.base_url = Some("localhost:11434".into());
+        assert!(ai.save(bad_url).is_err());
+        // An API provider can't shadow a command-line preset.
+        assert!(ai.save(api("claude", None, false)).is_err());
+
+        // Picking a built-in CLI agent needs no command.
+        ai.save(SaveInput {
+            name: "claude".into(),
+            kind: "cli".into(),
+            label: None,
+            base_url: None,
+            model: None,
+            protocol: None,
+            context_length: None,
+            api_key: None,
+            api_key_env: None,
+            command: None,
+            args: None,
+            activate: true,
+        })
+        .unwrap();
+        assert!(matches!(ai.active(), Some(Active::Cli { .. })));
+        assert_eq!(ai.active().unwrap().label(), "Claude Code");
+        assert_eq!(ai.overview().providers.len(), 1, "the active built-in agent is listed");
+        // Built-ins survive removal (they just become unselected).
+        ai.remove("claude").unwrap();
+        assert!(ai.active().is_none());
+        assert!(ai.set_active("claude").is_ok());
+        assert!(ai.set_active("nope").is_err());
+    }
+
+    #[test]
+    fn ollama_uses_its_native_root_and_a_sane_context_window() {
+        let (ai, _d) = settings();
+        let mut input = api("ollama", None, true);
+        input.protocol = Some("ollama".into());
+        input.base_url = Some("http://localhost:11434/v1/".into()); // pasted OpenAI-style URL
+        ai.save(input).unwrap();
+        let Some(Active::Api(a)) = ai.active() else { panic!() };
+        assert_eq!(a.protocol, Protocol::Ollama);
+        assert_eq!(a.base_url, "http://localhost:11434");
+        assert_eq!(a.context_length, DEFAULT_OLLAMA_CONTEXT, "0 in the file means the default");
+
+        let mut custom = api("ollama", None, true);
+        custom.protocol = Some("ollama".into());
+        custom.context_length = Some(32768);
+        ai.save(custom).unwrap();
+        let Some(Active::Api(a)) = ai.active() else { panic!() };
+        assert_eq!(a.context_length, 32768);
+
+        let mut tiny = api("ollama", None, true);
+        tiny.context_length = Some(10);
+        assert!(ai.save(tiny).is_err());
+        let mut bad = api("x", None, true);
+        bad.protocol = Some("soap".into());
+        assert!(ai.save(bad).is_err());
+    }
+
+    #[test]
+    fn only_template_key_pages_may_be_opened() {
+        assert!(is_allowed_external_url("https://platform.openai.com/api-keys"));
+        assert!(!is_allowed_external_url("https://evil.example/"));
+        assert!(!is_allowed_external_url(""));
+    }
+}

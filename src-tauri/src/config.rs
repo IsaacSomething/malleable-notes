@@ -1,0 +1,371 @@
+//! `config.toml`: hotkeys, MCP transport settings and the AI providers.
+//!
+//! API keys are deliberately not in this file; see `ai::AiSettings`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// The app's base look. This is not a theme: the AI restyles the interface on
+/// top of it, and a restyled interface may ignore it. It does decide the
+/// colours of the bundled pages (setup, command bar), the window frame, and the
+/// `data-appearance` attribute the app puts on every page of the UI.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    /// Follow the operating system's light or dark setting.
+    #[default]
+    System,
+    Light,
+    /// A soft grey that continues from the (dark) native menu bar.
+    Dark,
+    /// Warm paper and a serif face, for long reading.
+    Reading,
+}
+
+impl Appearance {
+    /// Strict: only the four known names.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "system" => Some(Self::System),
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            "reading" => Some(Self::Reading),
+            _ => None,
+        }
+    }
+}
+
+/// Lenient: an unknown value in a hand-edited `config.toml` means "system"
+/// rather than a start-up failure.
+impl<'de> Deserialize<'de> for Appearance {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        Ok(Self::parse(name.trim().to_ascii_lowercase().as_str()).unwrap_or_default())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// True once the welcome / AI setup window was finished or skipped.
+    /// (Plain values come first: TOML wants them before tables.)
+    pub welcome_done: bool,
+    /// The base look, chosen on the second setup step.
+    pub appearance: Appearance,
+    pub hotkeys: Hotkeys,
+    pub mcp: McpConfig,
+    pub agent: AgentConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hotkeys {
+    /// Revert the last UI change (app-scoped, not OS-global).
+    pub revert: String,
+    /// Toggle the AI command bar.
+    pub command_bar: String,
+    /// Reload the UI.
+    pub reload: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpConfig {
+    /// Serve MCP over Streamable HTTP on 127.0.0.1 (bearer-token protected).
+    pub http_enabled: bool,
+    pub http_port: u16,
+    /// Let `data_inspect_shape` list short, low-cardinality meta string values
+    /// (such as Kanban statuses). Set to false to only report types.
+    pub share_enum_values: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentConfig {
+    /// The provider the Ctrl+K command bar uses: a key of `presets` (a
+    /// command-line agent) or of `apis` (an HTTP chat API). Empty until the
+    /// user has picked one in the setup window.
+    pub preset: String,
+    /// Approve calls to this app's own (sandboxed, snapshotted) MCP tools
+    /// without asking. Other tool calls always ask.
+    pub auto_approve_app_tools: bool,
+    /// Command-line agents that speak the Agent Client Protocol.
+    pub presets: BTreeMap<String, AgentPreset>,
+    /// OpenAI-compatible chat APIs: Ollama, LM Studio, OpenAI, OpenRouter, …
+    pub apis: BTreeMap<String, ApiProvider>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentPreset {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+/// Which wire format an API provider speaks.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    /// OpenAI `chat/completions` with tool calling (almost every service).
+    #[default]
+    Openai,
+    /// Ollama's native `/api/chat`. Unlike its OpenAI-compatible endpoint it
+    /// lets us set the context window, which defaults to a very small value.
+    Ollama,
+}
+
+impl Protocol {
+    pub fn is_default(&self) -> bool {
+        *self == Protocol::Openai
+    }
+}
+
+/// Context window requested from Ollama when none is configured. The app's
+/// tool definitions plus a file read don't fit in Ollama's usual 4k default.
+pub const DEFAULT_OLLAMA_CONTEXT: u32 = 16384;
+
+/// An HTTP chat service. The key itself lives in `secrets.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct ApiProvider {
+    /// Display name, for example "Ollama".
+    pub label: String,
+    /// For example `https://api.openai.com/v1`, or `http://localhost:11434`
+    /// for Ollama's native protocol.
+    pub base_url: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Protocol::is_default")]
+    pub protocol: Protocol,
+    /// Context window in tokens to ask Ollama for; 0 means the default.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub context_length: u32,
+    /// Read the key from this environment variable instead of `secrets.toml`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// Names of the built-in command-line agent presets.
+pub const BUILTIN_PRESETS: &[&str] = &["claude", "gemini", "codex"];
+
+/// Provider names become TOML keys and secret keys: keep them boring.
+pub fn valid_provider_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            welcome_done: false,
+            appearance: Appearance::default(),
+            hotkeys: Hotkeys::default(),
+            mcp: McpConfig::default(),
+            agent: AgentConfig::default(),
+        }
+    }
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            revert: "CmdOrCtrl+Shift+Z".into(),
+            command_bar: "CmdOrCtrl+K".into(),
+            reload: "F5".into(),
+        }
+    }
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            http_enabled: true,
+            http_port: 39217,
+            share_enum_values: true,
+        }
+    }
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        let preset = |command: &str, args: &[&str]| AgentPreset {
+            command: command.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            env: BTreeMap::new(),
+        };
+        let mut presets = BTreeMap::new();
+        presets.insert(
+            "claude".into(),
+            preset("npx", &["-y", "@agentclientprotocol/claude-agent-acp"]),
+        );
+        presets.insert("gemini".into(), preset("gemini", &["--experimental-acp"]));
+        presets.insert(
+            "codex".into(),
+            preset("npx", &["-y", "@agentclientprotocol/codex-acp"]),
+        );
+        Self {
+            // Nothing is connected until the user chooses (onboarding).
+            preset: String::new(),
+            auto_approve_app_tools: true,
+            presets,
+            apis: BTreeMap::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Load `config.toml`, writing the defaults first if it doesn't exist.
+    /// Presets missing from the file are filled in from the defaults.
+    pub fn load_or_create(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            let cfg = Config::default();
+            std::fs::write(path, cfg.to_toml()?)
+                .with_context(|| format!("writing {}", path.display()))?;
+            return Ok(cfg);
+        }
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let mut cfg: Config =
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        for (name, preset) in AgentConfig::default().presets {
+            cfg.agent.presets.entry(name).or_insert(preset);
+        }
+        Ok(cfg)
+    }
+
+    pub fn to_toml(&self) -> Result<String> {
+        let body = toml::to_string_pretty(self)?;
+        Ok(format!(
+            "# Malleable Notes configuration. Restart the app after editing hotkeys or [mcp].\n\
+             # The AI settings ([agent]) are managed from the AI → Set Up AI… menu; API keys live in secrets.toml.\n\n{body}"
+        ))
+    }
+
+    pub fn active_preset(&self) -> Option<(&str, &AgentPreset)> {
+        self.agent
+            .presets
+            .get_key_value(self.agent.preset.as_str())
+            .map(|(k, v)| (k.as_str(), v))
+    }
+}
+
+/// Read the MCP bearer token, creating a random one on first use.
+pub fn load_or_create_token(path: &Path) -> Result<String> {
+    if let Ok(t) = std::fs::read_to_string(path) {
+        let t = t.trim().to_string();
+        if t.len() >= 32 {
+            return Ok(t);
+        }
+    }
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    std::fs::write(path, &token).with_context(|| format!("writing {}", path.display()))?;
+    Ok(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_and_fills_presets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let cfg = Config::load_or_create(&path).unwrap();
+        // A fresh install has no AI selected and has not seen the welcome flow.
+        assert_eq!(cfg.agent.preset, "");
+        assert!(!cfg.welcome_done);
+        // Remove a preset from the file; loading restores it.
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut parsed: Config = toml::from_str(&text).unwrap();
+        parsed.agent.presets.remove("codex");
+        parsed.mcp.http_port = 4000;
+        std::fs::write(&path, parsed.to_toml().unwrap()).unwrap();
+        let again = Config::load_or_create(&path).unwrap();
+        assert!(again.agent.presets.contains_key("codex"));
+        assert_eq!(again.mcp.http_port, 4000);
+    }
+
+    #[test]
+    fn api_providers_round_trip_and_old_files_still_load() {
+        let mut cfg = Config::default();
+        cfg.welcome_done = true;
+        cfg.agent.preset = "ollama".into();
+        cfg.agent.apis.insert(
+            "ollama".into(),
+            ApiProvider {
+                label: "Ollama".into(),
+                base_url: "http://localhost:11434".into(),
+                model: "qwen3".into(),
+                protocol: Protocol::Ollama,
+                context_length: 0,
+                api_key_env: None,
+            },
+        );
+        let text = cfg.to_toml().unwrap();
+        assert!(!text.contains("api_key"), "no key material in config.toml:\n{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert!(back.welcome_done);
+        assert_eq!(back.agent.apis["ollama"], cfg.agent.apis["ollama"]);
+
+        // A config.toml written before providers existed has no `apis` table.
+        let old = "[agent]\npreset = \"claude\"\n";
+        let parsed: Config = toml::from_str(old).unwrap();
+        assert_eq!(parsed.agent.preset, "claude");
+        assert!(parsed.agent.apis.is_empty());
+        assert!(!parsed.welcome_done);
+    }
+
+    #[test]
+    fn appearance_defaults_to_system_and_tolerates_typos() {
+        assert_eq!(Config::default().appearance, Appearance::System);
+        for (text, want) in [
+            ("appearance = \"dark\"", Appearance::Dark),
+            ("appearance = \"reading\"", Appearance::Reading),
+            ("appearance = \"light\"", Appearance::Light),
+            // A hand-edited typo must not stop the app from starting.
+            ("appearance = \"drak\"", Appearance::System),
+            ("", Appearance::System),
+        ] {
+            let cfg: Config = toml::from_str(text).unwrap();
+            assert_eq!(cfg.appearance, want, "{text}");
+        }
+        let mut cfg = Config::default();
+        cfg.appearance = Appearance::Reading;
+        let back: Config = toml::from_str(&cfg.to_toml().unwrap()).unwrap();
+        assert_eq!(back.appearance, Appearance::Reading);
+    }
+
+    #[test]
+    fn provider_names_are_restricted() {
+        for ok in ["ollama", "openai-2", "my_server", "0x"] {
+            assert!(valid_provider_name(ok), "{ok}");
+        }
+        for bad in ["", "Ollama", "-x", "a b", "a.b", "../x", &"a".repeat(33)] {
+            assert!(!valid_provider_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn token_is_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("tok");
+        let a = load_or_create_token(&p).unwrap();
+        let b = load_or_create_token(&p).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 64);
+    }
+}

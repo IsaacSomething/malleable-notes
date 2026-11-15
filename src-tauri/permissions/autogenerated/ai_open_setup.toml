@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-open-setup"
+description = "Enables the ai_open_setup command without any pre-configured scope."
+commands.allow = ["ai_open_setup"]
+
+[[permission]]
+identifier = "deny-ai-open-setup"
+description = "Denies the ai_open_setup command without any pre-configured scope."
+commands.deny = ["ai_open_setup"]

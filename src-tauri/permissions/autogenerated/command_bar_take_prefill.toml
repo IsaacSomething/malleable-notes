@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-command-bar-take-prefill"
+description = "Enables the command_bar_take_prefill command without any pre-configured scope."
+commands.allow = ["command_bar_take_prefill"]
+
+[[permission]]
+identifier = "deny-command-bar-take-prefill"
+description = "Denies the command_bar_take_prefill command without any pre-configured scope."
+commands.deny = ["command_bar_take_prefill"]

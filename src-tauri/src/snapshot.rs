@@ -1,0 +1,446 @@
+//! Git snapshots of the mutable UI folder (libgit2 via `git2`).
+//!
+//! Every UI change becomes a commit, so any state can be restored.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use anyhow::{anyhow, bail, Context, Result};
+use git2::{IndexAddOption, Oid, Repository, ResetType, Signature};
+use serde::Serialize;
+
+use crate::paths::{self, ERRORS_LOG};
+
+pub struct Snapshots {
+    ui_dir: PathBuf,
+    lock: Mutex<()>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CommitInfo {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+    pub time: String,
+}
+
+/// Agent writes within this many seconds of each other (same session) are
+/// grouped into one commit.
+pub const BURST_WINDOW_SECS: i64 = 90;
+const SESSION_TRAILER: &str = "Agent-Session: ";
+
+fn one_line(s: &str, fallback: &str) -> String {
+    let line = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(fallback);
+    let mut out: String = line.chars().take(90).collect();
+    if line.chars().count() > 90 {
+        out.push('…');
+    }
+    out
+}
+
+/// The "- item" lines of an agent commit body.
+fn bullets(msg: &str) -> Vec<String> {
+    msg.lines()
+        .skip(1)
+        .filter_map(|l| l.strip_prefix("- "))
+        .map(str::to_string)
+        .collect()
+}
+
+fn agent_message(items: &[String], trailer: &str) -> String {
+    let title = match items.len() {
+        0 => "UI change".to_string(),
+        1 => items[0].clone(),
+        n => format!("{} (+{} more)", items[n - 1], n - 1),
+    };
+    let body: String = items.iter().map(|i| format!("- {i}\n")).collect();
+    format!("[agent] {title}\n\n{body}\n{trailer}\n")
+}
+
+fn summary_of(c: &git2::Commit<'_>) -> String {
+    c.summary().ok().flatten().unwrap_or("").to_string()
+}
+
+fn signature() -> Result<Signature<'static>> {
+    Ok(Signature::now("Malleable Notes", "ui@malleable-notes.local")?)
+}
+
+impl Snapshots {
+    /// Open the repository in `ui_dir`, creating it (with an initial commit of
+    /// the current contents) when missing.
+    pub fn open_or_init(ui_dir: &Path) -> Result<Self> {
+        let s = Self {
+            ui_dir: ui_dir.to_path_buf(),
+            lock: Mutex::new(()),
+        };
+        let fresh = !ui_dir.join(".git").exists();
+        if fresh {
+            Repository::init(ui_dir).context("initializing UI git repository")?;
+            let exclude = ui_dir.join(".git").join("info");
+            std::fs::create_dir_all(&exclude)?;
+            std::fs::write(exclude.join("exclude"), format!("{ERRORS_LOG}\n"))?;
+        }
+        // Files must round-trip byte for byte (exact-match patches depend on
+        // it), whatever the user's global git settings are.
+        let mut cfg = s.repo()?.config()?;
+        cfg.set_bool("core.autocrlf", false)?;
+        cfg.set_str("core.eol", "native").ok();
+        cfg.set_bool("core.safecrlf", false).ok();
+        if fresh {
+            s.commit_locked("Initial baseline UI")?;
+        }
+        Ok(s)
+    }
+
+    pub fn ui_dir(&self) -> &Path {
+        &self.ui_dir
+    }
+
+    fn repo(&self) -> Result<Repository> {
+        Ok(Repository::open(&self.ui_dir)?)
+    }
+
+    /// Hold the snapshot lock while running `f` (used to make "write file +
+    /// commit" atomic with respect to the watcher's auto-commits).
+    pub fn with_lock<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        f(self)
+    }
+
+    /// Stage everything and commit if the tree changed. Returns the new
+    /// commit id, or `None` when there was nothing to commit.
+    pub fn commit_all(&self, message: &str) -> Result<Option<Oid>> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.commit_locked(message)
+    }
+
+    /// Like [`commit_all`] but for callers already holding the lock.
+    pub fn commit_locked(&self, message: &str) -> Result<Option<Oid>> {
+        let repo = self.repo()?;
+        let mut index = repo.index()?;
+        index.add_all(["*"].iter(), IndexAddOption::DEFAULT, None)?;
+        index.update_all(["*"].iter(), None)?;
+        index.write()?;
+        let tree_id = index.write_tree()?;
+        let parent = match repo.head() {
+            Ok(h) => Some(h.peel_to_commit()?),
+            Err(_) => None,
+        };
+        if let Some(p) = &parent {
+            if p.tree_id() == tree_id {
+                return Ok(None);
+            }
+        }
+        let tree = repo.find_tree(tree_id)?;
+        let sig = signature()?;
+        let message = if message.trim().is_empty() {
+            "UI change"
+        } else {
+            message.trim()
+        };
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        let oid = repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parents)?;
+        Ok(Some(oid))
+    }
+
+    /// Commit an agent change. Consecutive writes from the same agent session
+    /// within [`BURST_WINDOW_SECS`] are folded into one commit, so a single
+    /// "revert" undoes the whole multi-file change instead of leaving it
+    /// half-applied. Callers must hold the lock (see [`with_lock`]).
+    pub fn commit_agent_locked(&self, summary: &str, session: &str) -> Result<Option<Oid>> {
+        let summary = one_line(summary, "UI change");
+        let repo = self.repo()?;
+        let mut index = repo.index()?;
+        index.add_all(["*"].iter(), IndexAddOption::DEFAULT, None)?;
+        index.update_all(["*"].iter(), None)?;
+        index.write()?;
+        let tree = repo.find_tree(index.write_tree()?)?;
+        let head = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+        if head.as_ref().is_some_and(|h| h.tree_id() == tree.id()) {
+            return Ok(None);
+        }
+        let sig = signature()?;
+        let trailer = format!("{SESSION_TRAILER}{session}");
+        if let Some(h) = &head {
+            let msg = h.message().unwrap_or("");
+            let same_session = msg.lines().any(|l| l.trim() == trailer);
+            let age = chrono::Utc::now().timestamp() - h.time().seconds();
+            if same_session && age <= BURST_WINDOW_SECS && h.parent_count() == 1 {
+                let mut items = bullets(msg);
+                items.push(summary.clone());
+                let oid = h.amend(
+                    Some("HEAD"),
+                    Some(&sig),
+                    Some(&sig),
+                    None,
+                    Some(&agent_message(&items, &trailer)),
+                    Some(&tree),
+                )?;
+                return Ok(Some(oid));
+            }
+        }
+        let parents: Vec<&git2::Commit<'_>> = head.iter().collect();
+        let msg = agent_message(&[summary], &trailer);
+        Ok(Some(repo.commit(Some("HEAD"), &sig, &sig, &msg, &tree, &parents)?))
+    }
+
+    pub fn head_id(&self) -> Option<Oid> {
+        self.repo().ok()?.head().ok()?.target()
+    }
+
+    /// Fold every commit made since `base` into one commit titled `title`
+    /// (used to make one command-bar request one undo step).
+    pub fn squash_since(&self, base: Oid, title: &str) -> Result<Option<Oid>> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let repo = self.repo()?;
+        let head = repo.head()?.peel_to_commit()?;
+        if head.id() == base || !repo.graph_descendant_of(head.id(), base)? {
+            return Ok(None);
+        }
+        let mut items = Vec::new();
+        let mut c = head.clone();
+        while c.id() != base {
+            let msg = c.message().unwrap_or("");
+            let b = bullets(msg);
+            if b.is_empty() {
+                items.push(summary_of(&c));
+            } else {
+                items.extend(b.into_iter().rev());
+            }
+            c = c.parent(0)?;
+        }
+        items.reverse();
+        let base_commit = repo.find_commit(base)?;
+        repo.reset(base_commit.as_object(), ResetType::Soft, None)?;
+        let sig = signature()?;
+        let body: String = items.iter().map(|i| format!("- {i}\n")).collect();
+        let msg = format!("[agent] {}\n\n{body}", one_line(title, "UI change"));
+        let tree = head.tree()?;
+        Ok(Some(repo.commit(Some("HEAD"), &sig, &sig, &msg, &tree, &[&base_commit])?))
+    }
+
+    pub fn history(&self, limit: usize) -> Result<Vec<CommitInfo>> {
+        let repo = self.repo()?;
+        let mut walk = repo.revwalk()?;
+        walk.push_head()?;
+        walk.simplify_first_parent()?;
+        let mut out = Vec::new();
+        for oid in walk.take(limit.max(1)) {
+            let c = repo.find_commit(oid?)?;
+            let id = c.id().to_string();
+            out.push(CommitInfo {
+                short_id: id[..8].to_string(),
+                id,
+                summary: summary_of(&c),
+                time: chrono::DateTime::from_timestamp(c.time().seconds(), 0)
+                    .map(|t| t.to_rfc3339())
+                    .unwrap_or_default(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Undo the last `steps` UI changes by hard-resetting to `HEAD~steps`.
+    /// Uncommitted edits count as the most recent change. Never goes past the
+    /// initial commit. The discarded commits remain reachable via the reflog.
+    pub fn revert(&self, steps: usize) -> Result<CommitInfo> {
+        let steps = steps.max(1);
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.commit_locked("[auto] snapshot before revert")?;
+        let repo = self.repo()?;
+        let mut commit = repo.head()?.peel_to_commit()?;
+        for i in 0..steps {
+            commit = match commit.parent(0) {
+                Ok(p) => p,
+                Err(_) => {
+                    if i == 0 {
+                        bail!("already at the initial UI version; nothing to revert");
+                    }
+                    bail!("only {i} earlier version(s) exist; cannot revert {steps} steps");
+                }
+            };
+        }
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.force().remove_untracked(true);
+        repo.reset(commit.as_object(), ResetType::Hard, Some(&mut co))?;
+        let id = commit.id().to_string();
+        Ok(CommitInfo {
+            short_id: id[..8].to_string(),
+            id,
+            summary: summary_of(&commit),
+            time: String::new(),
+        })
+    }
+
+    /// Restore the tree of an older commit as a new commit (non-destructive).
+    pub fn restore(&self, id: &str) -> Result<Option<Oid>> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.commit_locked("[auto] snapshot before restore")?;
+        let repo = self.repo()?;
+        let target = repo
+            .revparse_single(id)
+            .map_err(|_| anyhow!("unknown version {id:?}"))?
+            .peel_to_commit()?;
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.force().remove_untracked(true);
+        repo.checkout_tree(target.as_object(), Some(&mut co))?;
+        // Files present now but absent in the target must go too.
+        let target_tree = target.tree()?;
+        for entry in crate::jail::list_files(&self.ui_dir)? {
+            if target_tree.get_path(Path::new(&entry.path)).is_err() {
+                let _ = std::fs::remove_file(self.ui_dir.join(&entry.path));
+            }
+        }
+        let short = &target.id().to_string()[..8];
+        let msg = format!(
+            "[restore] Restored version {short} ({})",
+            summary_of(&target)
+        );
+        self.commit_locked(&msg)
+    }
+
+    /// Replace the UI with the embedded default template, as a new commit.
+    pub fn reset_to_default(&self) -> Result<Option<Oid>> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.commit_locked("[auto] snapshot before reset")?;
+        for entry in crate::jail::list_files(&self.ui_dir)? {
+            let _ = std::fs::remove_file(self.ui_dir.join(&entry.path));
+        }
+        paths::extract_default_ui(&self.ui_dir)?;
+        self.commit_locked("[reset] Restored the default UI")
+    }
+
+    /// Whether the working tree differs from HEAD.
+    pub fn is_dirty(&self) -> Result<bool> {
+        let repo = self.repo()?;
+        let mut opts = git2::StatusOptions::new();
+        opts.include_untracked(true).recurse_untracked_dirs(true);
+        let dirty = !repo.statuses(Some(&mut opts))?.is_empty();
+        Ok(dirty)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> (tempfile::TempDir, Snapshots) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "v1").unwrap();
+        let s = Snapshots::open_or_init(dir.path()).unwrap();
+        (dir, s)
+    }
+
+    #[test]
+    fn initial_commit_and_noop() {
+        let (_d, s) = setup();
+        let h = s.history(10).unwrap();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].summary, "Initial baseline UI");
+        assert!(s.commit_all("nothing").unwrap().is_none());
+    }
+
+    #[test]
+    fn error_log_is_never_committed() {
+        let (d, s) = setup();
+        std::fs::write(d.path().join(ERRORS_LOG), "err").unwrap();
+        assert!(s.commit_all("log only").unwrap().is_none());
+        assert!(!s.is_dirty().unwrap());
+    }
+
+    #[test]
+    fn revert_and_bounds() {
+        let (d, s) = setup();
+        std::fs::write(d.path().join("index.html"), "v2").unwrap();
+        s.commit_all("[agent] v2").unwrap().unwrap();
+        std::fs::write(d.path().join("extra.css"), "x").unwrap();
+        s.commit_all("[agent] add css").unwrap().unwrap();
+        // An uncommitted edit counts as the most recent change.
+        std::fs::write(d.path().join("index.html"), "v3-dirty").unwrap();
+
+        s.revert(1).unwrap();
+        assert_eq!(std::fs::read_to_string(d.path().join("index.html")).unwrap(), "v2");
+        assert!(d.path().join("extra.css").exists());
+
+        s.revert(1).unwrap();
+        assert!(!d.path().join("extra.css").exists(), "added file removed on revert");
+
+        s.revert(1).unwrap();
+        assert_eq!(std::fs::read_to_string(d.path().join("index.html")).unwrap(), "v1");
+        assert!(s.revert(1).is_err(), "cannot go past the initial commit");
+        std::fs::write(d.path().join("index.html"), "v4").unwrap();
+        s.commit_all("v4").unwrap();
+        assert!(s.revert(5).is_err());
+    }
+
+    #[test]
+    fn agent_bursts_fold_into_one_commit() {
+        let (d, s) = setup();
+        let write = |f: &str, c: &str, msg: &str, session: &str| {
+            std::fs::write(d.path().join(f), c).unwrap();
+            s.with_lock(|s| s.commit_agent_locked(msg, session)).unwrap()
+        };
+        write("app.js", "1", "Add logic", "A").unwrap();
+        write("index.html", "2", "Add markup", "A").unwrap();
+        write("styles.css", "3", "Style it", "A").unwrap();
+        let h = s.history(10).unwrap();
+        assert_eq!(h.len(), 2, "{h:?}");
+        assert_eq!(h[0].summary, "[agent] Style it (+2 more)");
+        // A different session starts a new commit.
+        write("app.js", "4", "Other agent", "B").unwrap();
+        assert_eq!(s.history(10).unwrap().len(), 3);
+        // Unchanged content is a no-op.
+        assert!(write("app.js", "4", "same", "B").is_none());
+        // Two reverts undo session B's commit, then session A's whole burst.
+        s.revert(2).unwrap();
+        assert_eq!(std::fs::read_to_string(d.path().join("index.html")).unwrap(), "v1");
+        assert!(!d.path().join("app.js").exists());
+    }
+
+    #[test]
+    fn squash_turn_into_one_commit() {
+        let (d, s) = setup();
+        let base = s.head_id().unwrap();
+        std::fs::write(d.path().join("a.js"), "a").unwrap();
+        s.commit_all("[agent] Add a").unwrap();
+        std::fs::write(d.path().join("b.js"), "b").unwrap();
+        s.commit_all("[manual] edited b.js").unwrap();
+        s.squash_since(base, "Add a Pomodoro timer to the header").unwrap().unwrap();
+        let h = s.history(10).unwrap();
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].summary, "[agent] Add a Pomodoro timer to the header");
+        assert!(d.path().join("a.js").exists() && d.path().join("b.js").exists());
+        assert!(s.squash_since(s.head_id().unwrap(), "noop").unwrap().is_none());
+        s.revert(1).unwrap();
+        assert!(!d.path().join("a.js").exists() && !d.path().join("b.js").exists());
+    }
+
+    #[test]
+    fn line_endings_survive_revert() {
+        let (d, s) = setup();
+        std::fs::write(d.path().join("app.js"), "a
+b
+").unwrap();
+        s.commit_all("lf").unwrap();
+        std::fs::write(d.path().join("app.js"), "changed
+").unwrap();
+        s.commit_all("change").unwrap();
+        s.revert(1).unwrap();
+        assert_eq!(std::fs::read(d.path().join("app.js")).unwrap(), b"a
+b
+");
+    }
+
+    #[test]
+    fn restore_is_non_destructive() {
+        let (d, s) = setup();
+        std::fs::write(d.path().join("index.html"), "v2").unwrap();
+        std::fs::write(d.path().join("new.js"), "j").unwrap();
+        s.commit_all("v2").unwrap();
+        let first = s.history(10).unwrap().last().unwrap().id.clone();
+        s.restore(&first).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(d.path().join("index.html")).unwrap(), "v1");
+        assert!(!d.path().join("new.js").exists());
+        assert_eq!(s.history(10).unwrap().len(), 3);
+    }
+}

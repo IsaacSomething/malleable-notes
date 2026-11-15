@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-acp-permission-respond"
+description = "Enables the acp_permission_respond command without any pre-configured scope."
+commands.allow = ["acp_permission_respond"]
+
+[[permission]]
+identifier = "deny-acp-permission-respond"
+description = "Denies the acp_permission_respond command without any pre-configured scope."
+commands.deny = ["acp_permission_respond"]

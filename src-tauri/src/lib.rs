@@ -1,0 +1,443 @@
+//! Malleable Notes: an immutable Rust core (data, sandbox, snapshots, MCP/ACP)
+//! hosting a hot-reloadable UI that AI agents rewrite at runtime.
+
+pub mod acp;
+pub mod ai;
+pub mod appearance;
+pub mod backup;
+pub mod command_bar;
+pub mod commands;
+pub mod config;
+pub mod db;
+pub mod jail;
+pub mod mcp;
+pub mod menu;
+pub mod nudges;
+pub mod onboarding;
+pub mod paths;
+pub mod protocol;
+pub mod reload;
+pub mod snapshot;
+pub mod state;
+pub mod watcher;
+
+use std::sync::Arc;
+
+use anyhow::Context;
+use tauri::webview::NewWindowResponse;
+use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+
+use crate::config::Config;
+use crate::db::Db;
+use crate::paths::{ui_base_url, Paths};
+use crate::reload::ReloadBus;
+use crate::snapshot::Snapshots;
+use crate::state::AppState;
+
+const BOOTSTRAP: &str = include_str!("bootstrap.js");
+const CONFIG_PLACEHOLDER: &str = "/*__MALLEABLE_CONFIG__*/ { hotkeys: {} }";
+const TITLEBAR: &str = include_str!("titlebar.js");
+const TITLEBAR_PLACEHOLDER: &str = "/*__MALLEABLE_TITLEBAR__*/ { hotkeys: {} }";
+
+/// Windows draws its own title bar inside the window (menus, drag area and window
+/// buttons in one row, in the app's style). Elsewhere the native frame and menu stay:
+/// macOS needs its menu for the standard editing shortcuts.
+pub const CUSTOM_TITLEBAR: bool = cfg!(windows);
+
+/// Only the mutable UI's own origin may be shown in the main window. This
+/// blocks exfiltration through `location = "https://…?data"`.
+pub fn is_ui_url(url: &Url) -> bool {
+    match url.scheme() {
+        "ui" => true,
+        "http" | "https" => url.host_str() == Some("ui.localhost"),
+        "about" => url.as_str() == "about:blank",
+        _ => false,
+    }
+}
+
+/// Navigation guard for the main window: the AI-written UI's origin, plus the
+/// bundled setup page, but only while the core has asked for setup (so the
+/// mutable UI can never navigate itself onto the setup page).
+pub fn allow_navigation(url: &Url, setup_active: bool) -> bool {
+    is_ui_url(url) || (setup_active && onboarding::is_setup_url(url))
+}
+
+fn bootstrap_script(config: &Config) -> String {
+    let cfg = serde_json::json!({ "hotkeys": config.hotkeys }).to_string();
+    let mut script = BOOTSTRAP.replace(CONFIG_PLACEHOLDER, &cfg);
+    if CUSTOM_TITLEBAR {
+        script.push_str("\n");
+        script.push_str(&TITLEBAR.replace(TITLEBAR_PLACEHOLDER, &cfg));
+    }
+    script
+}
+
+pub fn bridge_exe_path() -> std::path::PathBuf {
+    let name = if cfg!(windows) { "malleable-notes-mcp.exe" } else { "malleable-notes-mcp" };
+    std::env::current_exe()
+        .map(|p| p.with_file_name(name))
+        .unwrap_or_else(|_| name.into())
+}
+
+fn open_folder(path: &std::path::Path) {
+    let cmd = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(cmd).arg(path).spawn();
+}
+
+fn copy(app: &AppHandle, text: String) {
+    if let Err(e) = app.clipboard().write_text(text) {
+        tracing::warn!("clipboard write failed: {e}");
+    }
+}
+
+/// Do what a menu item says. Called by the native menu (macOS, Linux) and by the
+/// in-window title bar (Windows) through the `menu_action` command.
+pub fn run_menu_action(app: &AppHandle, id: &str) {
+    let Some(state) = app.try_state::<Arc<AppState>>() else { return };
+    let state = state.inner().clone();
+    let result: anyhow::Result<()> = (|| {
+        match id {
+            "file.open_ui" => open_folder(state.ui_dir()),
+            "file.open_data" => open_folder(&state.paths.home),
+            "file.export" => {
+                let done = backup::export_now(&state.db, &state.paths.home)?;
+                tracing::info!(
+                    "exported {} items ({} Markdown files) to {}",
+                    done.items,
+                    done.markdown,
+                    done.dir.display()
+                );
+                open_folder(&done.dir); // opening the folder is the confirmation
+            }
+            "file.start_over" => onboarding::open(app, onboarding::Step::Reset)?,
+            "file.quit" => app.exit(0),
+            "ui.revert" => {
+                if state.throttle("revert", std::time::Duration::from_millis(400)) {
+                    state.revert(1)?;
+                }
+            }
+            "ui.reset" => state.reset_to_default()?,
+            "ui.reload" => {
+                if state.throttle("reload", std::time::Duration::from_millis(300)) {
+                    state.reload.request();
+                }
+            }
+            "ui.devtools" => {
+                if let Some(w) = app.get_webview("main") {
+                    w.open_devtools();
+                }
+            }
+            "ai.command_bar" => {
+                if state.throttle("command_bar", std::time::Duration::from_millis(250)) {
+                    command_bar::show(app)?;
+                }
+            }
+            "ai.setup" => onboarding::open(app, onboarding::Step::Ai)?,
+            "help.welcome" => onboarding::open(app, onboarding::Step::Welcome)?,
+            "help.about" => onboarding::open(app, onboarding::Step::About)?,
+            "ui.tidy" => {
+                // Older UIs lack the feature registry the request relies on.
+                state.ensure_feature_registry()?;
+                command_bar::show_with(app, Some(command_bar::TIDY_PROMPT.to_string()))?
+            }
+            "ai.copy_claude" => copy(app, mcp_setup::claude_command()),
+            "ai.copy_json" => copy(app, mcp_setup::json_config()),
+            "ai.copy_http" => copy(app, mcp_setup::http_info(&state)),
+            other => {
+                if let Some(commit) = other.strip_prefix("ui.restore:") {
+                    state.restore(commit)?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        tracing::warn!("menu action {id} failed: {e:#}");
+        state.reload.report_error(&format!("[MenuAction] {id} failed: {e:#}"));
+    }
+}
+
+/// Snippets for connecting external agents (filled in by the MCP layer).
+pub mod mcp_setup {
+    use super::*;
+
+    pub fn claude_command() -> String {
+        format!(
+            "claude mcp add malleable-notes -- \"{}\"",
+            bridge_exe_path().display()
+        )
+    }
+
+    pub fn json_config() -> String {
+        let cfg = serde_json::json!({
+            "mcpServers": {
+                "malleable-notes": {
+                    "command": bridge_exe_path().to_string_lossy(),
+                    "args": []
+                }
+            }
+        });
+        serde_json::to_string_pretty(&cfg).unwrap()
+    }
+
+    pub fn http_info(state: &AppState) -> String {
+        let token = config::load_or_create_token(&state.paths.token_path).unwrap_or_default();
+        if !state.config.mcp.http_enabled {
+            return "HTTP transport is disabled (set mcp.http_enabled = true in config.toml).".into();
+        }
+        format!(
+            "URL: http://127.0.0.1:{port}/mcp\nHeader: Authorization: Bearer {token}\n\nClaude Code:\nclaude mcp add --transport http malleable-notes http://127.0.0.1:{port}/mcp --header \"Authorization: Bearer {token}\"",
+            port = state.config.mcp.http_port
+        )
+    }
+}
+
+pub fn run() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,malleable_notes_lib=debug".into()),
+        )
+        .try_init();
+
+    if let Err(e) = try_run() {
+        tracing::error!("fatal: {e:#}");
+        eprintln!("Malleable Notes failed to start: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn try_run() -> anyhow::Result<()> {
+    let paths = Paths::resolve()?;
+    let fresh = paths.ensure()?;
+    if fresh {
+        tracing::info!("extracted default UI to {}", paths.ui_dir.display());
+    }
+    let config = Config::load_or_create(&paths.config_path)?;
+    let protocol_root = paths.ui_dir.clone();
+    // The base look, shared with the `ui://` handler (which tags HTML with it).
+    let look = appearance::Shared::new(config.appearance);
+    let protocol_look = look.clone();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // `get_window`, not `get_webview_window`: the main window also hosts the AI panel's
+            // web view, and Tauri then no longer counts it as a webview window.
+            if let Some(w) = app.get_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .register_asynchronous_uri_scheme_protocol("ui", move |_ctx, request, responder| {
+            let root = protocol_root.clone();
+            let look = protocol_look.get();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(protocol::handle(&root, &request, look));
+            });
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::items_list,
+            commands::items_get,
+            commands::items_upsert,
+            commands::items_delete,
+            commands::items_search,
+            commands::ui_revert,
+            commands::ui_reset_default,
+            commands::ui_reload,
+            commands::ui_ready,
+            commands::report_ui_error,
+            commands::command_bar_toggle,
+            commands::app_status,
+            commands::menu_action,
+            commands::ui_history,
+            commands::window_control,
+            command_bar::command_bar_hide,            command_bar::command_bar_resize,
+            command_bar::dock_width,
+            command_bar::acp_prompt,
+            command_bar::acp_cancel,
+            command_bar::acp_new_session,
+            command_bar::acp_permission_respond,
+            command_bar::acp_status,
+            command_bar::command_bar_take_prefill,
+            onboarding::setup_call,
+        ])
+        .on_menu_event(|app, event| run_menu_action(app, event.id().as_ref()))
+        .on_window_event(|window, event| {
+            // The AI panel is docked inside the main window, so it follows the window's size.
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+                )
+            {
+                if let Err(e) = command_bar::layout(window.app_handle()) {
+                    tracing::debug!("AI panel layout failed: {e:#}");
+                }
+            }
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let db = Db::open(&paths.db_path).context("opening notes.db")?;
+            let snapshots = Arc::new(Snapshots::open_or_init(&paths.ui_dir)?);
+
+            let reload_handle = handle.clone();
+            let reload = ReloadBus::new(
+                Arc::new(move || {
+                    // While the setup screen is showing, the window holds a bundled page, not the
+                    // UI: reloading it for a UI file change would only throw away the user's step.
+                    if reload_handle.try_state::<onboarding::SetupMode>().is_some_and(|m| m.is_active()) {
+                        return;
+                    }
+                    if let Some(w) = reload_handle.get_webview("main") {
+                        if let Err(e) = w.reload() {
+                            tracing::warn!("reload failed: {e}");
+                        }
+                    }
+                }),
+                paths.errors_log.clone(),
+            );
+            let menu_handle = handle.clone();
+            let on_change: state::Hook = Arc::new(move || menu::refresh_history(&menu_handle));
+            let state = Arc::new(AppState::new(
+                paths.clone(),
+                config.clone(),
+                db,
+                snapshots.clone(),
+                reload.clone(),
+                on_change.clone(),
+            ));
+            app.manage(state.clone());
+            backup::start(state.clone()); // a daily copy of the notes database
+            app.manage(acp::AgentHub::new(handle.clone(), state.clone()));
+            app.manage(look.clone());
+            app.manage(onboarding::Intent::new());
+            app.manage(command_bar::PendingPrefill::default());
+            app.manage(command_bar::Dock::default());
+            // First launch starts on the welcome screen, inside the main window.
+            let setup_mode = onboarding::SetupMode::new(!state.ai.welcome_done());
+            app.manage(setup_mode.clone());
+
+            let watcher = watcher::start(snapshots, reload, on_change)?;
+            app.manage(std::sync::Mutex::new(Some(watcher)));
+
+            // MCP: local socket (for the stdio bridge) and loopback HTTP.
+            let socket_state = state.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = mcp::socket::serve(socket_state).await {
+                    tracing::error!("MCP socket server stopped: {e:#}");
+                }
+            });
+            if config.mcp.http_enabled {
+                let token = config::load_or_create_token(&paths.token_path)?;
+                let http_state = state.clone();
+                let port = config.mcp.http_port;
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = mcp::http::serve(http_state, port, token).await {
+                        tracing::error!("MCP HTTP server stopped: {e:#}");
+                    }
+                });
+            }
+
+            let start = if setup_mode.is_active() {
+                WebviewUrl::App(onboarding::PAGE.into())
+            } else {
+                WebviewUrl::CustomProtocol(Url::parse(ui_base_url())?.join("index.html")?)
+            };
+            let base = state.ai.appearance();
+            let mut main = WebviewWindowBuilder::new(app, "main", start)
+                .title("Malleable Notes")
+                .inner_size(1180.0, 780.0)
+                .min_inner_size(520.0, 380.0)
+                // Force the frame (title bar, menu bar) to the chosen look; None follows the system.
+                .theme(base.window_theme())
+                .initialization_script(bootstrap_script(&config))
+                .on_navigation(move |url| {
+                    let ok = allow_navigation(url, setup_mode.is_active());
+                    if !ok {
+                        tracing::warn!("blocked navigation to {url}");
+                    }
+                    ok
+                })
+                .on_new_window(|url, _| {
+                    tracing::warn!("blocked new window for {url}");
+                    NewWindowResponse::Deny
+                })
+                // Let the page use HTML5 drag and drop (Kanban boards etc.).
+                .disable_drag_drop_handler();
+            if let Some(bg) = base.background() {
+                main = main.background_color(bg); // no white flash before the first paint
+            }
+            if CUSTOM_TITLEBAR {
+                // The page draws its own bar (menus, drag area, window buttons): see titlebar.js.
+                main = main.decorations(false);
+            } else {
+                main = main.menu(menu::build(&handle, &state)?);
+                menu::refresh_history(&handle);
+            }
+            main.build()?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .context("building the Tauri application")?
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Close the agent's stdin so it shuts down with the app.
+                if let Some(hub) = app.try_state::<Arc<acp::AgentHub>>() {
+                    hub.new_session();
+                }
+            }
+        });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_ui_origin_is_navigable() {
+        for ok in ["http://ui.localhost/index.html", "ui://localhost/x", "about:blank"] {
+            assert!(is_ui_url(&Url::parse(ok).unwrap()), "{ok}");
+        }
+        for bad in [
+            "https://example.com/?d=1",
+            "http://ui.localhost.evil.com/",
+            "file:///C:/Windows/win.ini",
+            "http://ipc.localhost/x",
+        ] {
+            assert!(!is_ui_url(&Url::parse(bad).unwrap()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn setup_page_is_reachable_only_when_the_core_asked_for_it() {
+        let setup = onboarding::setup_url();
+        assert!(allow_navigation(&setup, true));
+        assert!(!allow_navigation(&setup, false), "the UI can't send itself to the setup page");
+        let ui = Url::parse("http://ui.localhost/index.html").unwrap();
+        assert!(allow_navigation(&ui, false) && allow_navigation(&ui, true));
+        for bad in ["https://example.com/", "http://tauri.localhost/command-bar.html", "http://ipc.localhost/x"] {
+            let u = Url::parse(bad).unwrap();
+            assert!(!allow_navigation(&u, true), "{bad}");
+        }
+    }
+
+    #[test]
+    fn bootstrap_gets_config() {
+        let s = bootstrap_script(&Config::default());
+        // The placeholders are the `/*…*/` comments; titlebar.js also uses the bare name as a window flag.
+        assert!(!s.contains("/*__MALLEABLE_CONFIG__*/"));
+        assert!(!s.contains("/*__MALLEABLE_TITLEBAR__*/"));
+        assert!(s.contains("CmdOrCtrl+Shift+Z"));
+        assert_eq!(s.contains("mn-titlebar"), CUSTOM_TITLEBAR);
+    }
+}

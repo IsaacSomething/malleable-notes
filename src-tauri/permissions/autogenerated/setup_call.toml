@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-setup-call"
+description = "Enables the setup_call command without any pre-configured scope."
+commands.allow = ["setup_call"]
+
+[[permission]]
+identifier = "deny-setup-call"
+description = "Denies the setup_call command without any pre-configured scope."
+commands.deny = ["setup_call"]

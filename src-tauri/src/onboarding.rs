@@ -1,0 +1,468 @@
+//! The welcome / "connect your AI" screen.
+//!
+//! It is a bundled page (`shell/onboarding.html`) that the **main window itself**
+//! navigates to and away from, so setup never opens a second window.
+//!
+//! Setup needs operations the AI-written UI must never have: they take a server
+//! address and make this app contact it (which would let a rogue UI send note text
+//! anywhere, defeating the CSP), and they change which AI is used. Tauri scopes
+//! command access per window, not per page, and here both pages share one window.
+//! So all of it goes through the single [`setup_call`] command, whose first line
+//! refuses unless the window is showing the setup page *and* setup is active.
+//! The AI-written UI is never loaded while that is true, and the navigation guard
+//! only lets the window reach the setup page when the core asked for it.
+//!
+//! The one other caller is the AI panel's own settings view (`shell/command-bar.js`),
+//! which connects, switches and removes an AI without leaving the panel. It is a separate
+//! web view that only ever loads the bundled panel page, so it is recognised by its label
+//! and its address, and it may run only the connection operations ([`PANEL_OPS`]).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{bail, Context, Result};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, State, Url, Webview};
+
+use crate::acp::{AgentHub, BAR};
+use crate::ai::probe::{self, TestOutcome};
+use crate::ai::{self, SaveInput};
+use crate::appearance::{self, Appearance};
+use crate::config::DEFAULT_OLLAMA_CONTEXT;
+use crate::paths::ui_base_url;
+use crate::state::AppState;
+
+/// File name of the bundled page.
+pub const PAGE: &str = "onboarding.html";
+/// File name of the bundled AI panel page (`command_bar.rs` loads it).
+const PANEL_PAGE: &str = "command-bar.html";
+
+/// What the AI panel's settings view may ask for: look at, test, add, switch and remove an AI.
+/// Everything else (the welcome flow, the look, Start Over, leaving the screen) stays on the
+/// setup page.
+const PANEL_OPS: &[&str] = &[
+    "overview",
+    "detect",
+    "list_models",
+    "test_provider",
+    "save_provider",
+    "remove_provider",
+    "set_active",
+    "open_external",
+];
+
+/// Which part of the screen to show.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    /// The introduction (first run, or "Welcome tour").
+    Welcome,
+    /// Straight to connecting an AI.
+    Ai,
+    /// The "Start over" confirmation (File menu).
+    Reset,
+    /// The About screen (Help menu).
+    About,
+}
+
+/// The step the page should open on (read by the page when it loads).
+pub struct Intent(pub Mutex<Step>);
+
+impl Intent {
+    pub fn new() -> Self {
+        Intent(Mutex::new(Step::Welcome))
+    }
+}
+
+/// True while the main window is meant to be showing the setup page. Shared
+/// with the navigation guard.
+#[derive(Clone)]
+pub struct SetupMode(Arc<AtomicBool>);
+
+impl SetupMode {
+    pub fn new(active: bool) -> Self {
+        SetupMode(Arc::new(AtomicBool::new(active)))
+    }
+    pub fn is_active(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+    pub fn set(&self, active: bool) {
+        self.0.store(active, Ordering::SeqCst);
+    }
+}
+
+/// Where the bundled setup page is served from.
+pub fn setup_url() -> Url {
+    let text = if cfg!(any(windows, target_os = "android")) {
+        format!("http://tauri.localhost/{PAGE}")
+    } else {
+        format!("tauri://localhost/{PAGE}")
+    };
+    Url::parse(&text).expect("valid setup url")
+}
+
+/// True only for the bundled setup page. The mutable UI's own origin never
+/// matches, whatever path it serves.
+pub fn is_setup_url(url: &Url) -> bool {
+    is_bundled_page(url, PAGE)
+}
+
+/// True only for the bundled AI panel page.
+fn is_panel_url(url: &Url) -> bool {
+    is_bundled_page(url, PANEL_PAGE)
+}
+
+fn is_bundled_page(url: &Url, page: &str) -> bool {
+    let app_origin = match url.scheme() {
+        "http" => url.host_str() == Some("tauri.localhost"),
+        "tauri" => url.host_str() == Some("localhost"),
+        _ => false,
+    };
+    app_origin && url.path() == format!("/{page}") && url.query().is_none() && url.port().is_none()
+}
+
+/// The main window's page (the UI, or this setup screen). Not the AI panel beside it.
+fn main_window(app: &AppHandle) -> Result<Webview> {
+    app.get_webview("main").context("main window not found")
+}
+
+/// Show the setup screen in the main window on `step`.
+pub fn open(app: &AppHandle, step: Step) -> Result<()> {
+    if let Some(intent) = app.try_state::<Intent>() {
+        *intent.0.lock().unwrap() = step;
+    }
+    let mode = app.try_state::<SetupMode>().context("setup state is missing")?;
+    mode.set(true);
+    let _ = crate::command_bar::hide(app);
+    let main = main_window(app)?;
+    if main.url().is_ok_and(|u| is_setup_url(&u)) {
+        // Already there: just switch step.
+        app.emit_to("main", "setup:goto", step)?;
+    } else {
+        main.navigate(setup_url())?;
+    }
+    Ok(())
+}
+
+/// Leave the setup screen and go back to the notes UI.
+fn leave(app: &AppHandle) -> Result<()> {
+    if let Some(mode) = app.try_state::<SetupMode>() {
+        mode.set(false);
+    }
+    let url = Url::parse(ui_base_url())?.join("index.html")?;
+    main_window(app)?.navigate(url)?;
+    Ok(())
+}
+
+/// Open an https page in the system browser. Only exact addresses from a
+/// fixed list (each provider's "get a key" page, the Ollama and LM Studio
+/// download pages) are allowed.
+fn open_in_browser(url: &str) -> Result<()> {
+    if !ai::is_allowed_external_url(url) {
+        bail!("that address can't be opened from here");
+    }
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.spawn().context("starting the browser")?;
+    Ok(())
+}
+
+// ------------------------------------------------------------- the command
+
+type S<'a> = State<'a, Arc<AppState>>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    format!("{e:#}")
+}
+
+fn parse_args<T: DeserializeOwned>(v: Value) -> Result<T, String> {
+    serde_json::from_value(v).map_err(|e| format!("bad arguments: {e}"))
+}
+
+fn out<T: Serialize>(v: T) -> Result<Value, String> {
+    serde_json::to_value(v).map_err(err)
+}
+
+/// A provider as typed into the form, before (or without) saving it.
+#[derive(Debug, Deserialize)]
+struct Target {
+    /// An already-saved provider whose stored key may be used.
+    name: Option<String>,
+    protocol: Option<String>,
+    base_url: String,
+    model: Option<String>,
+    api_key: Option<String>,
+    api_key_env: Option<String>,
+    context_length: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Named {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct UrlArg {
+    url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Look {
+    appearance: String,
+}
+
+/// What the "Start over" screen asked to be erased.
+#[derive(Debug, Deserialize)]
+struct StartOver {
+    erase_notes: bool,
+    reset_ui: bool,
+    forget_ai: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct Finish {
+    open_bar: bool,
+    prefill: Option<String>,
+}
+
+/// Whether `op` may be run by the web view `label` showing `url`. The setup page (the main
+/// window's web view, while setup is active) may run anything. The AI panel's bundled page may
+/// run only [`PANEL_OPS`]. The AI-written UI is the main window's web view too, but it never
+/// shows the setup page while setup is active, and it cannot take the panel's label.
+fn caller_allowed(label: &str, url: Option<&Url>, setup_active: bool, op: &str) -> bool {
+    let Some(url) = url else { return false };
+    if label == "main" {
+        setup_active && is_setup_url(url)
+    } else if label == BAR {
+        is_panel_url(url) && PANEL_OPS.contains(&op)
+    } else {
+        false
+    }
+}
+
+/// Refuse unless the caller is allowed to run `op` (see [`caller_allowed`]).
+fn require_caller(webview: &Webview, mode: &SetupMode, op: &str) -> Result<(), String> {
+    let url = webview.url().ok();
+    if caller_allowed(webview.label(), url.as_ref(), mode.is_active(), op) {
+        Ok(())
+    } else {
+        Err("that is only available on the setup screen".into())
+    }
+}
+
+/// Every setup operation. One entry point, one gate: the operations below are
+/// plain functions and cannot be invoked from a page directly.
+#[tauri::command]
+pub async fn setup_call(
+    webview: Webview,
+    app: AppHandle,
+    state: S<'_>,
+    hub: State<'_, Arc<AgentHub>>,
+    mode: State<'_, SetupMode>,
+    intent: State<'_, Intent>,
+    op: String,
+    args: Option<Value>,
+) -> Result<Value, String> {
+    require_caller(&webview, &mode, &op)?;
+    let a = args.unwrap_or(Value::Null);
+    match op.as_str() {
+        "context" => out(json!({
+            "step": *intent.0.lock().unwrap(),
+            "first_run": !state.ai.welcome_done(),
+            // The page paints itself in this look from its first frame, so
+            // reopening setup from the menu keeps the user's choice.
+            "appearance": state.ai.appearance(),
+            // Shown on the About screen.
+            "version": app.package_info().version.to_string(),
+        })),
+        // What "Start over" would delete, for the confirmation text.
+        "reset_info" => out(json!({ "items": state.db.count().map_err(err)? })),
+        "start_over" => {
+            let o: StartOver = parse_args(a)?;
+            // The only irreversible step goes last, so a failure before it
+            // leaves the notes alone. The old interface stays in the history.
+            if o.reset_ui {
+                state.snapshots.reset_to_default().map_err(err)?;
+                (state.on_ui_change)();
+            }
+            state.ai.start_over(o.forget_ai).map_err(err)?;
+            hub.new_session(); // drop the old agent session and its settings
+            appearance::apply(&app, Appearance::System);
+            if o.erase_notes {
+                state.db.erase_all().map_err(err)?;
+                // The automatic backups hold the same notes: they must not outlive them.
+                crate::backup::remove_all(&state.paths.home).map_err(err)?;
+            }
+            open(&app, Step::Welcome).map_err(err)?;
+            Ok(Value::Null)
+        }
+        // Leave without changing anything (Cancel on the "Start over" screen).
+        "close" => {
+            leave(&app).map_err(err)?;
+            Ok(Value::Null)
+        }
+        "set_appearance" => {
+            let look: Look = parse_args(a)?;
+            let chosen = Appearance::parse(&look.appearance)
+                .ok_or_else(|| format!("unknown appearance {:?}", look.appearance))?;
+            state.ai.set_appearance(chosen).map_err(err)?;
+            appearance::apply(&app, chosen);
+            Ok(Value::Null)
+        }
+        "overview" => out(state.ai.overview()),
+        "detect" => out(probe::detect().await),
+        "list_models" => {
+            let t: Target = parse_args(a)?;
+            let protocol = ai::parse_protocol(t.protocol.as_deref()).map_err(err)?;
+            let key = state.ai.key_for_test(t.name.as_deref(), t.api_key.as_deref(), t.api_key_env.as_deref());
+            out(probe::list_models(protocol, &t.base_url, key.as_deref()).await.map_err(err)?)
+        }
+        "test_provider" => {
+            let t: Target = parse_args(a)?;
+            let protocol = ai::parse_protocol(t.protocol.as_deref()).map_err(err)?;
+            let key = state.ai.key_for_test(t.name.as_deref(), t.api_key.as_deref(), t.api_key_env.as_deref());
+            let ctx = t.context_length.filter(|n| *n != 0).unwrap_or(DEFAULT_OLLAMA_CONTEXT);
+            let outcome: TestOutcome =
+                probe::test_chat(protocol, &t.base_url, t.model.as_deref().unwrap_or(""), key.as_deref(), ctx).await;
+            out(outcome)
+        }
+        "save_provider" => {
+            let input: SaveInput = parse_args(a)?;
+            state.ai.save(input).map_err(err)?;
+            hub.new_session(); // pick up the new settings on the next prompt
+            out(state.ai.overview())
+        }
+        "remove_provider" => {
+            let n: Named = parse_args(a)?;
+            state.ai.remove(&n.name).map_err(err)?;
+            hub.new_session();
+            out(state.ai.overview())
+        }
+        "set_active" => {
+            let n: Named = parse_args(a)?;
+            state.ai.set_active(&n.name).map_err(err)?;
+            hub.new_session();
+            out(state.ai.overview())
+        }
+        "open_external" => {
+            let u: UrlArg = parse_args(a)?;
+            open_in_browser(&u.url).map_err(err)?;
+            Ok(Value::Null)
+        }
+        "finish" => {
+            let f: Finish = parse_args(a)?;
+            state.ai.set_welcome_done(true).map_err(err)?;
+            leave(&app).map_err(err)?;
+            if f.open_bar {
+                crate::command_bar::show_with(&app, f.prefill).map_err(err)?;
+            }
+            Ok(Value::Null)
+        }
+        other => Err(format!("unknown setup operation {other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn only_the_bundled_page_counts_as_the_setup_page() {
+        assert!(is_setup_url(&url("http://tauri.localhost/onboarding.html")));
+        assert!(is_setup_url(&url("tauri://localhost/onboarding.html")));
+        assert!(is_setup_url(&setup_url()));
+        for bad in [
+            // The AI-written UI's own origin, even at the same path.
+            "http://ui.localhost/onboarding.html",
+            "ui://localhost/onboarding.html",
+            // Look-alikes.
+            "http://tauri.localhost.evil.com/onboarding.html",
+            "https://tauri.localhost/onboarding.html",
+            "http://tauri.localhost:8080/onboarding.html",
+            "http://tauri.localhost/onboarding.html?x=1",
+            "http://tauri.localhost/other.html",
+            "http://tauri.localhost/onboarding.html/../index.html",
+            "file:///C:/onboarding.html",
+        ] {
+            assert!(!is_setup_url(&url(bad)), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_the_bundled_panel_page_counts_as_the_panel() {
+        assert!(is_panel_url(&url("http://tauri.localhost/command-bar.html")));
+        assert!(is_panel_url(&url("tauri://localhost/command-bar.html")));
+        for bad in [
+            "http://ui.localhost/command-bar.html",
+            "http://tauri.localhost.evil.com/command-bar.html",
+            "http://tauri.localhost/command-bar.html?x=1",
+            "http://tauri.localhost/onboarding.html",
+            "https://tauri.localhost/command-bar.html",
+        ] {
+            assert!(!is_panel_url(&url(bad)), "{bad}");
+        }
+        // The two bundled pages are not interchangeable.
+        assert!(!is_setup_url(&url("http://tauri.localhost/command-bar.html")));
+    }
+
+    #[test]
+    fn the_panel_may_run_only_the_connection_operations() {
+        let panel = url("http://tauri.localhost/command-bar.html");
+        for op in PANEL_OPS {
+            assert!(caller_allowed(BAR, Some(&panel), false, op), "{op}");
+        }
+        // Not the welcome flow, the look, Start Over, or leaving the screen.
+        for op in ["context", "set_appearance", "reset_info", "start_over", "close", "finish", "nope"] {
+            assert!(!PANEL_OPS.contains(&op), "{op} must stay on the setup page");
+            assert!(!caller_allowed(BAR, Some(&panel), true, op), "{op}");
+        }
+        // The panel label alone is not enough: the page has to be the bundled panel.
+        let other = url("http://ui.localhost/index.html");
+        assert!(!caller_allowed(BAR, Some(&other), false, "save_provider"));
+        assert!(!caller_allowed(BAR, None, false, "save_provider"));
+    }
+
+    #[test]
+    fn the_notes_ui_never_gets_setup_operations() {
+        let setup = url("http://tauri.localhost/onboarding.html");
+        let ui = url("http://ui.localhost/index.html");
+        let panel = url("http://tauri.localhost/command-bar.html");
+        // The setup page, while setup is active, may run anything.
+        assert!(caller_allowed("main", Some(&setup), true, "start_over"));
+        assert!(caller_allowed("main", Some(&setup), true, "save_provider"));
+        // Not when setup is off, and not from the UI's own page.
+        assert!(!caller_allowed("main", Some(&setup), false, "save_provider"));
+        assert!(!caller_allowed("main", Some(&ui), true, "save_provider"));
+        assert!(!caller_allowed("main", Some(&ui), false, "save_provider"));
+        // The main web view showing the panel's address is still not the panel.
+        assert!(!caller_allowed("main", Some(&panel), true, "save_provider"));
+        // Any other web view is refused.
+        assert!(!caller_allowed("other", Some(&setup), true, "save_provider"));
+    }
+
+    #[test]
+    fn setup_mode_is_a_shared_switch() {
+        let a = SetupMode::new(false);
+        let b = a.clone();
+        assert!(!b.is_active());
+        a.set(true);
+        assert!(b.is_active());
+    }
+}

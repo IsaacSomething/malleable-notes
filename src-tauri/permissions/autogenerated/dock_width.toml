@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dock-width"
+description = "Enables the dock_width command without any pre-configured scope."
+commands.allow = ["dock_width"]
+
+[[permission]]
+identifier = "deny-dock-width"
+description = "Denies the dock_width command without any pre-configured scope."
+commands.deny = ["dock_width"]

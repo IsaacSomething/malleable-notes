@@ -1,0 +1,166 @@
+/* Notes feature: note list + editor. Colors and radii come from core/theme.css.
+   Flat on purpose: one background, hairline borders, no shadows. */
+.notes {
+  --sidebar-width: 340px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--sidebar-width) 1fr;
+}
+
+/* Sidebar */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+}
+
+.sidebar-header {
+  display: flex;
+  gap: 8px;
+  padding: 14px 14px 8px;
+}
+
+.search {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid transparent;
+  color: var(--text-muted);
+}
+.search:focus-within { border-color: var(--text-muted); }
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-primary);
+}
+.search input::placeholder { color: var(--text-muted); }
+
+.tabs {
+  display: flex;
+  gap: 16px;
+  padding: 2px 16px 6px;
+}
+.tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px 0;
+  font-size: 13px;
+}
+.tabs button:hover { color: var(--text-primary); }
+.tabs button.on { color: var(--text-primary); border-bottom-color: var(--text-primary); font-weight: 600; }
+
+.note-list {
+  flex: 1;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 4px 8px 16px;
+}
+
+.note-row {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  margin-bottom: 1px;
+}
+.note-row:hover { background: var(--bg-hover); }
+.note-row.active { background: var(--bg-active); }
+
+.row-top { display: flex; align-items: center; gap: 6px; }
+.row-title {
+  flex: 1;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pin { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); }
+.row-snippet {
+  color: var(--text-muted);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.row-date { color: var(--text-muted); font-size: 11.5px; margin-top: 2px; opacity: 0.8; }
+
+.list-empty { color: var(--text-muted); padding: 24px 12px; text-align: center; font-size: 13px; }
+
+/* Editor: a calm column of text on the page itself. */
+.editor {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  padding: 0 24px;
+}
+
+.editor-inner {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-width: 1320px; /* the text column: wide, but it stops growing on very large windows */
+  margin: 0 auto;
+  padding: 14px 16px 12px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+}
+.toolbar-actions { display: flex; gap: 2px; }
+
+.save-state { font-size: 12px; color: var(--text-muted); }
+.save-state.error { color: var(--danger); }
+
+.title-input {
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-family: var(--font-text);
+  font-size: 28px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  padding: 18px 0 6px;
+}
+.title-input::placeholder, .body-input::placeholder { color: var(--text-muted); opacity: 0.6; }
+
+.body-input {
+  flex: 1;
+  min-height: 0;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-family: var(--font-text);
+  font-size: 16px;
+  line-height: 1.75;
+  padding: 6px 0 20px;
+}
+
+.empty-state {
+  margin: auto;
+  text-align: center;
+  color: var(--text-muted);
+}
+.empty-state p { margin: 0 0 14px; }
+
+@media (max-width: 720px) {
+  .notes { --sidebar-width: 220px; }
+  .editor { padding: 0 8px; }
+}
