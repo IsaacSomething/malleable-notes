@@ -100,6 +100,8 @@ pub struct AppStatus {
     /// Present only while the newest version of the UI is an AI change (not a
     /// restore, reset or the original), so "Undo" always means that change.
     pub last_ui_change: Option<UiChange>,
+    /// What the user calls the app: the name they gave it when setting up, or the default.
+    pub app_name: String,
 }
 
 fn last_ui_change(state: &AppState) -> Option<UiChange> {
@@ -110,7 +112,7 @@ fn last_ui_change(state: &AppState) -> Option<UiChange> {
 
 #[tauri::command]
 pub async fn app_status(state: S<'_>, hub: State<'_, Arc<AgentHub>>) -> Result<AppStatus, String> {
-    Ok(AppStatus { ai: hub.status(), last_ui_change: last_ui_change(&state) })
+    Ok(AppStatus { ai: hub.status(), last_ui_change: last_ui_change(&state), app_name: state.ai.app_name() })
 }
 
 // The in-window title bar (see `titlebar.js`) lives inside the page, so the page's own
@@ -125,10 +127,11 @@ pub async fn menu_action(app: AppHandle, id: String) -> Result<(), String> {
     Ok(())
 }
 
-/// The newest versions of the UI, for the "Restore Version" menu (newest first).
+/// The newest versions of the UI, for the "Restore Version" menu (newest first). Only the
+/// few that menu shows; the "All changes" screen reads the full list through `setup_call`.
 #[tauri::command]
 pub async fn ui_history(state: S<'_>) -> Result<Vec<CommitInfo>, String> {
-    state.snapshots.history(12).map_err(err)
+    state.snapshots.history(crate::menu::MENU_VERSIONS).map_err(err)
 }
 
 /// What the title bar's buttons and drag area ask of the window. Returns whether the

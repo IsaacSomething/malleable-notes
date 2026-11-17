@@ -1,4 +1,7 @@
 /* Design tokens: restyle the whole app by changing these.
+   THERE ARE THREE THEMES (light, dark, reading) and the user switches between them from the UI
+   menu, so any restyle must change all three: both values of every light-dark() token, and the
+   reading block at the bottom. Never hard-code a colour in a feature; add a token here instead.
    Each colour is written light-dark(<light>, <dark>), so both modes sit on one line.
    The app puts data-appearance="light" | "dark" | "reading" on <html> when the user
    has chosen a base look; with no attribute the page follows the system. "Reading"

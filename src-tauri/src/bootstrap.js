@@ -30,9 +30,10 @@
   });
   Object.defineProperty(window, 'notesApi', { value: api, writable: false, configurable: false });
 
-  // 1b. What the core knows that an interface may show (read-only): the AI's state
-  // and the last change an AI made to the UI. The status bar is built on this.
-  //   get() -> { ai: { state, agent, message }, last_ui_change: { summary, time } | null }
+  // 1b. What the core knows that an interface may show (read-only): the AI's state,
+  // the last change an AI made to the UI, and the name the user gave the app.
+  // The status bar is built on this.
+  //   get() -> { ai: { state, agent, message }, last_ui_change: { summary, time } | null, app_name }
   //   onChange(cb) calls cb now and whenever the status changes; returns a stop function.
   //   openCommandBar() toggles the Ctrl+K bar.
   // ai.state is one of: unconfigured | idle | starting | ready | busy | error.

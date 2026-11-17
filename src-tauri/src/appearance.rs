@@ -29,6 +29,20 @@ const LIGHT_BG: Color = Color(0xff, 0xff, 0xff, 0xff);
 const READING_BG: Color = Color(0xf5, 0xf0, 0xe6, 0xff);
 
 impl Appearance {
+    /// Every choice, in the order the UI menu's Theme item lists them. (`titlebar.js` has the
+    /// same list for the Windows title bar.)
+    pub const ALL: [Appearance; 4] = [Appearance::Light, Appearance::Dark, Appearance::Reading, Appearance::System];
+
+    /// How the Theme menu names it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::System => "Follow System",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+            Appearance::Reading => "Reading",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Appearance::System => "system",
@@ -132,6 +146,8 @@ pub fn apply(app: &AppHandle, a: Appearance) {
             let _ = view.eval(script(a));
         }
     }
+    // The native menu's Theme item shows which one is in use.
+    crate::menu::refresh_theme(app);
 }
 
 /// Add `data-appearance` to the document's `<html>` tag. Anything that is not
@@ -218,6 +234,22 @@ mod tests {
             assert_eq!(Appearance::parse(a.name()), Some(a));
         }
         assert_eq!(Appearance::parse("Dark"), None, "the setup page must send exact names");
+    }
+
+    #[test]
+    fn the_theme_menu_lists_every_choice_once_with_a_distinct_label() {
+        let mut names: Vec<&str> = Appearance::ALL.iter().map(|a| a.name()).collect();
+        let mut labels: Vec<&str> = Appearance::ALL.iter().map(|a| a.label()).collect();
+        names.sort();
+        labels.sort();
+        names.dedup();
+        labels.dedup();
+        assert_eq!(names.len(), 4);
+        assert_eq!(labels.len(), 4);
+        // The menu item ids carry the name, which `Appearance::parse` accepts back.
+        for a in Appearance::ALL {
+            assert_eq!(Appearance::parse(a.name()), Some(a));
+        }
     }
 
     #[test]

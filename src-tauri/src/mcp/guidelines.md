@@ -41,7 +41,8 @@ function kanbanFeature() { return { /* Alpine component */ }; }
 - Slots: `header` is a bar across the top (empty and hidden until a feature
   fills it); `content` is the main area (the notes feature lives there);
   `footer` is a slim bar along the bottom edge (the `status` feature, the status
-  bar, lives there); `overlay` is for floating panels and dialogs above everything.
+  bar, lives there); `overlay` is for small floating things (dialogs, menus, toasts) above
+  everything, never for a full-page view (see "Layout rules").
 - Add the feature's script to `index.html` with ONE line, before the Alpine
   `<script defer>` line: `<script src="features/kanban/kanban.js"></script>`.
 - Put markup in the `html:` template string. Don't use backticks or `${` inside it.
@@ -122,7 +123,8 @@ Rules:
 - Reorder with fractional `position`: new position = midpoint of the neighbours.
 
 ## What the app knows: `window.appStatus` (read-only)
-`appStatus.get()` resolves to `{ ai: { state, agent, message }, last_ui_change: { summary, time } | null }`;
+`appStatus.get()` resolves to `{ ai: { state, agent, message }, last_ui_change: { summary, time } | null, app_name }`;
+`app_name` is what the user calls the app (they may have named it during setup), so show that, never a hard-coded name;
 `appStatus.onChange(cb)` calls `cb` now and on every change and returns a stop function;
 `appStatus.openCommandBar()` opens the AI panel (Ctrl+K), or focuses it if it is open. `ai.state` is `unconfigured`, `idle`,
 `starting`, `ready`, `busy` or `error`; `agent` is a display name such as "Claude Code" or
@@ -148,19 +150,56 @@ left margin on `<body>` of the same width (the `--mn-dock` property, 0 while the
 flow or flex inside `#app`; anything pinned with `position: fixed; left: 0`, or sized with
 `100vw`, would sit under the panel. Never set `margin-left` on `body` yourself.
 
-## Styling
-Use the CSS custom properties from `core/theme.css` so a theme change is a single
-edit: `--bg-primary --bg-surface --bg-hover --bg-active --border --text-primary
---text-muted --accent --accent-contrast --accent-soft --danger --radius
---radius-sm --shadow --font-sans --font-text --font-mono`. Never hard-code colors
-in a feature.
+## Layout rules: stay inside the page, keep the status bar
+The page area is the window minus the title bar (and minus the AI panel while it is open).
+Everything you build must fit inside it, and **the status bar (`#slot-footer`, the `status`
+feature) must always stay visible**: it shows the AI's state and is how the user gets back to the
+AI panel. Never hide, cover, shrink or remove it unless the user explicitly asks.
+- A **full-page view** (a Kanban board, a calendar, a canvas, a table) goes in the `content` slot:
+  render it where the notes list and editor are, or switch the content area between views with a
+  toggle or tabs (a small control in the `header` slot is fine). Do NOT make it a layer over the
+  window with `position: fixed` / `absolute`, `inset: 0`, `100vh` or `100vw`. Fixed positioning is
+  measured from the whole window, not the page area, so such a layer covers the status bar and
+  slides under the title bar and the AI panel.
+- The `overlay` slot is only for small floating things: dialogs, menus, popovers, toasts. A dialog
+  backdrop (`position: fixed; inset: 0` with a translucent color) is fine; a solid box that fills
+  the window is not.
+- Fill the space with flex or grid: the parent is `height: 100%` (or a flex column), the view gets
+  `flex: 1; min-height: 0`, and only the regions that must scroll (a column's list of cards, the
+  note list) get `overflow: auto`. The page itself must never scroll.
+- Windows can be small (down to about 520 by 380): let wide layouts scroll inside their own
+  region (`overflow-x: auto` with a `min-width` on the columns) instead of growing the page.
 
-Every color token is written `light-dark(<light>, <dark>)`, so change both values.
-The user picks a base look (light, dark or reading, or "follow the system") and the
-app sets `data-appearance="light|dark|reading"` on `<html>`; with no attribute the
-page follows the system. `core/theme.css` holds the reading overrides in
-`:root[data-appearance="reading"]`. If the user asks for a different theme, edit the
-tokens; keep the three looks working unless they ask you to drop one.
+## Styling: there are three themes, and a restyle must cover all of them
+The app has three core themes that the user switches between (UI menu, Theme; also the
+welcome flow): **Light**, **Dark** and **Reading** (warm paper and a serif face for long
+notes). There is also "Follow System", which simply picks light or dark. The app sets
+`data-appearance="light|dark|reading"` on `<html>`; with no attribute the page follows the system.
+
+**Every request that changes how the app looks (a new color scheme, "make it like site X",
+"more modern", "warmer", a new font, different corners or spacing, a new feature that needs
+its own colors) must be carried out for all three themes, every time, without being asked.**
+Never design for the theme you happen to be looking at and leave the others as they were.
+Concretely:
+1. Restyle through the tokens in `core/theme.css`: `--bg-primary --bg-surface --bg-hover
+   --bg-active --border --text-primary --text-muted --accent --accent-contrast --accent-soft
+   --danger --ok --shadow` and the fonts and radii. Features use only these tokens.
+2. Write each color token as `light-dark(<light value>, <dark value>)`, and change BOTH values.
+3. Give the Reading theme its own values for every color token in
+   `:root[data-appearance="reading"] { … }` (it may also set `--font-text` to a serif). Reading is
+   a light, warm theme, not a copy of Light.
+4. Keep the `color-scheme` rules (`:root[data-appearance="light"] { color-scheme: light; }`, the
+   same for dark and reading) so form controls and scrollbars match.
+5. A token that is meant to be the same in every theme (a brand color, a radius) may have one value;
+   say so in a comment next to it.
+6. Any token you add gets values for all three themes. Never hard-code a color (hex, rgb, hsl) in a
+   feature's CSS or in markup; add a token instead. Never use `@media (prefers-color-scheme)` in a
+   feature: it ignores the theme the user picked, and the tokens already follow it.
+7. Check legibility in each theme: text against its background, the accent against both, hover and
+   active states, borders, and the status bar. Light text on a light background is the usual mistake.
+8. Say in your final reply that you styled all three themes, and record the palette in `FEATURES.md`.
+Only skip a theme if the user explicitly asks you to (for example "remove the reading theme");
+note that in `FEATURES.md`.
 
 ## Alpine.js patterns
 - Define each feature's component as a global function and mount it with

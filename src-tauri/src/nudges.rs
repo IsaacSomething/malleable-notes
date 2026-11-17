@@ -6,6 +6,12 @@
 //! `FEATURES.md` is an up-to-date map. These checks tell the agent, in the
 //! tool result it is already reading, when it is drifting from that.
 //!
+//! The same channel warns about layout that hides the status bar (the user's way back to
+//! the AI panel): a solid `position: fixed; inset: 0` box, or `100vh` / `100vw` sizes. And it
+//! warns when a restyle would leave out one of the three themes (light, dark, reading): a token
+//! file without the reading theme or without dark values, hard-coded colours in a feature's CSS,
+//! or `prefers-color-scheme` in a feature.
+//!
 //! They are advice, not errors: nothing is rejected.
 
 use std::path::Path;
@@ -67,6 +73,144 @@ fn mentioned_features(map: &str) -> Vec<String> {
     out
 }
 
+/// `text` lower-cased with all white space removed, for crude pattern checks.
+fn squash(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase()
+}
+
+/// The declarations of every rule in `text` (a stylesheet, a `<style>` block or markup with
+/// inline `style="…"`), lower-cased with all white space removed: `position:fixed`. Crude on
+/// purpose; it only has to recognise a few patterns.
+fn rules(text: &str) -> Vec<Vec<String>> {
+    squash(text)
+        .split('}')
+        .map(|rule| {
+            rule.split(|c: char| matches!(c, '{' | ';' | '"' | '\''))
+                .map(str::to_string)
+                .collect::<Vec<String>>()
+        })
+        .collect()
+}
+
+/// A solid box pinned to all four sides of the window. Fixed positioning is measured from the
+/// window, not from the page area (below the title bar, beside the AI panel, above the status
+/// bar), so a full-page view built this way hides the status bar and slides under the title bar.
+/// A translucent backdrop behind a dialog, or a drawer pinned to three sides, is not this.
+fn covers_the_window(rule: &[String]) -> bool {
+    let has = |d: &str| rule.iter().any(|x| x == d);
+    let pinned = has("position:fixed")
+        && (has("inset:0") || has("inset:0px") || (has("top:0") && has("right:0") && has("bottom:0") && has("left:0")));
+    let solid = rule.iter().any(|d| {
+        d.strip_prefix("background:")
+            .or_else(|| d.strip_prefix("background-color:"))
+            .is_some_and(|v| !["rgba(", "hsla(", "transparent", "color-mix(", "none"].iter().any(|clear| v.contains(clear)))
+    });
+    pinned && solid
+}
+
+/// Sized as tall or wide as the window itself, which is more than the page area.
+fn sized_to_the_window(rule: &[String]) -> bool {
+    rule.iter().any(|d| matches!(d.as_str(), "height:100vh" | "min-height:100vh" | "width:100vw" | "min-width:100vw"))
+}
+
+/// Layout mistakes that hide the status bar or push the page out of its area. Listed first in
+/// the nudges so the cap never drops them.
+fn layout_nudges(written: &str, text: &str) -> Vec<String> {
+    let rules = rules(text);
+    let mut out = Vec::new();
+    if rules.iter().any(|r| covers_the_window(r)) {
+        out.push(format!(
+            "{written} pins a solid box to the whole window (position: fixed; inset: 0). Fixed positioning is measured from the window, not the page area, so it covers the status bar (where the user gets back to the AI panel) and slides under the title bar and the AI panel. Put a full-page view in the `content` slot instead and keep the `overlay` slot for small floating things (a translucent dialog backdrop is fine). Never hide or cover the status bar."
+        ));
+    }
+    if rules.iter().any(|r| sized_to_the_window(r)) {
+        out.push(format!(
+            "{written} sizes something with 100vh or 100vw. The app draws a title bar above the page and the AI panel beside it, so the page area is smaller than the window. Use height: 100% (or flex: 1; min-height: 0) and width: 100% instead; otherwise the page scrolls and the status bar is pushed out of sight."
+        ));
+    }
+    out
+}
+
+/// The file that holds the design tokens (`core/theme.css` in the seed UI).
+const THEME_FILE: &str = "core/theme.css";
+
+/// A colour written out in a CSS value (already squashed and lower-cased), other than plain
+/// black or white, which read the same in every theme. Values that use a token (`var(…)`,
+/// even with a fallback) or a `url(…)` are not colours of their own.
+fn hard_coded_color(value: &str) -> Option<String> {
+    if value.contains("var(") || value.contains("url(") {
+        return None;
+    }
+    for (i, _) in value.match_indices('#') {
+        let hex: String = value[i + 1..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+        if matches!(hex.len(), 3 | 4 | 6 | 8) && !matches!(hex.as_str(), "000" | "fff" | "000000" | "ffffff") {
+            return Some(format!("#{hex}"));
+        }
+    }
+    for func in ["rgb(", "rgba(", "hsl(", "hsla("] {
+        if let Some(i) = value.find(func) {
+            let rest = &value[i..];
+            if rest.starts_with("rgba(0,0,0,")
+                || rest.starts_with("rgb(0,0,0)")
+                || rest.starts_with("rgba(255,255,255,")
+                || rest.starts_with("rgb(255,255,255)")
+            {
+                continue;
+            }
+            let end = rest.find(')').map_or(rest.len(), |n| n + 1);
+            return Some(rest[..end].to_string());
+        }
+    }
+    None
+}
+
+/// The user switches between three themes (light, dark, reading), so a restyle has to cover all
+/// of them. These catch the usual ways of not doing that: a token file with no reading theme or
+/// no dark values, colours written straight into a feature's CSS, and `prefers-color-scheme` in a
+/// feature (it ignores the theme the user picked).
+fn theme_nudges(written: &str, text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if extension(written) != "css" {
+        return out;
+    }
+    if written == THEME_FILE {
+        // Quotes dropped, so `[data-appearance="reading"]` and `[data-appearance=reading]` both match.
+        let flat: String = squash(text).chars().filter(|c| *c != '"' && *c != '\'').collect();
+        if !flat.contains("data-appearance=reading") {
+            out.push(format!(
+                "{written} has no :root[data-appearance=\"reading\"] block. The user switches between three themes (light, dark and reading), so give the reading theme its own values for every color token (a warm, light palette), not just light and dark."
+            ));
+        }
+        let own_dark_rule = flat
+            .split('}')
+            .any(|rule| rule.contains("data-appearance=dark") && (rule.contains("{--") || rule.contains(";--")));
+        if !(flat.contains("light-dark(") || flat.contains("prefers-color-scheme") || own_dark_rule) {
+            out.push(format!(
+                "{written} gives every color a single value, so light and dark look the same. The user switches between three themes: write each color token as light-dark(<light>, <dark>) and give the reading theme its values in :root[data-appearance=\"reading\"]."
+            ));
+        }
+        return out;
+    }
+    if squash(text).contains("prefers-color-scheme") {
+        out.push(format!(
+            "{written} uses @media (prefers-color-scheme). That follows the operating system and ignores the theme the user picked in the UI menu. Use the tokens from {THEME_FILE} (they already follow the chosen theme) and put any per-theme values there."
+        ));
+    }
+    let hard_coded = rules(text).iter().flatten().find_map(|decl| {
+        let (property, value) = decl.split_once(':')?;
+        if property.starts_with("--") || property.contains("shadow") || property.contains("filter") {
+            return None; // a token being defined, or a shadow
+        }
+        hard_coded_color(value)
+    });
+    if let Some(color) = hard_coded {
+        out.push(format!(
+            "{written} hard-codes a color ({color}). It will look the same in all three themes (light, dark and reading). Use a token from {THEME_FILE} instead, and add a token there, with values for all three themes, if none fits."
+        ));
+    }
+    out
+}
+
 /// Nudges for a UI file that was just written (or deleted) at `written`.
 pub fn check(ui_dir: &Path, written: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -76,6 +220,8 @@ pub fn check(ui_dir: &Path, written: &str) -> Vec<String> {
 
     if is_code && !written.starts_with("vendor/") {
         if let Ok(text) = std::fs::read_to_string(ui_dir.join(written)) {
+            out.extend(layout_nudges(written, &text));
+            out.extend(theme_nudges(written, &text));
             let lines = text.lines().count();
             if is_index {
                 if lines > MAX_INDEX_LINES || text.len() > MAX_INDEX_BYTES {
@@ -216,6 +362,145 @@ mod tests {
         std::fs::remove_file(d.path().join("features/kanban/x.js")).unwrap();
         let n = check(d.path(), "features/kanban/kanban.js");
         assert!(n[0].contains("still mentions features/kanban/"), "{n:?}");
+    }
+
+    #[test]
+    fn a_solid_full_window_box_is_flagged() {
+        let d = ui();
+        // The shape that hid the status bar: a "full-window board" in the overlay slot.
+        let board = ".k-board {\n  position: fixed;\n  inset: 0;\n  display: flex;\n  background: var(--bg-primary);\n}\n";
+        std::fs::write(d.path().join("features/notes/notes.css"), board).unwrap();
+        let n = check(d.path(), "features/notes/notes.css");
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].contains("pins a solid box to the whole window") && n[0].contains("status bar"), "{n:?}");
+
+        // The same, spelled with four sides, in an inline style of a template.
+        let inline = "html: `<div style=\"position:fixed; top:0; right:0; bottom:0; left:0; background:var(--bg-primary)\"></div>`\n";
+        std::fs::write(d.path().join("features/notes/notes.js"), inline).unwrap();
+        assert!(check(d.path(), "features/notes/notes.js")[0].contains("whole window"));
+    }
+
+    #[test]
+    fn dialog_backdrops_drawers_and_the_seed_overlay_slot_are_not_flagged() {
+        let d = ui();
+        for css in [
+            // A translucent backdrop behind a dialog.
+            ".scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); }",
+            ".scrim { position: fixed; inset: 0; background: color-mix(in srgb, black 40%, transparent); }",
+            // A drawer pinned to three sides.
+            ".drawer { position: fixed; top: 0; right: 0; bottom: 0; width: 360px; background: var(--bg-surface); }",
+            // Solid, but not pinned to the window.
+            ".board { position: absolute; inset: 0; background: var(--bg-primary); }",
+            // The seed's own overlay slot (nothing painted).
+            "#slot-overlay { position: fixed; inset: 0; z-index: 50; pointer-events: none; }",
+            // A comment that merely mentions the rule.
+            "/* height: 100%, not 100vh: the title bar takes space */\n#app { height: 100%; }",
+        ] {
+            std::fs::write(d.path().join("features/notes/notes.css"), css).unwrap();
+            assert!(check(d.path(), "features/notes/notes.css").is_empty(), "{css}");
+        }
+    }
+
+    #[test]
+    fn sizing_to_the_window_is_flagged() {
+        let d = ui();
+        for css in ["#app { height: 100vh; }", ".x { min-height: 100VH }", ".x { width: 100vw; }"] {
+            std::fs::write(d.path().join("features/notes/notes.css"), css).unwrap();
+            let n = check(d.path(), "features/notes/notes.css");
+            assert_eq!(n.len(), 1, "{css}: {n:?}");
+            assert!(n[0].contains("100vh or 100vw"), "{n:?}");
+        }
+        // Partial uses (a dialog capped at 90vh, a calc) are fine.
+        std::fs::write(d.path().join("features/notes/notes.css"), ".dlg { max-height: 90vh; } .y { height: calc(100vh - 40px); }").unwrap();
+        assert!(check(d.path(), "features/notes/notes.css").is_empty());
+    }
+
+    #[test]
+    fn layout_nudges_come_first_so_the_cap_keeps_them() {
+        let d = ui();
+        std::fs::write(d.path().join(MAP_FILE), "nothing").unwrap();
+        for i in 0..6 {
+            feature(&d, &format!("f{i}"));
+        }
+        let css = format!("#a {{ position: fixed; inset: 0; background: var(--bg-primary); }}\n{}", lines(MAX_LINES + 1));
+        std::fs::write(d.path().join("big.css"), css).unwrap();
+        let n = check(d.path(), "big.css");
+        assert!(n.len() <= MAX_NUDGES);
+        assert!(n[0].contains("whole window"), "{n:?}");
+    }
+
+    #[test]
+    fn the_shipped_theme_file_passes_its_own_checks() {
+        let d = ui();
+        std::fs::create_dir_all(d.path().join("core")).unwrap();
+        std::fs::write(d.path().join("core/theme.css"), include_str!("../../default-ui/core/theme.css")).unwrap();
+        assert!(check(d.path(), "core/theme.css").is_empty());
+    }
+
+    #[test]
+    fn a_token_file_without_the_three_themes_is_flagged() {
+        let d = ui();
+        std::fs::create_dir_all(d.path().join("core")).unwrap();
+        let theme = d.path().join("core/theme.css");
+
+        // One palette only: no dark values and no reading theme.
+        std::fs::write(&theme, ":root { --bg-primary: #ffffff; --text-primary: #111111; }").unwrap();
+        let n = check(d.path(), "core/theme.css");
+        assert_eq!(n.len(), 2, "{n:?}");
+        assert!(n[0].contains("no :root[data-appearance=\"reading\"] block"), "{n:?}");
+        assert!(n[1].contains("single value"), "{n:?}");
+
+        // Light and dark, but no reading theme.
+        std::fs::write(&theme, ":root { --bg-primary: light-dark(#fff, #222); }").unwrap();
+        let n = check(d.path(), "core/theme.css");
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].contains("reading"), "{n:?}");
+
+        // Dark written as its own rule instead of light-dark(), reading present: fine, in any quote style.
+        std::fs::write(
+            &theme,
+            ":root { --a: #fff; } :root[data-appearance='dark'] { --a: #222; } :root[data-appearance=reading] { --a: #f5f0e6; }",
+        )
+        .unwrap();
+        assert!(check(d.path(), "core/theme.css").is_empty());
+    }
+
+    #[test]
+    fn colors_written_into_a_feature_are_flagged_but_tokens_shadows_and_black_and_white_are_not() {
+        let d = ui();
+        let css = |text: &str| {
+            std::fs::write(d.path().join("features/notes/notes.css"), text).unwrap();
+            check(d.path(), "features/notes/notes.css")
+        };
+        let n = css(".card { background: #ff6600; }");
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].contains("hard-codes a color (#ff6600)") && n[0].contains("three themes"), "{n:?}");
+        assert!(css(".card { border: 1px solid rgb(10, 20, 30); }")[0].contains("rgb(10,20,30)"));
+        for ok in [
+            ".card { background: var(--bg-surface); color: var(--text-primary); }",
+            ".card { color: var(--text, #333); }",
+            ".card { box-shadow: 0 2px 8px rgba(40, 40, 90, 0.3); }",
+            ".card { color: #fff; background: #000000; }",
+            ".scrim { background: rgba(0, 0, 0, 0.4); }",
+            ".card { --local: #ff6600; }",
+            ".icon { background: url(#abc); }",
+            "#slot-header:hover { color: red; }",
+        ] {
+            assert!(css(ok).is_empty(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn prefers_color_scheme_in_a_feature_is_flagged() {
+        let d = ui();
+        std::fs::write(
+            d.path().join("features/notes/notes.css"),
+            "@media (prefers-color-scheme: dark) { .a { color: var(--text-primary); } }",
+        )
+        .unwrap();
+        let n = check(d.path(), "features/notes/notes.css");
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].contains("ignores the theme the user picked"), "{n:?}");
     }
 
     #[test]

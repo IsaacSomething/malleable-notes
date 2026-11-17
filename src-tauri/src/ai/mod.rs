@@ -23,8 +23,8 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    valid_provider_name, AgentConfig, AgentPreset, Appearance, ApiProvider, Config, Protocol,
-    BUILTIN_PRESETS, DEFAULT_OLLAMA_CONTEXT,
+    clean_app_name, valid_provider_name, AgentConfig, AgentPreset, Appearance, ApiProvider, Config,
+    Protocol, BUILTIN_PRESETS, DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT,
 };
 use crate::paths::Paths;
 
@@ -243,6 +243,8 @@ struct SecretsFile {
 struct Inner {
     welcome_done: bool,
     appearance: Appearance,
+    /// The user's name for the app; empty means [`DEFAULT_APP_NAME`].
+    app_name: String,
     agent: AgentConfig,
     keys: BTreeMap<String, String>,
 }
@@ -303,6 +305,8 @@ impl AiSettings {
             inner: RwLock::new(Inner {
                 welcome_done: config.welcome_done,
                 appearance: config.appearance,
+                // A hand-edited file may hold anything: keep only a name we would have accepted.
+                app_name: clean_app_name(&config.app_name).unwrap_or_default(),
                 agent: config.agent.clone(),
                 keys,
             }),
@@ -328,13 +332,54 @@ impl AiSettings {
         self.persist(&inner)
     }
 
-    /// Back to a first launch: the welcome flow shows again and the look
-    /// follows the system. With `forget_ai`, saved AI connections, custom
-    /// agents and API keys go too (the approval setting is kept).
+    /// The name to show for the app: the user's own, or the default.
+    pub fn app_name(&self) -> String {
+        Self::display_name(&self.inner.read().unwrap())
+    }
+
+    /// The name the user chose, or `""` while the app still has its default name.
+    pub fn custom_app_name(&self) -> String {
+        self.inner.read().unwrap().app_name.clone()
+    }
+
+    fn display_name(inner: &Inner) -> String {
+        if inner.app_name.is_empty() { DEFAULT_APP_NAME.to_string() } else { inner.app_name.clone() }
+    }
+
+    /// Save the user's name for the app (empty goes back to the default). Returns the name
+    /// that is now showing.
+    pub fn set_app_name(&self, raw: &str) -> Result<String> {
+        let name = clean_app_name(raw)?;
+        let mut inner = self.inner.write().unwrap();
+        if inner.app_name != name {
+            inner.app_name = name;
+            self.persist(&inner)?;
+        }
+        Ok(Self::display_name(&inner))
+    }
+
+    /// A sentence for the AI's instructions when the user has named the app, with a leading
+    /// space so it can follow a sentence; empty while the app has its default name.
+    pub fn app_name_note(&self) -> String {
+        let inner = self.inner.read().unwrap();
+        if inner.app_name.is_empty() {
+            return String::new();
+        }
+        format!(
+            " The user has named their app “{}”: use that name when you talk about the app. An interface can show it with `appStatus.get()` (the `app_name` field).",
+            inner.app_name
+        )
+    }
+
+    /// Back to a first launch: the welcome flow shows again, the look
+    /// follows the system and the app has its default name again. With `forget_ai`,
+    /// saved AI connections, custom agents and API keys go too (the approval
+    /// setting is kept).
     pub fn start_over(&self, forget_ai: bool) -> Result<()> {
         let mut inner = self.inner.write().unwrap();
         inner.welcome_done = false;
         inner.appearance = Appearance::System;
+        inner.app_name.clear();
         if forget_ai {
             let keep = inner.agent.auto_approve_app_tools;
             inner.agent = AgentConfig::default();
@@ -573,6 +618,7 @@ impl AiSettings {
         };
         cfg.welcome_done = inner.welcome_done;
         cfg.appearance = inner.appearance;
+        cfg.app_name = inner.app_name.clone();
         cfg.agent = inner.agent.clone();
         write_atomic(&self.config_path, &cfg.to_toml()?)?;
         let secrets = SecretsFile { keys: inner.keys.clone() };
@@ -636,16 +682,53 @@ mod tests {
     }
 
     #[test]
+    fn the_app_name_is_the_default_until_the_user_gives_one_and_is_saved() {
+        let (ai, dir) = settings();
+        assert_eq!(ai.app_name(), DEFAULT_APP_NAME);
+        assert_eq!(ai.custom_app_name(), "");
+        assert_eq!(ai.app_name_note(), "", "nothing to tell the AI about the default name");
+
+        assert_eq!(ai.set_app_name("  My   Notes ").unwrap(), "My Notes");
+        assert_eq!(ai.app_name(), "My Notes");
+        assert_eq!(ai.custom_app_name(), "My Notes");
+        assert!(ai.app_name_note().contains("“My Notes”"));
+
+        // Another settings write must not lose it, and a new process reads it back.
+        ai.save(api("ollama", None, true)).unwrap();
+        let paths = Paths::at(dir.path());
+        let cfg = Config::load_or_create(&paths.config_path).unwrap();
+        assert_eq!(cfg.app_name, "My Notes");
+        assert_eq!(AiSettings::new(&cfg, &paths).app_name(), "My Notes");
+
+        // A refused name changes nothing; an empty one goes back to the default.
+        assert!(ai.set_app_name(&"x".repeat(500)).is_err());
+        assert_eq!(ai.app_name(), "My Notes");
+        assert_eq!(ai.set_app_name("   ").unwrap(), DEFAULT_APP_NAME);
+        assert_eq!(ai.custom_app_name(), "");
+    }
+
+    #[test]
+    fn a_bad_name_in_a_hand_edited_config_falls_back_to_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let mut cfg = Config::default();
+        cfg.app_name = "x".repeat(500);
+        assert_eq!(AiSettings::new(&cfg, &paths).app_name(), DEFAULT_APP_NAME);
+    }
+
+    #[test]
     fn start_over_returns_to_a_first_launch_and_forgets_the_ai_only_when_asked() {
         let (ai, dir) = settings();
         ai.set_welcome_done(true).unwrap();
         ai.set_appearance(Appearance::Reading).unwrap();
+        ai.set_app_name("My Notes").unwrap();
         ai.save(api("ollama", Some("sk-secret-123"), true)).unwrap();
 
-        // Keep the AI: only the first-run state and the look are reset.
+        // Keep the AI: only the first-run state, the look and the name are reset.
         ai.start_over(false).unwrap();
         assert!(!ai.welcome_done());
         assert_eq!(ai.appearance(), Appearance::System);
+        assert_eq!(ai.app_name(), DEFAULT_APP_NAME);
         assert!(ai.active().is_some(), "the AI connection stays");
 
         // Forget the AI too: connection and key are gone, from disk as well.
@@ -657,6 +740,7 @@ mod tests {
         let paths = Paths::at(dir.path());
         let cfg = Config::load_or_create(&paths.config_path).unwrap();
         assert!(!cfg.welcome_done);
+        assert_eq!(cfg.app_name, "");
         assert_eq!(cfg.agent.preset, "");
         assert!(cfg.agent.apis.is_empty());
     }

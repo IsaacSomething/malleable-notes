@@ -30,7 +30,7 @@ use crate::acp::{AgentHub, BAR};
 use crate::ai::probe::{self, TestOutcome};
 use crate::ai::{self, SaveInput};
 use crate::appearance::{self, Appearance};
-use crate::config::DEFAULT_OLLAMA_CONTEXT;
+use crate::config::{DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT, MAX_APP_NAME_CHARS};
 use crate::paths::ui_base_url;
 use crate::state::AppState;
 
@@ -65,7 +65,12 @@ pub enum Step {
     Reset,
     /// The About screen (Help menu).
     About,
+    /// Every version of the interface (UI menu, Restore Version, View All Changes…).
+    History,
 }
+
+/// How many versions the "All changes" screen lists at most.
+const HISTORY_PAGE: usize = 500;
 
 /// The step the page should open on (read by the page when it loads).
 pub struct Intent(pub Mutex<Step>);
@@ -224,6 +229,30 @@ struct Look {
     appearance: String,
 }
 
+/// A version of the interface, by the id the "All changes" screen got from `history`.
+#[derive(Debug, Deserialize)]
+struct VersionId {
+    id: String,
+}
+
+/// The name the user typed for the app (empty goes back to the default).
+#[derive(Debug, Deserialize)]
+struct AppName {
+    name: String,
+}
+
+/// Show the app's current name where the core owns it: the window title (what the taskbar
+/// and Alt+Tab show) and the About item of the native menu. The in-window title bar and the
+/// setup pages ask the core for it themselves.
+fn apply_app_name(app: &AppHandle, name: &str) {
+    if let Some(window) = app.get_window("main") {
+        if let Err(e) = window.set_title(name) {
+            tracing::warn!("could not set the window title: {e}");
+        }
+    }
+    crate::menu::refresh_about(app);
+}
+
 /// What the "Start over" screen asked to be erased.
 #[derive(Debug, Deserialize)]
 struct StartOver {
@@ -285,6 +314,13 @@ pub async fn setup_call(
             // The page paints itself in this look from its first frame, so
             // reopening setup from the menu keeps the user's choice.
             "appearance": state.ai.appearance(),
+            // What the app is called now, what it is called without a name of the user's
+            // own, and the user's own (empty while there is none: the name step shows it
+            // in its text field).
+            "app_name": state.ai.app_name(),
+            "default_app_name": DEFAULT_APP_NAME,
+            "custom_app_name": state.ai.custom_app_name(),
+            "max_app_name_chars": MAX_APP_NAME_CHARS,
             // Shown on the About screen.
             "version": app.package_info().version.to_string(),
         })),
@@ -301,6 +337,7 @@ pub async fn setup_call(
             state.ai.start_over(o.forget_ai).map_err(err)?;
             hub.new_session(); // drop the old agent session and its settings
             appearance::apply(&app, Appearance::System);
+            apply_app_name(&app, &state.ai.app_name()); // `start_over` took the user's name away
             if o.erase_notes {
                 state.db.erase_all().map_err(err)?;
                 // The automatic backups hold the same notes: they must not outlive them.
@@ -321,6 +358,31 @@ pub async fn setup_call(
             state.ai.set_appearance(chosen).map_err(err)?;
             appearance::apply(&app, chosen);
             Ok(Value::Null)
+        }
+        // The "All changes" screen: every version, newest first (the first is the current one).
+        "history" => {
+            let mut versions = state.snapshots.history(HISTORY_PAGE + 1).map_err(err)?;
+            let more = versions.len() > HISTORY_PAGE;
+            versions.truncate(HISTORY_PAGE);
+            out(json!({ "versions": versions, "more": more }))
+        }
+        // Bring an older version back. It becomes a new version, so nothing is lost and it can be
+        // undone. The notes page is not reloaded here: it is not showing, and leaving this screen
+        // loads it fresh.
+        "restore_version" => {
+            let v: VersionId = parse_args(a)?;
+            state.restore(&v.id).map_err(err)?;
+            Ok(Value::Null)
+        }
+        "set_app_name" => {
+            let n: AppName = parse_args(a)?;
+            let before = state.ai.custom_app_name();
+            let shown = state.ai.set_app_name(&n.name).map_err(err)?;
+            if state.ai.custom_app_name() != before {
+                apply_app_name(&app, &shown);
+                hub.new_session(); // the AI's instructions mention the name
+            }
+            out(json!({ "app_name": shown, "custom_app_name": state.ai.custom_app_name() }))
         }
         "overview" => out(state.ai.overview()),
         "detect" => out(probe::detect().await),
@@ -364,6 +426,15 @@ pub async fn setup_call(
         }
         "finish" => {
             let f: Finish = parse_args(a)?;
+            // Finishing (or skipping) the first-run flow leaves one note that explains the
+            // app, named and keyed as set up just now. Not on a later Welcome Tour. A failure
+            // here must not keep anyone on the setup screen.
+            if !state.ai.welcome_done() {
+                match crate::welcome_note::add_if_missing(&state.db, &state.ai.app_name(), &state.config.hotkeys) {
+                    Ok(added) => tracing::info!("welcome note added: {added}"),
+                    Err(e) => tracing::warn!("could not add the welcome note: {e:#}"),
+                }
+            }
             state.ai.set_welcome_done(true).map_err(err)?;
             leave(&app).map_err(err)?;
             if f.open_bar {
@@ -429,7 +500,9 @@ mod tests {
             assert!(caller_allowed(BAR, Some(&panel), false, op), "{op}");
         }
         // Not the welcome flow, the look, Start Over, or leaving the screen.
-        for op in ["context", "set_appearance", "reset_info", "start_over", "close", "finish", "nope"] {
+        for op in [
+            "context", "set_appearance", "set_app_name", "history", "restore_version", "reset_info", "start_over", "close", "finish", "nope",
+        ] {
             assert!(!PANEL_OPS.contains(&op), "{op} must stay on the setup page");
             assert!(!caller_allowed(BAR, Some(&panel), true, op), "{op}");
         }
@@ -455,6 +528,13 @@ mod tests {
         assert!(!caller_allowed("main", Some(&panel), true, "save_provider"));
         // Any other web view is refused.
         assert!(!caller_allowed("other", Some(&setup), true, "save_provider"));
+    }
+
+    #[test]
+    fn screen_names_match_what_the_page_expects() {
+        // shell/onboarding.js `stepFrom` knows these names.
+        assert_eq!(serde_json::to_value(Step::History).unwrap(), json!("history"));
+        assert_eq!(serde_json::to_value(Step::About).unwrap(), json!("about"));
     }
 
     #[test]

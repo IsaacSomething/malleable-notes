@@ -11,7 +11,11 @@ agent such as Claude Code, Gemini CLI or Codex.
   build step. Edits hot-reload in about 200 ms.
 - **Escape hatch:** every UI change is a commit. `Ctrl+Shift+Z` (outside text
   fields), the **UI → Revert Last UI Change** menu item, or the recovery page undo it.
-  A UI rewrite never touches the data, so notes can't be lost.
+  A UI rewrite never touches the data, so notes can't be lost. **UI → Restore Version** lists only the
+  newest six versions (`MENU_VERSIONS` in `src/menu.rs`); its last item, **View All Changes…**, opens an
+  *All changes* screen in the main window (another screen on the setup page, like About) with every
+  version, newest first (up to 500), and a *Restore* link on each. Restoring saves the old version as a new
+  one, so it can be undone too.
 - **One title bar (Windows):** the window has no native frame or menu. The core draws a single slim
   bar inside it (logo, the **File / UI / AI / Help** menus, a drag area and the window buttons) and injects it
   into every page the main window shows, including setup and the recovery page, so the menus work even
@@ -35,13 +39,33 @@ agent such as Claude Code, Gemini CLI or Codex.
 On first launch the main window opens on a **Welcome** screen that explains what the app is and
 helps connect an AI. It is a page bundled with the core (not part of the rewritable UI), so it
 keeps working whatever the AI does, and it replaces the notes view in the same window rather than
-opening another one; finishing it takes you back to your notes. It has four steps: *Welcome*,
-*Appearance*, *Connect your AI*, *Try it*. The interface uses plain text only: no emoji or
-decorative symbols.
+opening another one; finishing it takes you back to your notes. It has five steps: *Welcome*,
+*Name your app*, *Appearance*, *Connect your AI*, *Try it*. The interface uses plain text only: no
+emoji or decorative symbols.
 
-*Appearance* sets the app's **base look**: Light, Dark or Reading (or follow the system). It is not
-a theme: your AI restyles everything on top of it, and a restyled interface may ignore it. The
-choice is saved as `appearance` in `config.toml` and applies to the window frame, the setup and
+Finishing or skipping the flow for the first time leaves **one note** in the app, "Welcome to <name>":
+a detailed plain-text overview of what the app can do (writing notes, changing the app with an AI, undo,
+backups and export, other AI tools, shortcuts). Its text is `src-tauri/src/welcome_note.txt`; the app's
+name and your own shortcuts are filled in when it is made. It is an ordinary note you can edit or delete.
+It has a fixed id (`welcome-overview`), so going through the flow again (**File → Start Over…**) adds it
+back only if it is gone (for example after erasing the notes), never a second copy, and the Welcome Tour
+from the Help menu never adds it.
+
+*Name your app* lets you give the app a name of your own (up to 40 characters; empty keeps
+"Malleable Notes"). It is saved as `app_name` in `config.toml` and shown in the window title (so
+also in the taskbar and Alt+Tab), the in-window title bar and the **Help → About …** item, the setup
+pages, and the AI's instructions (when you have named it, your AI is told so it can use the name).
+Interfaces can read it from `appStatus.get().app_name`. Reopen the step from **Help → Welcome Tour…**;
+**File → Start Over…** puts the default name back. The name is a label only: the installer, the
+program file and the Start menu entry keep their original name.
+
+*Appearance* sets the app's **base look**: Light, Dark or Reading (or follow the system). You can switch
+at any time from **UI → Theme** (Light, Dark, Reading, Follow System; the one in use is marked), without
+reopening the welcome flow. Your AI restyles everything on top of the base look, and **every restyle has to
+cover all three themes**: the guidelines tell it so (the "Styling" section, plus one sentence in its short
+prompts), and `src/nudges.rs` warns in the write result when a token file has no reading theme or no dark
+values, when a feature's CSS hard-codes a colour, or when it uses `prefers-color-scheme`.
+The choice is saved as `appearance` in `config.toml` and applies to the window frame, the setup and
 AI-panel pages (so reopening setup from the menu uses it), and every page of the notes UI, which
 gets `data-appearance="light|dark|reading"` on `<html>`. Dark is `#2b2b2b`, the grey the native
 menu bar paints in dark mode, so any bar (native or the in-window one) and the page read as one surface.
@@ -61,7 +85,7 @@ menu bar paints in dark mode, so any bar (native or the in-window one) and the p
 only then saves the provider, so a wrong key, address or model is caught with a plain-English
 message (for example "The model "x" may not be installed. Run: ollama pull x"). Reopen the
 screen any time from **AI → Set Up AI…**; **Help → Welcome
-Tour…** shows the introduction again, and **Help → About Malleable Notes** shows the version and what the
+Tour…** shows the introduction again, and **Help → About …** shows the version and what the
 app is (another screen on the same page, with *Back to my notes*). The AI panel's own *AI settings* link shows the same screens
 (your AIs, what was found on this computer, the forms to add one) inside the panel, so you never leave your notes. **File → Start Over…** goes back to a first launch: a confirm
 screen in the same window lists what will be cleared (your notes, the interface your AI built, the
@@ -136,6 +160,7 @@ src-tauri/            Rust core
   src/command_bar.rs  the docked AI panel (a second web view in the main window) + its agent commands
   src/acp/            agent hub behind the AI panel + the ACP client for CLI agents
   src/onboarding.rs   the welcome/setup screen: navigation + the single gated `setup_call` command
+  src/welcome_note.rs the overview note added when the first-run flow ends (text: welcome_note.txt)
   src/bin/malleable-notes-mcp.rs   stdio ↔ app bridge for MCP clients
 default-ui/           seed UI embedded in the binary (extracted on first run)
 shell/                immutable bundled pages (AI panel, welcome/setup screen)
@@ -159,13 +184,14 @@ features/<name>/        one folder per feature: its script and its stylesheet
   It shows the AI's state (a dot plus "Claude Code · ready / working… / error", or "No AI connected";
   click it to open the AI panel), the last change an AI made to the UI with an **Undo** link, and the
   note count. It reads `window.appStatus`, a read-only SDK the core injects next to `notesApi`; it exposes
-  only the AI's display name and state, never its address or key.
+  only the AI's display name and state and the app's name, never an address or key.
 * **Map file.** Agents are told (server instructions, guidelines and the first prompt) to read
   `FEATURES.md` first and update it with every change.
 * **Housekeeping nudges.** Every `ui_write_file` / `ui_patch_file` / `ui_delete_file` result may end with
   a "Housekeeping (not errors…)" block: a file over 300 lines, `index.html` over 60 lines, feature code
   outside `features/<name>/`, a feature missing from `FEATURES.md`, or a map entry for a feature that no
-  longer exists. Advice only; nothing is rejected. Thresholds are constants in `src/nudges.rs`.
+  longer exists; layout that hides the status bar (a solid full-window `position: fixed` box, `100vh` /
+  `100vw`); and a restyle that leaves out a theme (see above). Advice only; nothing is rejected. Thresholds are constants in `src/nudges.rs`.
 * **UI → Tidy Up UI…** puts a "restructure without changing behaviour" request in the AI panel for
   you to review and send. On an older UI it first installs `core/features.js` (as its own undoable
   commit) so the request can rely on it. Run it after many changes to keep the files tidy.

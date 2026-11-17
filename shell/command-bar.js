@@ -15,6 +15,19 @@ let agentEl = null;
 let thoughtEl = null;
 const tools = new Map();
 
+// While a request runs, the end of the conversation shows a small spinner and a line of text that
+// changes every few seconds, so the panel never looks stuck. It starts when a prompt is sent and
+// stops when the request ends (see stopWorking's callers). The words are plain filler, not a report of
+// what the AI is doing; the one exception is the first moment, when the agent is being started and the
+// core says which one.
+const WORKING_WORDS = ['Thinking…', 'Working on it…', 'Pondering…', 'Putting it together…', 'Mulling it over…', 'Sorting it out…'];
+const WORKING_EVERY_MS = 2600;
+const working = el('div', 'working'); // `el` is a function declaration below, so it is available here
+working.append(el('span', 'spinner'));
+let workingTimer = null;
+let workingIndex = 0;
+let startMessage = ''; // the core's "Starting …" text while the agent is starting
+
 const OWN_PREFIX = /^mcp__malleable-notes__/;
 const prettyTool = (title) =>
   String(title || 'tool').replace(OWN_PREFIX, '').replace(/^mcp__([^_]+)__/, '$1: ');
@@ -32,9 +45,43 @@ function el(tag, cls, text) {
 function append(node) {
   $('hint')?.remove();
   const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-  log.appendChild(node);
+  // New content goes above the working indicator, which stays last.
+  if (working.parentNode === log) log.insertBefore(node, working);
+  else log.appendChild(node);
   if (nearBottom) log.scrollTop = log.scrollHeight;
   return node;
+}
+
+/** The newest thing in the conversation (not counting the working indicator). */
+const lastContent = () => (working.parentNode === log ? working.previousElementSibling : log.lastElementChild);
+
+function showWorkingText() {
+  const text = agentState === 'starting' && startMessage ? startMessage : WORKING_WORDS[workingIndex % WORKING_WORDS.length];
+  const current = working.querySelector('.working-word');
+  if (current?.textContent === text) return;
+  current?.remove();
+  working.append(el('span', 'working-word', text)); // a new element, so its fade-in plays again
+}
+
+function startWorking() {
+  if (workingTimer) return;
+  workingIndex = 0;
+  log.appendChild(working);
+  log.setAttribute('aria-busy', 'true');
+  showWorkingText();
+  log.scrollTop = log.scrollHeight;
+  workingTimer = setInterval(() => {
+    workingIndex += 1;
+    showWorkingText();
+  }, WORKING_EVERY_MS);
+}
+
+function stopWorking() {
+  clearInterval(workingTimer);
+  workingTimer = null;
+  working.remove();
+  working.querySelector('.working-word')?.remove();
+  log.removeAttribute('aria-busy');
 }
 
 function setBusy(value) {
@@ -47,6 +94,12 @@ let agentState = 'idle';
 
 function setStatus({ state, agent, message }) {
   agentState = state;
+  startMessage = state === 'starting' ? message || '' : '';
+  // A request that ends without a "done" event (the agent failed to start, or the session was
+  // replaced) must not leave the indicator spinning. "ready" is not one of those: it also
+  // occurs between starting and working.
+  if (state === 'idle' || state === 'error' || state === 'unconfigured') stopWorking();
+  else if (workingTimer) showWorkingText();
   $('dot').className = `dot ${state}`;
   const labels = {
     unconfigured: 'not connected',
@@ -133,6 +186,7 @@ function closeSettings() {
   if (aiChanged) {
     aiChanged = false;
     // The core ended the old agent session when the AI changed; the log starts over to match.
+    stopWorking();
     log.replaceChildren();
     tools.clear();
     agentEl = null;
@@ -203,8 +257,8 @@ function render(u) {
     case 'plan': {
       const plan = el('div', 'plan');
       for (const entry of u.entries || []) plan.append(el('div', entry.status, entry.content));
-      const prev = log.querySelector('.plan:last-of-type');
-      if (prev && prev === log.lastElementChild) prev.replaceWith(plan);
+      const prev = lastContent();
+      if (prev?.classList.contains('plan')) prev.replaceWith(plan);
       else append(plan);
       break;
     }
@@ -246,9 +300,11 @@ async function send(text) {
   if (log.querySelector('.msg')) append(el('hr', 'divider'));
   append(el('div', 'msg user', text));
   setBusy(true);
+  startWorking();
   try {
     await invoke('acp_prompt', { text });
   } catch (err) {
+    stopWorking();
     append(el('div', 'msg error', String(err)));
     setBusy(false);
   }
@@ -270,6 +326,7 @@ sendBtn.addEventListener('click', () => send());
 $('ai-settings').addEventListener('click', openSettings);
 $('new-session').addEventListener('click', async () => {
   await invoke('acp_new_session');
+  stopWorking();
   log.replaceChildren();
   tools.clear();
   append(el('div', 'msg notice', 'Started a new session.'));
@@ -354,6 +411,7 @@ listen('acp:status', (e) => setStatus(e.payload));
 listen('acp:permission', (e) => showPermission(e.payload));
 listen('acp:notice', (e) => append(el('div', 'msg notice', String(e.payload))));
 listen('acp:done', (e) => {
+  stopWorking();
   agentEl = null;
   thoughtEl = null;
   const p = e.payload || {};

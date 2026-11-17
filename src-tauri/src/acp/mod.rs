@@ -49,8 +49,14 @@ pub const NO_AI_MESSAGE: &str =
 const PREAMBLE: &str = "You are running inside the Malleable Notes desktop app, opened from its AI panel (Ctrl+K). \
 The user is looking at the app while you work. Change the app's UI only through the `malleable-notes` MCP tools \
 (ui_list_files, ui_read_file, ui_patch_file, ui_write_file, ui_revert, data_inspect_shape…) and follow that server's \
-instructions (start by reading FEATURES.md); do not edit files with other tools. After each write, fix any errors the \
-tool result reports. Keep your replies short. The user's request follows.";
+instructions (start by reading FEATURES.md); do not edit files with other tools. Keep every view inside the app \
+window and never hide, cover or remove the status bar along the bottom (follow the layout rules). The app has three \
+themes (light, dark and reading) that the user switches between, so every request to restyle it must change all \
+three (follow the styling rules). After each write, \
+fix any errors the tool result reports. Keep your replies short.";
+
+/// Ends the preamble (after the app's name, if the user gave it one).
+const PREAMBLE_END: &str = " The user's request follows.";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
@@ -419,7 +425,7 @@ impl AgentHub {
             let title = text.clone();
             let text = if first {
                 first = false;
-                format!("{PREAMBLE}\n\n{text}")
+                format!("{PREAMBLE}{}{PREAMBLE_END}\n\n{text}", self.state.ai.app_name_note())
             } else {
                 text
             };

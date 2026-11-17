@@ -1,0 +1,56 @@
+This note explains what {app_name} can do. It is an ordinary note: edit it, pin it, archive it or delete it whenever you like. It is only added again if you choose Start Over… from the File menu. The Help menu’s Welcome Tour… shows the introduction again.
+
+The short version
+
+{app_name} is a note app that you reshape by asking. Your notes live in a database on this computer; there is no account and nothing is uploaded. An AI that you connect changes the app’s look and features for you, while you watch, and every change can be undone.
+
+Writing notes
+
+- Press Ctrl+N, or the plus button above the list, to start a new note. Type a title and the text. It saves by itself a moment after you stop typing, and the toolbar shows “Saved”.
+- The search box finds words in the titles and text of all your notes as you type. Esc clears it.
+- Pin keeps a note at the top of the list. Archive moves it into the Archive tab, where Restore brings it back. Delete asks you to click twice and cannot be undone.
+- The status bar along the bottom shows how many notes you have, and the word count and last save time of the note you have open.
+- Notes are plain text.
+
+Changing the app with AI
+
+- Press {ai_panel_key}, or choose AI Panel from the AI menu, to open the AI panel on the left. Describe what you want in plain words and your AI rebuilds the interface in a blink. For example: “Add a Kanban board for my tasks”, “Put a Pomodoro timer in the header”, “Switch to a warm sepia theme with a serif font”.
+- This note describes the interface the app starts with. Once your AI has changed things, some parts will look different from what is described here.
+- Connect an AI with Set Up AI… in the AI menu, or the AI settings link in the panel. You can use Ollama or LM Studio running on your own computer; Claude Code, Gemini CLI or Codex if they are installed; OpenAI, Anthropic, Google Gemini, OpenRouter or Groq with your own API key; or any other service that speaks the OpenAI chat format. You can add several and switch between them.
+- API keys are kept in a file in the data folder (secrets.toml), never in the interface files, and they are never sent to the interface.
+- Your requests, and the interface’s source files, go to the AI you chose. With a model on your own computer nothing leaves it. Your AI is given tools to change the interface and to look at the shape of your data (which kinds of items exist and which fields they have). It is not given a way to read your notes through this app.
+- The status bar shows which AI is connected and whether it is working. Click it to open the panel. Esc stops a running request.
+- After many changes, choose Tidy Up UI… from the UI menu. It puts a request in the AI panel, for you to read and send, that asks your AI to reorganise the interface’s files without changing how it behaves.
+
+Undoing and staying safe
+
+- Every change your AI makes is saved as a version, and one request is one undo step. Press {undo_key} (outside a text box) or choose Revert Last UI Change from the UI menu to undo the last one. Restore Version, also in the UI menu, lists the latest few versions and brings any of them back; its last item, View All Changes…, opens a page that lists every version. Reset to Default UI returns to the original interface.
+- A change to the interface never touches your notes.
+- The menus are drawn by the app itself, not by the interface, so they keep working even if an interface change breaks the page. You can always undo.
+- Reload UI (the UI menu, or {reload_key}) reloads the interface. Open UI Folder, in the File menu, opens the folder where the interface files live.
+
+Look and name
+
+- There are three themes: Light, Dark and Reading (warm paper and a serif face for long notes). Switch between them any time from the Theme item in the UI menu, which also has Follow System to match your computer. The name of the app is yours to choose too; change it from the Help menu’s Welcome Tour…
+- When you ask your AI to restyle the app, it is told to restyle all three themes, so the new look works in each of them. Check with the Theme item.
+
+Keeping your notes safe
+
+- Backups: while the app is open it keeps a copy of your notes for each day, in the backups folder inside the data folder, and keeps the newest seven.
+- Export Notes, in the File menu, writes every note to a new folder as one Markdown file per note, plus a file called items.json with everything in it, and opens that folder. Any editor can read them.
+- Open Data Folder, in the File menu, shows where everything is kept: notes.db (your notes), config.toml (settings), the ui folder (the interface your AI edits) and backups.
+- Start Over…, in the File menu, takes the app back to how it was the first time you opened it. It lists what will be cleared (your notes, the interface your AI built, the saved AI connections) and nothing happens until you confirm.
+
+Using other AI tools with the app
+
+- The AI menu can copy a ready-made setup command for Claude Code, a configuration block (JSON) for tools such as Claude Desktop or Cursor, and the address and token of a local web endpoint. With one of them, an outside AI tool can change the interface through the same tools your AI uses, and each change is a version you can undo.
+
+Keyboard shortcuts
+
+- Ctrl+N: new note.
+- {ai_panel_key}: open the AI panel.
+- {undo_key}: undo the last interface change.
+- {reload_key}: reload the interface.
+- Alt+F, Alt+U, Alt+A and Alt+H open the File, UI, AI and Help menus (on Windows).
+
+Delete this note whenever you are ready; the app keeps working exactly the same.

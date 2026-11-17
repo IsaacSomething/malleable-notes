@@ -20,6 +20,7 @@ pub mod reload;
 pub mod snapshot;
 pub mod state;
 pub mod watcher;
+pub mod welcome_note;
 
 use std::sync::Arc;
 
@@ -142,6 +143,7 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
             "ai.setup" => onboarding::open(app, onboarding::Step::Ai)?,
             "help.welcome" => onboarding::open(app, onboarding::Step::Welcome)?,
             "help.about" => onboarding::open(app, onboarding::Step::About)?,
+            menu::ALL_CHANGES_ID => onboarding::open(app, onboarding::Step::History)?,
             "ui.tidy" => {
                 // Older UIs lack the feature registry the request relies on.
                 state.ensure_feature_registry()?;
@@ -153,6 +155,12 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
             other => {
                 if let Some(commit) = other.strip_prefix("ui.restore:") {
                     state.restore(commit)?;
+                } else if let Some(name) = other.strip_prefix(menu::THEME_PREFIX) {
+                    // UI, Theme: the same choice the welcome flow's Appearance step makes.
+                    let chosen = appearance::Appearance::parse(name)
+                        .ok_or_else(|| anyhow::anyhow!("unknown theme {name:?}"))?;
+                    state.ai.set_appearance(chosen)?;
+                    appearance::apply(app, chosen);
                 }
             }
         }
@@ -354,7 +362,7 @@ fn try_run() -> anyhow::Result<()> {
             };
             let base = state.ai.appearance();
             let mut main = WebviewWindowBuilder::new(app, "main", start)
-                .title("Malleable Notes")
+                .title(state.ai.app_name())
                 .inner_size(1180.0, 780.0)
                 .min_inner_size(520.0, 380.0)
                 // Force the frame (title bar, menu bar) to the chosen look; None follows the system.

@@ -47,14 +47,39 @@ impl<'de> Deserialize<'de> for Appearance {
     }
 }
 
+/// What the app is called until its owner gives it a name of their own.
+pub const DEFAULT_APP_NAME: &str = "Malleable Notes";
+
+/// Longest name the user may give the app, in characters.
+pub const MAX_APP_NAME_CHARS: usize = 40;
+
+/// Check a name typed by the user: surrounding space is dropped and runs of white space
+/// become one space. Returns `""` for "no name of my own" (nothing typed, or the default
+/// name itself), and the default is used then. The name ends up in the window title, in
+/// menus and in the AI's instructions, so control characters are refused rather than
+/// passed on.
+pub fn clean_app_name(raw: &str) -> Result<String> {
+    let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.chars().any(char::is_control) {
+        anyhow::bail!("the name can't contain control characters");
+    }
+    if name.chars().count() > MAX_APP_NAME_CHARS {
+        anyhow::bail!("the name can be at most {MAX_APP_NAME_CHARS} characters long");
+    }
+    Ok(if name == DEFAULT_APP_NAME { String::new() } else { name })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// True once the welcome / AI setup window was finished or skipped.
     /// (Plain values come first: TOML wants them before tables.)
     pub welcome_done: bool,
-    /// The base look, chosen on the second setup step.
+    /// The base look, chosen on the third setup step.
     pub appearance: Appearance,
+    /// The name the user gave the app on the second setup step. Empty means the
+    /// default, [`DEFAULT_APP_NAME`].
+    pub app_name: String,
     pub hotkeys: Hotkeys,
     pub mcp: McpConfig,
     pub agent: AgentConfig,
@@ -169,6 +194,7 @@ impl Default for Config {
         Self {
             welcome_done: false,
             appearance: Appearance::default(),
+            app_name: String::new(),
             hotkeys: Hotkeys::default(),
             mcp: McpConfig::default(),
             agent: AgentConfig::default(),
@@ -347,6 +373,31 @@ mod tests {
         cfg.appearance = Appearance::Reading;
         let back: Config = toml::from_str(&cfg.to_toml().unwrap()).unwrap();
         assert_eq!(back.appearance, Appearance::Reading);
+    }
+
+    #[test]
+    fn app_names_are_tidied_and_checked() {
+        assert_eq!(clean_app_name("  My   Notes \n").unwrap(), "My Notes");
+        assert_eq!(clean_app_name("").unwrap(), "", "empty means the default");
+        assert_eq!(clean_app_name("   ").unwrap(), "");
+        assert_eq!(clean_app_name(" Malleable  Notes ").unwrap(), "", "typing the default name is not a custom name");
+        assert_eq!(clean_app_name("Notizen für Zoë").unwrap(), "Notizen für Zoë");
+        assert!(clean_app_name("a\u{7}b").is_err(), "control characters are refused");
+        assert!(clean_app_name(&"x".repeat(MAX_APP_NAME_CHARS)).is_ok());
+        assert!(clean_app_name(&"x".repeat(MAX_APP_NAME_CHARS + 1)).is_err());
+        // The limit counts characters, not bytes.
+        assert!(clean_app_name(&"é".repeat(MAX_APP_NAME_CHARS)).is_ok());
+    }
+
+    #[test]
+    fn the_app_name_defaults_to_empty_and_old_files_still_load() {
+        assert_eq!(Config::default().app_name, "");
+        let old: Config = toml::from_str("welcome_done = true\n").unwrap();
+        assert_eq!(old.app_name, "");
+        let mut cfg = Config::default();
+        cfg.app_name = "My Notes".into();
+        let back: Config = toml::from_str(&cfg.to_toml().unwrap()).unwrap();
+        assert_eq!(back.app_name, "My Notes");
     }
 
     #[test]

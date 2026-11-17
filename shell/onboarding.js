@@ -9,7 +9,7 @@ const { listen } = window.__TAURI__.event;
 const call = (op, args) => invoke('setup_call', { op, args: args ?? {} });
 
 const view = document.getElementById('view');
-const STEPS = ['welcome', 'appearance', 'ai', 'try'];
+const STEPS = ['welcome', 'name', 'appearance', 'ai', 'try'];
 const EXAMPLES = [
   'Add a Kanban board for my tasks',
   'Put a Pomodoro timer in the header',
@@ -20,6 +20,11 @@ const state = {
   step: 'welcome',
   appearance: 'system', // the saved base look: system | light | dark | reading
   version: '', // the app's version, for the About screen
+  appName: 'Malleable Notes', // what the app is called now
+  defaultName: 'Malleable Notes', // what it is called without a name of the user's own
+  customName: '', // the user's own name, saved ('' while there is none)
+  nameDraft: '', // what the name field holds
+  maxNameChars: 40,
 };
 
 // ---------------------------------------------------------------- helpers
@@ -28,7 +33,7 @@ const state = {
 // settings view (ai-connect.js).
 const { h, btn, linkBtn, toast, setStatus } = window.AiConnect;
 
-// Step 3, connecting an AI. A saved AI moves on to the last step.
+// Step 4, connecting an AI. A saved AI moves on to the last step.
 const connectAi = window.AiConnect.create({
   call,
   rerender: () => render(),
@@ -57,20 +62,39 @@ function setStep(step) {
 
 // The step to show for a name sent by the core: the numbered ones, or the
 // separate "Start over" and "About" screens.
-const stepFrom = (name) => (['ai', 'reset', 'about'].includes(name) ? name : 'welcome');
+const stepFrom = (name) => (['ai', 'reset', 'about', 'history'].includes(name) ? name : 'welcome');
 
 function render() {
-  const n = STEPS.indexOf(state.step) + 1; // 0 for the "Start over" and "About" screens
+  const n = STEPS.indexOf(state.step) + 1; // 0 for the "Start over", "About" and "All changes" screens
   document.getElementById('step-label').textContent = n ? `Step ${n} of ${STEPS.length}` : '';
-  document.getElementById('progress').style.width = `${(n / STEPS.length) * 100}%`;
+  const progress = document.getElementById('progress');
+  progress.style.width = `${(n / STEPS.length) * 100}%`;
+  progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
-  const page = { welcome: welcomeView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, about: aboutView }[state.step]();
+  onLookChange = null;
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, about: aboutView, history: historyView }[state.step]();
   view.replaceChildren(page);
   view.scrollTop = 0;
 }
 
 function finish(openBar, prefill) {
   return call('finish', { open_bar: openBar, prefill: prefill || null }).catch((e) => toast(String(e)));
+}
+
+// ---------------------------------------------------------------- the app's name
+
+/** Take the name the core reports (from `context`, or from saving one) and show it. */
+function applyName(info) {
+  state.defaultName = info.default_app_name || state.defaultName;
+  state.maxNameChars = info.max_app_name_chars || state.maxNameChars;
+  state.appName = info.app_name || state.defaultName;
+  state.customName = info.custom_app_name || '';
+  state.nameDraft = state.customName;
+  document.getElementById('brand').textContent = state.appName;
+  document.title = `Welcome to ${state.appName}`;
+  // The in-window title bar (Windows) shows the name too. This only tells it to ask the
+  // core again; it never carries the name itself.
+  window.dispatchEvent(new Event('malleable:app-name'));
 }
 
 // ---------------------------------------------------------------- the base look
@@ -85,6 +109,14 @@ function applyAppearance(name) {
 const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
 let onSystemChange = null; // set by the appearance step while it is showing
 systemDark.addEventListener('change', () => onSystemChange?.());
+
+// The theme can also be switched from the UI menu (Theme) while this page is showing; the core
+// then changes the attribute on <html>. Keep what we know in step with it.
+let onLookChange = null; // set by the appearance step while it is showing
+new MutationObserver(() => {
+  state.appearance = document.documentElement.dataset.appearance || 'system';
+  onLookChange?.();
+}).observe(document.documentElement, { attributes: true, attributeFilter: ['data-appearance'] });
 
 /** The look actually showing: what was chosen, or what the system gives. */
 const effectiveAppearance = () => (state.appearance === 'system' ? (systemDark.matches ? 'dark' : 'light') : state.appearance);
@@ -103,7 +135,7 @@ function welcomeView() {
     h(
       'p',
       { class: 'lead' },
-      'Malleable Notes is a note app whose look and features are rewritten, while you watch, by an AI that you connect. Want a Kanban board, a timer or a calmer design? Just ask for it.',
+      `${state.appName} is a note app whose look and features are rewritten, while you watch, by an AI that you connect. Want a Kanban board, a timer or a calmer design? Just ask for it.`,
     ),
     h(
       'div',
@@ -119,12 +151,81 @@ function welcomeView() {
       { class: 'actions' },
       linkBtn('Skip for now', () => finish(false)),
       h('span', { class: 'spacer' }),
-      btn('Continue', () => setStep('appearance'), 'primary'),
+      btn('Continue', () => setStep('name'), 'primary'),
     ),
   );
 }
 
-// ---------------------------------------------------------------- 2. appearance
+// ---------------------------------------------------------------- 2. the app's name
+
+function nameView() {
+  const status = h('div');
+  let busy = false;
+  const input = h('input', {
+    type: 'text',
+    id: 'app-name',
+    value: state.nameDraft,
+    maxlength: String(state.maxNameChars),
+    placeholder: state.defaultName,
+    autocomplete: 'off',
+    spellcheck: 'false',
+    'aria-describedby': 'app-name-hint',
+    oninput: () => (state.nameDraft = input.value),
+    onkeydown: (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        go('appearance');
+      }
+    },
+  });
+  input.classList.add('big');
+
+  // Save what was typed, then move on. Empty (or the default name) means "no name of my own".
+  // Back saves too, so typing is never lost; a refusal from the core keeps you here.
+  async function go(step) {
+    if (busy) return;
+    busy = true;
+    try {
+      const saved = await call('set_app_name', { name: input.value });
+      applyName(saved);
+    } catch (e) {
+      setStatus(status, 'bad', String(e));
+      busy = false;
+      return;
+    }
+    setStep(step);
+  }
+
+  queueMicrotask(() => input.focus()); // the page is attached by the time this runs
+
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'Name your app'),
+    h('p', { class: 'lead' }, `${state.defaultName} is where it starts, but this app is yours to shape. Give it a name of your own.`),
+    h(
+      'div',
+      { class: 'field' },
+      h('label', { for: 'app-name' }, 'Name'),
+      input,
+      h(
+        'div',
+        { class: 'hint', id: 'app-name-hint' },
+        `It appears in the window title, and your AI uses it when you talk about the app. Leave it empty to keep “${state.defaultName}”. You can change it later from Help, Welcome Tour.`,
+      ),
+    ),
+    status,
+    h(
+      'div',
+      { class: 'actions' },
+      linkBtn('Back', () => go('welcome')),
+      h('span', { class: 'spacer' }),
+      btn('Continue', () => go('appearance'), 'primary'),
+    ),
+  );
+}
+
+// ---------------------------------------------------------------- 3. appearance
 
 const LOOKS = [
   { id: 'light', name: 'Light', desc: 'White and clean.' },
@@ -172,6 +273,11 @@ function appearanceView() {
   followSystem.hidden = state.appearance === 'system';
   // After "follow the system", the window's theme settles a moment later.
   onSystemChange = () => state.appearance === 'system' && syncChecked();
+  // The look was switched from the UI menu.
+  onLookChange = () => {
+    followSystem.hidden = state.appearance === 'system';
+    syncChecked();
+  };
 
   return h(
     'div',
@@ -183,19 +289,19 @@ function appearanceView() {
     h(
       'div',
       { class: 'actions' },
-      linkBtn('Back', () => setStep('welcome')),
+      linkBtn('Back', () => setStep('name')),
       h('span', { class: 'spacer' }),
       btn('Continue', () => setStep('ai'), 'primary'),
     ),
   );
 }
 
-// ---------------------------------------------------------------- 3. connect an AI
+// ---------------------------------------------------------------- 4. connect an AI
 
 // The screens themselves live in ai-connect.js; `connectAi` is set up near the top.
 const aiView = () => connectAi.view();
 
-// ---------------------------------------------------------------- 4. try it
+// ---------------------------------------------------------------- 5. try it
 
 function tryView() {
   const a = active();
@@ -284,16 +390,88 @@ function aboutView() {
   return h(
     'div',
     { class: 'page' },
-    h('h1', {}, 'Malleable Notes'),
+    h('h1', {}, state.appName),
     h('p', { class: 'lead' }, 'A local-first note app whose look and features are rewritten, while you watch, by an AI that you connect.'),
     h(
       'div',
       { class: 'facts' },
       fact('Version', state.version || 'unknown'),
+      // Renamed: still say what it is made from.
+      state.customName ? fact('Made with', state.defaultName) : null,
       fact('Your notes stay on this computer', 'They live in a database on this machine, and File, Open Data Folder shows where. There is no account and nothing is uploaded.'),
       fact('Every change can be undone', 'Each change to the interface is saved as a version. UI, Restore Version brings any of them back, and Ctrl+Shift+Z undoes the last one.'),
       fact('Built with', 'Rust and Tauri for the app, and Alpine.js in the default interface.'),
     ),
+    h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),
+  );
+}
+
+// ---------------------------------------------------------------- all changes
+
+// The commit message of each version starts with a tag saying where it came from.
+const VERSION_KINDS = { agent: 'AI change', manual: 'Edited by hand', restore: 'Restored', reset: 'Reset', auto: 'Automatic snapshot' };
+
+function describeVersion(v) {
+  const m = /^\[([a-z]+)\]\s*(.*)$/.exec(v.summary || '');
+  return { kind: m ? VERSION_KINDS[m[1]] || '' : '', title: (m ? m[2] : v.summary) || 'Untitled change' };
+}
+
+// UI menu, Restore Version, View All Changes…: every version of the interface, newest first, each
+// with a Restore link. Restoring saves the old version as a new one, so it deletes nothing.
+function historyView() {
+  const status = h('div');
+  const list = h('div', {}, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
+
+  async function restore(v, button) {
+    button.disabled = true;
+    setStatus(status, 'busy', 'Restoring…');
+    try {
+      await call('restore_version', { id: v.id });
+      setStatus(status, 'ok', `Restored version ${v.short_id}. It is the current version now, and your notes view uses it when you go back.`);
+      await load();
+    } catch (e) {
+      setStatus(status, 'bad', String(e));
+      button.disabled = false;
+    }
+  }
+
+  function row(v, current) {
+    const { kind, title } = describeVersion(v);
+    const when = new Date(v.time);
+    const detail = [Number.isNaN(when.getTime()) ? '' : when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }), kind, v.short_id].filter(Boolean).join(' · ');
+    const button = btn('Restore', () => restore(v, button), 'small');
+    return h(
+      'div',
+      { class: 'panel' },
+      h(
+        'div',
+        { class: 'row' },
+        h('div', { class: 'grow' }, h('div', { class: 'title' }, title, current ? h('span', { class: 'badge ok' }, 'current') : null), h('div', { class: 'detail' }, detail)),
+        current ? null : button,
+      ),
+    );
+  }
+
+  async function load() {
+    try {
+      const { versions, more } = await call('history');
+      const rows = versions.length ? versions.map((v, i) => row(v, i === 0)) : [h('p', { class: 'muted' }, 'No versions yet.')];
+      if (more) rows.push(h('div', { class: 'note' }, `Showing the newest ${versions.length} versions.`));
+      list.replaceChildren(...rows);
+    } catch (e) {
+      list.replaceChildren();
+      setStatus(status, 'bad', `Couldn’t load the changes: ${e}`);
+    }
+  }
+  load();
+
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'All changes'),
+    h('p', { class: 'lead' }, 'Every version of the interface, newest first. Restoring one deletes nothing: it is saved as a new version, so you can undo that too. Your notes are never touched.'),
+    status,
+    list,
     h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),
   );
 }
@@ -308,6 +486,7 @@ async function init() {
     // Opened again from the menu: paint in the look the user already chose.
     state.appearance = ctx.appearance || 'system';
     applyAppearance(state.appearance);
+    applyName(ctx);
     await connectAi.load();
   } catch (e) {
     view.textContent = `Couldn’t start the setup window: ${e}`;
@@ -320,12 +499,13 @@ async function init() {
 
 listen('setup:goto', async (e) => {
   await connectAi.load().catch(() => {}); // on failure the AIs we already know stay
-  // The look may have changed under us (Start over resets it).
+  // The look and the name may have changed under us (Start over resets both).
   const ctx = await call('context').catch(() => null);
   if (ctx) {
     state.appearance = ctx.appearance || 'system';
     state.version = ctx.version || state.version;
     applyAppearance(state.appearance);
+    applyName(ctx);
   }
   setStep(stepFrom(e.payload));
 });

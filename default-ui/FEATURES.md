@@ -11,7 +11,8 @@ This file is the map of the app's interface. **Read it first; update it with eve
   Slots: `header`, `content`, `footer` (a slim bar along the bottom edge), `overlay`.
 - `core/theme.css`: design tokens (colors, radii, fonts). Every colour is `light-dark(light, dark)`.
   The app sets `data-appearance="light" | "dark" | "reading"` on `<html>` from the user's base-look
-  choice (none = follow the system); the reading overrides live in this file. Restyle the app by editing these.
+  choice (none = follow the system); the reading overrides live in this file. Restyle the app by editing these,
+  always for all three themes (light, dark, reading): the user switches between them from the UI menu.
 - `core/base.css`: reset, slot layout, shared `.icon-btn`, `.ghost`, `.primary`, `kbd`.
   `#app` is `height: 100%`, not `100vh`: the app draws a title bar above the page (see the guidelines).
 - `features/<name>/`: one folder per feature (its script, its stylesheet).

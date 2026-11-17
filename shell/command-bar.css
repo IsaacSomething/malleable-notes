@@ -58,6 +58,14 @@ html, body { background: var(--bg); font-size: 14px; line-height: 1.5; overflow:
 .permission.answered button { display: none; }
 .divider { border: 0; border-top: 1px solid var(--panel-border); margin: 14px 0 6px; }
 
+/* Kept at the end of the conversation while a request runs: a small spinner and a line of text
+   that changes every few seconds (command-bar.js). The spinner is drawn with CSS, like the one in the
+   AI settings. */
+.working { display: flex; align-items: center; gap: 9px; margin: 12px 0 4px; color: var(--muted); font-size: 13px; }
+.working .spinner { margin-top: 0; }
+.working-word { animation: word-in 0.35s ease-out; }
+@keyframes word-in { from { opacity: 0; transform: translateY(2px); } }
+
 /* The composer sits at the bottom, like a chat box in a side bar. */
 .composer { flex: none; padding: 10px 14px 12px; border-top: 1px solid var(--panel-border); }
 #input {
@@ -161,4 +169,4 @@ kbd { font-size: 11px; padding: 1px 5px; border: 1px solid var(--panel-border); 
 .spinner { flex: none; width: 12px; height: 12px; margin-top: 4px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 5; max-width: calc(100% - 24px); background: var(--text); color: var(--bg); padding: 7px 14px; border-radius: var(--radius); font-size: 12.5px; }
-@media (prefers-reduced-motion: reduce) { .settings .skeleton, .spinner { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .settings .skeleton, .spinner, .working-word { animation: none; } }

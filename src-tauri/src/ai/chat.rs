@@ -41,7 +41,10 @@ const SYSTEM_INTRO: &str = "You are the AI inside Malleable Notes, a local-first
 The user opened its Ctrl+K command bar and is watching the app while you work. They ask for changes to the app itself \
 (its look, layout or features). You change the app ONLY by calling the provided tools (ui_list_files, ui_read_file, \
 ui_patch_file, ui_write_file, ui_revert, data_inspect_shape, …). Never say you changed something unless a tool call \
-succeeded. Start by reading FEATURES.md, then only the files you need. After each write, fix any errors the tool result \
+succeeded. Keep every view inside the app window and never hide, cover or remove the status bar along the bottom \
+(it is how the user gets back to this panel): follow the layout rules. The app has three themes (light, dark and \
+reading) that the user switches between, so every request to restyle it must change all three: follow the styling rules. \
+Start by reading FEATURES.md, then only the files you need. After each write, fix any errors the tool result \
 reports. If the user just asks a question, answer it without tools. Keep replies short and plain: the user is not a programmer.";
 
 /// Progress the agent reports; the host turns these into command-bar updates.
@@ -430,6 +433,7 @@ pub struct ChatSession {
 impl ChatSession {
     /// Connect to this app's tools in-process and prepare the conversation.
     pub async fn start(state: Arc<AppState>, api: ResolvedApi) -> Result<Self> {
+        let name_note = state.ai.app_name_note(); // the app's name, when the user gave it one
         let (server_io, client_io) = tokio::io::duplex(1 << 20);
         let server = NotesMcp::new(state);
         tokio::spawn(async move {
@@ -449,7 +453,7 @@ impl ChatSession {
             http: http_client(&api.base_url)?,
             tools: tool_specs(&tools),
             mcp,
-            messages: vec![json!({ "role": "system", "content": format!("{SYSTEM_INTRO}\n\n{GUIDELINES}") })],
+            messages: vec![json!({ "role": "system", "content": format!("{SYSTEM_INTRO}{name_note}\n\n{GUIDELINES}") })],
             api,
         })
     }

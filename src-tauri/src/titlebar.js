@@ -17,6 +17,22 @@
   };
   const nativeFrame = () => invoke('window_control', { action: 'native_frame' }).catch(() => {});
 
+  // What the user calls the app. The core owns it (the user names the app during setup);
+  // it is asked for on every page and again whenever setup says it may have changed. It
+  // starts empty so a renamed app never flashes its old name.
+  const DEFAULT_NAME = 'Malleable Notes';
+  let appName = '';
+  let nameLabel = null;
+  const showName = (name) => {
+    appName = name;
+    if (nameLabel) nameLabel.textContent = name;
+  };
+  const refreshName = () =>
+    invoke('app_status').then(
+      (status) => showName(typeof status?.app_name === 'string' && status.app_name ? status.app_name : DEFAULT_NAME),
+      () => showName(DEFAULT_NAME),
+    );
+
   // ------------------------------------------------------------ menus
   const hk = CONFIG.hotkeys || {};
   const MENUS = [
@@ -42,6 +58,8 @@
         { id: 'ui.reset', label: 'Reset to Default UI' },
         { id: 'ui.tidy', label: 'Tidy Up UI…' },
         '-',
+        { label: 'Theme', themes: true },
+        '-',
         { id: 'ui.reload', label: 'Reload UI', hotkey: hk.reload },
         { id: 'ui.devtools', label: 'Developer Tools' },
       ],
@@ -64,11 +82,14 @@
       items: [
         { id: 'help.welcome', label: 'Welcome Tour…' },
         '-',
-        { id: 'help.about', label: 'About Malleable Notes' },
+        { id: 'help.about', get label() { return `About ${appName || DEFAULT_NAME}`; } },
       ],
     },
   ];
   const niceKey = (spec) => String(spec || '').replace(/CmdOrCtrl|CommandOrControl/gi, 'Ctrl');
+  // The UI menu's Theme item: the three themes, then "follow the system". The ids are the names
+  // the core knows (appearance.rs, Appearance::ALL); choosing one runs the menu action `ui.theme:<id>`.
+  const THEMES = [['light', 'Light'], ['dark', 'Dark'], ['reading', 'Reading'], ['system', 'Follow System']];
 
   // ------------------------------------------------------------ look
   const LAYOUT = `
@@ -114,6 +135,7 @@
     .sub { display: none; position: absolute; left: calc(100% + 4px); top: -5px; min-width: 330px; max-width: 460px; padding: 4px; background: var(--bg);
            border: 1px solid var(--line-strong, var(--line)); border-radius: 6px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28); }
     .has-sub:hover > .sub, .has-sub.open > .sub { display: block; }
+    .sub.small { min-width: 200px; }
     .sub .id { color: var(--muted); font: 11.5px ui-monospace, Consolas, monospace; margin-right: 10px; }
     .sub .empty { padding: 6px 10px; color: var(--muted); }
     @media (prefers-reduced-motion: no-preference) { .menu { animation: pop 0.08s ease-out; } @keyframes pop { from { opacity: 0; transform: translateY(-2px); } } }`;
@@ -171,7 +193,8 @@
     });
     bar.append(menus);
 
-    const drag = text('div', 'drag', 'Malleable Notes');
+    const drag = text('div', 'drag', appName);
+    nameLabel = drag;
     drag.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
       invoke('window_control', { action: e.detail === 2 ? 'toggle_maximize' : 'drag' }).then(setMaximized, () => {});
@@ -216,6 +239,9 @@
       if (entry.versions) {
         row.classList.add('has-sub');
         row.append(versionList());
+      } else if (entry.themes) {
+        row.classList.add('has-sub');
+        row.append(themeList());
       } else {
         row.addEventListener('click', () => run(entry.id));
       }
@@ -238,6 +264,24 @@
     invoke('menu_action', { id }).catch((e) => console.warn(`[titlebar] ${id} failed:`, e));
   }
 
+  // "Theme": the theme in use is marked and can't be picked again. It is read from the page's
+  // data-appearance attribute, which the core keeps in step (no attribute means "follow the system").
+  function themeList() {
+    const sub = el('div', 'sub small');
+    sub.setAttribute('role', 'menu');
+    const now = document.documentElement.dataset.appearance || 'system';
+    for (const [id, label] of THEMES) {
+      const current = id === now;
+      const row = el('div', current ? 'item off' : 'item');
+      row.setAttribute('role', 'menuitem');
+      row.append(text('span', 'label', label));
+      if (current) row.append(text('span', 'key', 'current'));
+      else row.addEventListener('click', (e) => (e.stopPropagation(), run(`ui.theme:${id}`)));
+      sub.append(row);
+    }
+    return sub;
+  }
+
   // "Restore Version": the recent versions of the UI, newest first (the first is the current one).
   function versionList() {
     const sub = el('div', 'sub');
@@ -248,10 +292,7 @@
 
   function fillVersions(sub) {
     sub.replaceChildren();
-    if (!versions.length) {
-      sub.append(text('div', 'empty', 'No versions yet'));
-      return;
-    }
+    if (!versions.length) sub.append(text('div', 'empty', 'No versions yet'));
     versions.forEach((v, n) => {
       const row = el('div', n === 0 ? 'item off' : 'item');
       row.setAttribute('role', 'menuitem');
@@ -261,6 +302,14 @@
       if (n > 0) row.addEventListener('click', (e) => (e.stopPropagation(), run(`ui.restore:${v.id}`)));
       sub.append(row);
     });
+    // The menu lists only the newest few; every version is on the "All changes" screen
+    // (the core's menu_action 'ui.history_all', see menu::ALL_CHANGES_ID).
+    sub.append(el('div', 'sep'));
+    const all = el('div', 'item');
+    all.setAttribute('role', 'menuitem');
+    all.append(text('span', 'label', 'View All Changes…'));
+    all.addEventListener('click', (e) => (e.stopPropagation(), run('ui.history_all')));
+    sub.append(all);
   }
 
   async function loadVersions() {
@@ -366,6 +415,10 @@
         timer = setTimeout(() => invoke('window_control', { action: 'is_maximized' }).then(setMaximized, () => {}), 120);
       });
       invoke('window_control', { action: 'is_maximized' }).then(setMaximized, () => {});
+      refreshName();
+      // The setup pages fire this after saving a name. The page only says "look again": the
+      // name shown is always the one the core reports, so a page cannot put its own text here.
+      window.addEventListener('malleable:app-name', refreshName);
     } catch (err) {
       console.warn('[titlebar] could not start; restoring the native frame:', err);
       nativeFrame();
