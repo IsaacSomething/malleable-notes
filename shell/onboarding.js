@@ -74,7 +74,7 @@ function render() {
   onLookChange = null;
   const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, about: aboutView, history: historyView }[state.step]();
   view.replaceChildren(page);
-  view.scrollTop = 0;
+  document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }
 
 function finish(openBar, prefill) {

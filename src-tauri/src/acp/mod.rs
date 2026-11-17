@@ -10,6 +10,8 @@
 //! Both stream their progress to the bar as the same `acp:*` events, so the
 //! bar doesn't care which one it is talking to.
 
+pub mod api_options;
+pub mod options;
 pub mod process;
 
 use std::collections::HashMap;
@@ -22,7 +24,8 @@ use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, EnvVariable, Implementation, InitializeRequest, McpServer,
     McpServerStdio, NewSessionRequest, PermissionOptionKind, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionNotification, TextContent,
+    SelectedPermissionOutcome, SessionConfigId, SessionId, SessionNotification,
+    SetSessionConfigOptionRequest, TextContent,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, ByteStreams};
@@ -69,6 +72,8 @@ pub struct Status {
 enum Cmd {
     Prompt(String),
     Cancel,
+    /// Change the model or thinking level (an option id and one of its values).
+    SetOption { id: String, value: String },
     Shutdown,
 }
 
@@ -79,6 +84,12 @@ pub struct AgentHub {
     permissions: Mutex<HashMap<u64, oneshot::Sender<Option<String>>>>,
     next_id: AtomicU64,
     status: Mutex<Status>,
+    /// The model and thinking-level pickers of the running session (empty until
+    /// the agent has reported them).
+    options: Mutex<Vec<options::OptionView>>,
+    /// Counts sessions. A session that has been replaced must not touch the
+    /// status or pickers of the new one when it winds down.
+    epoch: AtomicU64,
 }
 
 impl AgentHub {
@@ -91,6 +102,8 @@ impl AgentHub {
             permissions: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             status: Mutex::new(status),
+            options: Mutex::new(Vec::new()),
+            epoch: AtomicU64::new(0),
         })
     }
 
@@ -155,9 +168,74 @@ impl AgentHub {
         if let Some(tx) = self.live.lock().unwrap().take() {
             let _ = tx.send(Cmd::Shutdown);
         }
+        self.epoch.fetch_add(1, Ordering::SeqCst); // the old session is now a stale one
         self.resolve_all_permissions(None);
+        self.clear_options();
         let idle = Self::idle_status(&self.state);
         self.set_status(idle.state, None);
+    }
+
+    /// Start the AI without sending it anything, so its model and thinking-level
+    /// pickers can be filled before the first message. For a command-line agent that
+    /// costs a process, for an API provider a request for its model list; neither
+    /// uses tokens. Does nothing when no AI is connected or a session is already running.
+    pub fn warm_start(self: &Arc<Self>) {
+        if self.state.ai.active().is_none() {
+            return;
+        }
+        let mut live = self.live.lock().unwrap();
+        if live.as_ref().is_some_and(|tx| !tx.is_closed()) {
+            return;
+        }
+        match self.start() {
+            Ok(tx) => *live = Some(tx),
+            Err(e) => tracing::warn!("could not start the agent ahead of time: {e:#}"),
+        }
+    }
+
+    // ---------------------------------------- model and thinking level
+
+    /// The pickers the running session reports (empty when none).
+    pub fn options(&self) -> Vec<options::OptionView> {
+        self.options.lock().unwrap().clone()
+    }
+
+    fn is_current(&self, epoch: u64) -> bool {
+        self.epoch.load(Ordering::SeqCst) == epoch
+    }
+
+    /// Show these pickers in the panel, unless the session they came from has been replaced.
+    fn publish_options(&self, epoch: u64, views: Vec<options::OptionView>) {
+        if !self.is_current(epoch) {
+            return;
+        }
+        *self.options.lock().unwrap() = views.clone();
+        self.emit("acp:options", views);
+    }
+
+    fn clear_options(&self) {
+        let had = !std::mem::take(&mut *self.options.lock().unwrap()).is_empty();
+        if had {
+            self.emit("acp:options", Vec::<options::OptionView>::new());
+        }
+    }
+
+    /// Change the model or thinking level of the running session. Only a choice the
+    /// agent itself offered is accepted; the change happens between requests.
+    pub fn set_option(&self, id: String, value: String) -> anyhow::Result<()> {
+        if !options::accepts(&self.options(), &id, &value) {
+            anyhow::bail!("the AI doesn't offer that choice");
+        }
+        if self.status().state == "busy" {
+            anyhow::bail!("Wait for the AI to finish its current request first.");
+        }
+        let live = self.live.lock().unwrap();
+        let tx = live
+            .as_ref()
+            .filter(|tx| !tx.is_closed())
+            .ok_or_else(|| anyhow::anyhow!("the AI isn't running"))?;
+        tx.send(Cmd::SetOption { id, value })
+            .map_err(|_| anyhow::anyhow!("the agent connection closed"))
     }
 
     pub fn respond_permission(&self, id: u64, option_id: Option<String>) {
@@ -181,6 +259,8 @@ impl AgentHub {
         let name = active.label();
         let (tx, rx) = mpsc::unbounded_channel();
         let hub = self.clone();
+        let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.clear_options();
         self.set_status("starting", Some(format!("Starting {name}…")));
         std::thread::Builder::new()
             .name("ai-agent".into())
@@ -191,18 +271,27 @@ impl AgentHub {
                     .expect("agent runtime");
                 let result = rt.block_on(async {
                     match active {
-                        Active::Cli { name, preset } => hub.clone().run_cli(name, preset, rx).await,
-                        Active::Api(api) => hub.clone().run_api(api, rx).await,
+                        Active::Cli { name, preset } => hub.clone().run_cli(name, preset, epoch, rx).await,
+                        Active::Api(api) => hub.clone().run_api(api, epoch, rx).await,
                     }
                 });
+                // A session that was replaced while it wound down leaves the new one's
+                // status, pickers and permission prompts alone.
+                let current = hub.is_current(epoch);
                 match result {
-                    Ok(()) => hub.set_status(Self::idle_status(&hub.state).state, None),
+                    Ok(()) if current => hub.set_status(Self::idle_status(&hub.state).state, None),
+                    Ok(()) => {}
                     Err(e) => {
                         tracing::warn!("agent {name} stopped: {e:#}");
-                        hub.set_status("error", Some(format!("{e:#}")));
+                        if current {
+                            hub.set_status("error", Some(format!("{e:#}")));
+                        }
                     }
                 }
-                hub.resolve_all_permissions(None);
+                if current {
+                    hub.resolve_all_permissions(None);
+                    hub.clear_options();
+                }
             })?;
         Ok(tx)
     }
@@ -244,9 +333,26 @@ impl AgentHub {
         }
     }
 
+    /// Work out the model and thinking pickers for an API provider's current model, give the thinking
+    /// choice to the session (it goes out with every request) and show the pickers in the panel.
+    fn show_api_options(
+        &self,
+        epoch: u64,
+        session: &mut ChatSession,
+        api: &ResolvedApi,
+        facts: &api_options::Facts,
+    ) {
+        let saved = self.state.ai.choices(&api.name);
+        let saved = saved.get(api_options::THINKING_ID).map(String::as_str);
+        let (views, send) = api_options::build(api.protocol, &api.model, facts, saved);
+        session.set_reasoning(send);
+        self.publish_options(epoch, views);
+    }
+
     async fn run_api(
         self: Arc<Self>,
-        api: ResolvedApi,
+        mut api: ResolvedApi,
+        epoch: u64,
         mut rx: mpsc::UnboundedReceiver<Cmd>,
     ) -> anyhow::Result<()> {
         enum Outcome {
@@ -255,12 +361,34 @@ impl AgentHub {
             Shutdown,
         }
         let mut session = ChatSession::start(self.state.clone(), api.clone()).await?;
+        // The service's models, and which can think, for the panel's pickers. A service that
+        // does not answer just leaves them out; it never keeps the AI from starting.
+        let facts = api_options::fetch(&api).await;
+        self.show_api_options(epoch, &mut session, &api, &facts);
         self.set_status("ready", Some(format!("Connected to {}", api.label)));
 
         while let Some(cmd) = rx.recv().await {
             let text = match cmd {
                 Cmd::Prompt(t) => t,
                 Cmd::Cancel => continue,
+                Cmd::SetOption { id, value } => {
+                    let saved = match id.as_str() {
+                        api_options::MODEL_ID => self.state.ai.set_api_model(&api.name, &value).map(|()| {
+                            api.model = value.clone();
+                            session.set_model(&value);
+                        }),
+                        api_options::THINKING_ID => self.state.ai.set_choice(&api.name, &id, &value),
+                        _ => Ok(()),
+                    };
+                    if let Err(e) = saved {
+                        self.emit("acp:notice", format!("Couldn't change that setting: {e:#}"));
+                    }
+                    // A new model can change what thinking offers; this also puts the pickers
+                    // back to what is really in force after a failure.
+                    self.show_api_options(epoch, &mut session, &api, &facts);
+                    self.set_status("ready", None); // the status line names the model
+                    continue;
+                }
                 Cmd::Shutdown => return Ok(()),
             };
             let base = self.state.snapshots.head_id();
@@ -277,6 +405,7 @@ impl AgentHub {
                         cmd = rx.recv() => match cmd {
                             Some(Cmd::Cancel) => break Outcome::Cancelled,
                             Some(Cmd::Prompt(_)) => self.emit("acp:notice", "The AI is still working. Press Esc to stop it first."),
+                            Some(Cmd::SetOption { .. }) => self.emit("acp:notice", "Wait for the AI to finish before changing that setting."),
                             Some(Cmd::Shutdown) | None => break Outcome::Shutdown,
                         }
                     }
@@ -303,6 +432,7 @@ impl AgentHub {
         self: Arc<Self>,
         name: String,
         preset: AgentPreset,
+        epoch: u64,
         mut rx: mpsc::UnboundedReceiver<Cmd>,
     ) -> anyhow::Result<()> {
         let ui_dir = self.state.paths.ui_dir.clone();
@@ -365,7 +495,7 @@ impl AgentHub {
                 agent_client_protocol::on_receive_request!(),
             )
             .connect_with(transport, async move |cx: ConnectionTo<Agent>| {
-                main_hub.session_loop(cx, &label, &ui_dir, &mut rx).await
+                main_hub.session_loop(cx, &label, &name, epoch, &ui_dir, &mut rx).await
             })
             .await;
 
@@ -384,10 +514,28 @@ impl AgentHub {
         }
     }
 
+    /// Ask the agent to change one of its session options. It answers with the full,
+    /// refreshed list (a new model can change the thinking levels on offer).
+    async fn set_config_option(
+        &self,
+        cx: &ConnectionTo<Agent>,
+        sid: &SessionId,
+        id: &str,
+        value: &str,
+    ) -> Result<Vec<options::OptionView>, agent_client_protocol::Error> {
+        let reply = cx
+            .send_request(SetSessionConfigOptionRequest::new(sid.clone(), SessionConfigId::new(id), value))
+            .block_task()
+            .await?;
+        Ok(options::views(&reply.config_options))
+    }
+
     async fn session_loop(
         &self,
         cx: ConnectionTo<Agent>,
         name: &str,
+        provider: &str,
+        epoch: u64,
         ui_dir: &PathBuf,
         rx: &mut mpsc::UnboundedReceiver<Cmd>,
     ) -> Result<(), agent_client_protocol::Error> {
@@ -412,6 +560,21 @@ impl AgentHub {
             .block_task()
             .await?;
         let sid = session.session_id;
+
+        // The model and thinking level the agent offers. Bring it to what the user picked
+        // last time first (model before thinking level: the levels depend on the model),
+        // so a message sent right away already runs with it.
+        let mut opts = options::views(session.config_options.as_deref().unwrap_or_default());
+        let saved = self.state.ai.choices(provider);
+        for category in [options::MODEL, options::THOUGHT_LEVEL] {
+            let Some((id, value)) = options::restore_step(&opts, &saved, category) else { continue };
+            match self.set_config_option(&cx, &sid, &id, &value).await {
+                Ok(fresh) => opts = fresh,
+                // Not fatal: the agent keeps its own setting.
+                Err(e) => tracing::warn!("could not restore {id}={value} on {name}: {e}"),
+            }
+        }
+        self.publish_options(epoch, opts.clone());
         self.set_status("ready", Some(format!("Connected to {name}")));
 
         let mut first = true;
@@ -419,6 +582,20 @@ impl AgentHub {
             let text = match cmd {
                 Cmd::Prompt(t) => t,
                 Cmd::Cancel => continue,
+                Cmd::SetOption { id, value } => {
+                    match self.set_config_option(&cx, &sid, &id, &value).await {
+                        Ok(fresh) => {
+                            opts = fresh;
+                            if let Err(e) = self.state.ai.set_choice(provider, &id, &value) {
+                                tracing::warn!("could not remember the choice: {e:#}");
+                            }
+                        }
+                        Err(e) => self.emit("acp:notice", format!("Couldn't change that setting: {e}")),
+                    }
+                    // Also after a failure, so the picker snaps back to what is really in force.
+                    self.publish_options(epoch, opts.clone());
+                    continue;
+                }
                 Cmd::Shutdown => return Ok(()),
             };
             let base = self.state.snapshots.head_id();
@@ -451,6 +628,7 @@ impl AgentHub {
                             self.resolve_all_permissions(None);
                         }
                         Some(Cmd::Prompt(_)) => self.emit("acp:notice", "The agent is still working. Press Esc to stop it first."),
+                        Some(Cmd::SetOption { .. }) => self.emit("acp:notice", "Wait for the agent to finish before changing that setting."),
                         Some(Cmd::Shutdown) | None => {
                             let _ = cx.send_notification(CancelNotification::new(sid.clone()));
                             return Ok(());

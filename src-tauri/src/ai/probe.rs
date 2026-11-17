@@ -154,6 +154,50 @@ pub async fn list_models(protocol: Protocol, base_url: &str, key: Option<&str>) 
     parse_models(&body)
 }
 
+/// An installed Ollama model and what it says it can do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OllamaModel {
+    pub name: String,
+    /// Whether it can call tools; `None` when the server wouldn't say.
+    pub tools: Option<bool>,
+    /// Whether it can think before answering (the `thinking` capability).
+    pub thinking: bool,
+}
+
+/// Every model installed on an Ollama server and what each can do, for the AI panel's model
+/// and thinking pickers. One quick `/api/show` per model, all at once; a model that doesn't
+/// answer is kept with nothing known about it.
+pub async fn ollama_models(base_url: &str, key: Option<&str>) -> Result<Vec<OllamaModel>> {
+    let base = normalize_for(Protocol::Ollama, base_url);
+    let names = list_models(Protocol::Ollama, &base, key).await?;
+    let client = http_client(&base)?;
+    let shows = names.iter().take(40).map(|name| {
+        let (client, base, name) = (client.clone(), base.clone(), name.clone());
+        async move {
+            let caps = async {
+                let mut req = client
+                    .post(format!("{base}/api/show"))
+                    .timeout(Duration::from_secs(3))
+                    .json(&json!({ "model": name }));
+                if let Some(k) = key {
+                    req = req.bearer_auth(k);
+                }
+                let v: Value = req.send().await.ok()?.json().await.ok()?;
+                Some(v["capabilities"].as_array()?.iter().filter_map(|c| c.as_str().map(str::to_string)).collect::<Vec<_>>())
+            }
+            .await;
+            OllamaModel {
+                tools: caps.as_ref().map(|c| c.iter().any(|c| c == "tools")),
+                thinking: caps.as_ref().is_some_and(|c| c.iter().any(|c| c == "thinking")),
+                name,
+            }
+        }
+    });
+    let mut out = futures::future::join_all(shows).await;
+    out.extend(names.iter().skip(40).map(|name| OllamaModel { name: name.clone(), tools: None, thinking: false }));
+    Ok(out)
+}
+
 #[derive(Debug, Serialize, PartialEq)]
 pub struct TestOutcome {
     pub ok: bool,

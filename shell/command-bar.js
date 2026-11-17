@@ -85,12 +85,139 @@ function stopWorking() {
 }
 
 function setBusy(value) {
+  const changed = busy !== value;
   busy = value;
   sendBtn.disabled = value;
   $('stop-hint').hidden = !value;
+  // The model and level can only change between requests: the open pane follows.
+  if (changed && modalPane === 'model') showModelPane();
 }
 
 let agentState = 'idle';
+// True from sending a message until its request ends. The agent also starts by itself when the
+// panel opens (so the model and level can be offered before the first message): that start is not
+// a request and must not keep the panel from sending.
+let requestActive = false;
+
+// ---- The modal
+//
+// One modal inside the panel holds either the AI settings or the model and level, never both. While
+// it is open the conversation and the text box behind it are dimmed and cannot be reached.
+const modal = $('modal');
+let modalPane = null; // 'settings' | 'model' | null
+
+function openModal(pane) {
+  modalPane = pane;
+  modal.hidden = false;
+  $('settings').hidden = pane !== 'settings';
+  $('model-pane').hidden = pane !== 'model';
+  log.inert = composer.inert = true;
+}
+
+function closeModal() {
+  modalPane = null;
+  modal.hidden = true;
+  $('settings').hidden = true;
+  $('model-pane').hidden = true;
+  log.inert = composer.inert = false;
+}
+
+// ---- Model and level
+//
+// The AI reports what it can do (for Claude: its models and effort levels). The panel offers a
+// "Model & level" button, only when there is something to choose, and the button opens a modal with
+// one drop-down per option, in the AI's own words. A pick goes back to the AI; the core remembers
+// it for next time and re-sends the refreshed list, because a new model can change which levels
+// exist. "Level" is what the thinking or effort option is called here, whatever the AI calls it.
+const modelBtn = $('model-btn');
+const modelPane = $('model-pane');
+let optionViews = [];
+let pickerTimer = null;
+let paneNote = ''; // a problem to show in the modal (the conversation behind it is out of sight)
+let lastPick = ''; // the drop-down just used, so the keyboard stays on it when the list refreshes
+
+const optionLabel = (view) => (view.category === 'thought_level' ? 'Level' : view.name);
+const choiceName = (view, value) => view.choices.find((c) => c.value === value)?.name ?? value;
+
+function renderOptions(views) {
+  clearTimeout(pickerTimer);
+  optionViews = Array.isArray(views) ? views : [];
+  modelBtn.hidden = optionViews.length === 0;
+  modelBtn.title = optionViews.length
+    ? `Now: ${optionViews.map((v) => `${optionLabel(v)} ${choiceName(v, v.current)}`).join(', ')}`
+    : 'Choose the model and level';
+  if (modalPane === 'model') {
+    if (optionViews.length) showModelPane();
+    else closeModelPane(); // the AI went away (a new session, a different AI): nothing left to choose
+  }
+}
+
+function showModelPane() {
+  const fields = optionViews.map((view) => {
+    const id = `pick-${view.id}`;
+    const hint = h('div', { class: 'hint' });
+    const describe = (value) => {
+      hint.textContent = view.choices.find((c) => c.value === value)?.description || '';
+      hint.hidden = !hint.textContent;
+    };
+    const select = h(
+      'select',
+      { id, 'aria-label': optionLabel(view), value: view.current, disabled: busy },
+      view.choices.map((c) => h('option', { value: c.value, title: c.description }, c.name)),
+    );
+    select.addEventListener('change', () => {
+      describe(select.value);
+      chooseOption(view, select);
+    });
+    describe(view.current);
+    return h('div', { class: 'field' }, h('label', { for: id }, optionLabel(view)), select, hint);
+  });
+  const focused = (modelPane.contains(document.activeElement) ? document.activeElement.id : '') || lastPick;
+  modelPane.replaceChildren(
+    ...[
+      h('div', { class: 'settings-head' }, h('h1', {}, 'Model and level'), linkBtn('Close', closeModelPane)),
+      h('p', { class: 'lead' }, 'Applies from your next message, and is remembered for this AI.'),
+      ...fields,
+      busy && h('div', { class: 'busy-note' }, 'The AI is working. You can change these when it has finished.'),
+      paneNote && h('div', { class: 'busy-note' }, paneNote),
+    ].filter(Boolean), // replaceChildren would print a null as the word "null"
+  );
+  if (focused) document.getElementById(focused)?.focus(); // keep the keyboard where it was
+}
+
+function openModelPane() {
+  if (!optionViews.length) return;
+  paneNote = '';
+  lastPick = '';
+  openModal('model');
+  showModelPane();
+  modelPane.querySelector('select')?.focus();
+}
+
+function closeModelPane() {
+  if (modalPane !== 'model') return;
+  clearTimeout(pickerTimer);
+  closeModal();
+  input.focus();
+}
+
+async function chooseOption(view, select) {
+  paneNote = '';
+  lastPick = select.id;
+  const value = select.value;
+  modelPane.querySelectorAll('select').forEach((s) => (s.disabled = true));
+  try {
+    await invoke('acp_set_option', { id: view.id, value });
+    // The refreshed list arrives as `acp:options`; if it never does, give the drop-downs back.
+    pickerTimer = setTimeout(() => renderOptions(optionViews), 10000);
+  } catch (e) {
+    renderOptions(optionViews); // back to what is really in force
+    paneNote = String(e);
+    if (modalPane === 'model') showModelPane();
+  }
+}
+
+const loadOptions = () => invoke('acp_options').then(renderOptions).catch(() => {});
 
 function setStatus({ state, agent, message }) {
   agentState = state;
@@ -98,8 +225,10 @@ function setStatus({ state, agent, message }) {
   // A request that ends without a "done" event (the agent failed to start, or the session was
   // replaced) must not leave the indicator spinning. "ready" is not one of those: it also
   // occurs between starting and working.
-  if (state === 'idle' || state === 'error' || state === 'unconfigured') stopWorking();
-  else if (workingTimer) showWorkingText();
+  if (state === 'idle' || state === 'error' || state === 'unconfigured') {
+    stopWorking();
+    requestActive = false;
+  } else if (workingTimer) showWorkingText();
   $('dot').className = `dot ${state}`;
   const labels = {
     unconfigured: 'not connected',
@@ -110,7 +239,7 @@ function setStatus({ state, agent, message }) {
     error: 'error',
   };
   $('status').textContent = state === 'unconfigured' ? 'No AI connected' : `${agent || 'Agent'} · ${labels[state] || state}`;
-  setBusy(state === 'busy' || state === 'starting');
+  setBusy(state === 'busy' || (state === 'starting' && requestActive));
   if (state === 'error' && message) append(el('div', 'msg error', message));
   if (state === 'unconfigured' && !log.querySelector('.setup-card')) append(setupCard());
   if (state !== 'unconfigured') log.querySelector('.setup-card')?.remove();
@@ -131,10 +260,9 @@ function setupCard() {
 
 // ---- AI settings, inside the panel
 //
-// Connecting, switching and removing an AI happens right here, in place of the
-// conversation, using the same screens as the welcome flow (ai-connect.js). The
-// operations run through the core's one gated command, which lets this page run only the
-// connection ones.
+// Connecting, switching and removing an AI happens right here, in the modal, using the same
+// screens as the welcome flow (ai-connect.js). The operations run through the core's one gated
+// command, which lets this page run only the connection ones.
 
 let settingsOpen = false;
 let aiChanged = false; // an AI was connected, switched or removed while the settings were open
@@ -142,7 +270,7 @@ let aiChanged = false; // an AI was connected, switched or removed while the set
 const settings = window.AiConnect.create({
   call: (op, args) => invoke('setup_call', { op, args: args ?? {} }),
   rerender: () => showSettings(),
-  heading: () => h('div', { class: 'settings-head' }, h('h1', {}, 'AI settings'), linkBtn('Back to chat', closeSettings)),
+  heading: () => h('div', { class: 'settings-head' }, h('h1', {}, 'AI settings'), linkBtn('Close', closeSettings)),
   onChange: () => {
     aiChanged = true;
   },
@@ -159,11 +287,10 @@ function showSettings() {
 }
 
 async function openSettings() {
+  closeModelPane(); // only one thing in the modal at a time
   settingsOpen = true;
   aiChanged = false;
-  log.hidden = true;
-  composer.hidden = true;
-  $('settings').hidden = false;
+  openModal('settings');
   settings.reset();
   showSettings(); // what we already know, while the list is fetched again
   try {
@@ -172,17 +299,15 @@ async function openSettings() {
   } catch (e) {
     const status = h('div');
     setMessage(status, 'bad', `Couldn’t load the AI settings: ${e}`);
-    $('settings-body').replaceChildren(status, h('div', { class: 'settings-head' }, linkBtn('Back to chat', closeSettings)));
+    $('settings-body').replaceChildren(status, h('div', { class: 'settings-head' }, linkBtn('Close', closeSettings)));
   }
 }
 
 function closeSettings() {
   if (!settingsOpen) return;
   settingsOpen = false;
-  $('settings').hidden = true;
   $('settings-body').replaceChildren();
-  log.hidden = false;
-  composer.hidden = false;
+  closeModal();
   if (aiChanged) {
     aiChanged = false;
     // The core ended the old agent session when the AI changed; the log starts over to match.
@@ -205,7 +330,8 @@ async function takePrefill() {
   try {
     const text = await invoke('command_bar_take_prefill');
     if (text) {
-      closeSettings(); // the request goes in the chat box, which the settings cover
+      closeSettings(); // the request goes in the chat box, which the modal covers
+      closeModelPane();
       input.value = text;
       autosize();
       input.focus();
@@ -299,6 +425,7 @@ async function send(text) {
   thoughtEl = null;
   if (log.querySelector('.msg')) append(el('hr', 'divider'));
   append(el('div', 'msg user', text));
+  requestActive = true;
   setBusy(true);
   startWorking();
   try {
@@ -306,6 +433,7 @@ async function send(text) {
   } catch (err) {
     stopWorking();
     append(el('div', 'msg error', String(err)));
+    requestActive = false;
     setBusy(false);
   }
 }
@@ -324,6 +452,12 @@ input.addEventListener('keydown', (e) => {
 });
 sendBtn.addEventListener('click', () => send());
 $('ai-settings').addEventListener('click', openSettings);
+modelBtn.addEventListener('click', openModelPane);
+// A click on the dimmed area closes the small modal. The AI settings only close with their own
+// Close link or Esc, so a half-filled form isn't lost to a stray click.
+modal.addEventListener('mousedown', (e) => {
+  if (e.target === modal && modalPane === 'model') closeModelPane();
+});
 $('new-session').addEventListener('click', async () => {
   await invoke('acp_new_session');
   stopWorking();
@@ -355,11 +489,15 @@ if (/Windows/.test(navigator.userAgent)) {
   });
 }
 
-// Esc stops a running request; it does not close the panel, which stays open like a
-// side bar. Ctrl+K (or the Close link) closes it.
+// Esc closes the modal when one is open; otherwise it stops a running request. It does not close
+// the panel, which stays open like a side bar. Ctrl+K (or the Close link) closes that.
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if (busy) {
+    if (modalPane) {
+      e.preventDefault();
+      if (modalPane === 'settings') closeSettings();
+      else closeModelPane();
+    } else if (busy) {
       e.preventDefault();
       invoke('acp_cancel');
     }
@@ -409,7 +547,14 @@ window.addEventListener('keydown', (e) => {
 listen('acp:update', (e) => render(e.payload));
 listen('acp:status', (e) => setStatus(e.payload));
 listen('acp:permission', (e) => showPermission(e.payload));
-listen('acp:notice', (e) => append(el('div', 'msg notice', String(e.payload))));
+listen('acp:notice', (e) => {
+  // With the model and level modal open the conversation is out of sight, so a problem with a
+  // change (for example "wait for the agent to finish") is shown there.
+  if (modalPane === 'model') {
+    paneNote = String(e.payload);
+    showModelPane();
+  } else append(el('div', 'msg notice', String(e.payload)));
+});
 listen('acp:done', (e) => {
   stopWorking();
   agentEl = null;
@@ -417,15 +562,19 @@ listen('acp:done', (e) => {
   const p = e.payload || {};
   if (p.error) append(el('div', 'msg error', p.error));
   else if (p.stopReason === 'cancelled') append(el('div', 'msg notice', 'Stopped.'));
+  requestActive = false;
   setBusy(false);
 });
+listen('acp:options', (e) => renderOptions(e.payload));
 listen('command-bar:shown', () => {
   input.focus();
   takePrefill();
   // The AI may have been connected on the setup screen since last time.
   invoke('acp_status').then(setStatus).catch(() => {});
+  loadOptions(); // the panel may have missed the event while it was closed
 });
 
 invoke('acp_status').then(setStatus).catch(() => {});
+loadOptions();
 takePrefill();
 input.focus();

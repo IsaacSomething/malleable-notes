@@ -28,19 +28,27 @@
         </ul>
       </div>
     </main>
-    <!-- The AI settings, shown in place of the conversation (see command-bar.js). -->
-    <section id="settings" class="settings" hidden>
-      <div id="settings-body"></div>
-    </section>
     <footer class="composer">
       <textarea id="input" rows="2" placeholder="Describe how this app should change…" autocomplete="off" spellcheck="false"></textarea>
       <div class="composer-row">
         <button id="new-session" class="link" title="Start a fresh conversation">New session</button>
         <button id="ai-settings" class="link" title="Connect or switch the AI">AI settings</button>
+        <!-- Shown only when the AI offers a model or level to choose (see command-bar.js). -->
+        <button id="model-btn" class="link" title="Choose the model and level" hidden>Model &amp; level</button>
         <span class="spacer"></span>
         <button id="send" class="send" title="Send (Enter)">Send</button>
       </div>
     </footer>
+    <!-- A modal inside the panel: it holds the AI settings or the model and level, one at a time
+         (see command-bar.js). Both panes are filled in by the script. -->
+    <div id="modal" class="modal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true">
+        <section id="model-pane" class="settings" hidden></section>
+        <section id="settings" class="settings" hidden>
+          <div id="settings-body"></div>
+        </section>
+      </div>
+    </div>
     <div id="grip" class="grip" title="Drag to resize"></div>
   </div>
 </body>

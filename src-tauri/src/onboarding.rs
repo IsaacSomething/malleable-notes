@@ -405,18 +405,21 @@ pub async fn setup_call(
             let input: SaveInput = parse_args(a)?;
             state.ai.save(input).map_err(err)?;
             hub.new_session(); // pick up the new settings on the next prompt
+            crate::command_bar::warm_start(&app); // refill the panel's model and thinking-level pickers
             out(state.ai.overview())
         }
         "remove_provider" => {
             let n: Named = parse_args(a)?;
             state.ai.remove(&n.name).map_err(err)?;
             hub.new_session();
+            crate::command_bar::warm_start(&app);
             out(state.ai.overview())
         }
         "set_active" => {
             let n: Named = parse_args(a)?;
             state.ai.set_active(&n.name).map_err(err)?;
             hub.new_session();
+            crate::command_bar::warm_start(&app);
             out(state.ai.overview())
         }
         "open_external" => {

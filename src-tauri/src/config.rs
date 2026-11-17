@@ -121,6 +121,11 @@ pub struct AgentConfig {
     pub presets: BTreeMap<String, AgentPreset>,
     /// OpenAI-compatible chat APIs: Ollama, LM Studio, OpenAI, OpenRouter, …
     pub apis: BTreeMap<String, ApiProvider>,
+    /// What the user picked in the AI panel for each provider (a key of `presets`
+    /// or `apis`): option id, such as `model` or `effort`, to the chosen value.
+    /// Applied again each time that AI starts. Written by the app, not by hand.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub choices: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -245,6 +250,7 @@ impl Default for AgentConfig {
             auto_approve_app_tools: true,
             presets,
             apis: BTreeMap::new(),
+            choices: BTreeMap::new(),
         }
     }
 }
@@ -352,7 +358,23 @@ mod tests {
         let parsed: Config = toml::from_str(old).unwrap();
         assert_eq!(parsed.agent.preset, "claude");
         assert!(parsed.agent.apis.is_empty());
+        assert!(parsed.agent.choices.is_empty(), "files written before the panel's pickers still load");
         assert!(!parsed.welcome_done);
+    }
+
+    #[test]
+    fn panel_choices_round_trip_and_stay_out_of_the_file_when_empty() {
+        let mut cfg = Config::default();
+        assert!(!cfg.to_toml().unwrap().contains("choices"));
+        cfg.agent
+            .choices
+            .entry("claude".into())
+            .or_default()
+            .extend([("model".to_string(), "opus".to_string()), ("effort".to_string(), "high".to_string())]);
+        let text = cfg.to_toml().unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.agent.choices["claude"]["model"], "opus");
+        assert_eq!(back.agent.choices["claude"]["effort"], "high");
     }
 
     #[test]

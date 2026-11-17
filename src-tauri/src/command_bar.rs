@@ -23,6 +23,7 @@ use tauri::{
     Window,
 };
 
+use crate::acp::options::OptionView;
 use crate::acp::{AgentHub, Status, BAR};
 
 /// Panel widths are CSS pixels (logical), so they look the same on every display.
@@ -278,7 +279,27 @@ pub fn show(app: &AppHandle) -> Result<()> {
         slide(app, true);
     }
     let _ = app.emit_to(BAR, "command-bar:shown", ());
+    if opening {
+        warm_start(app);
+    }
     Ok(())
+}
+
+/// Whether the panel is (or is sliding) open.
+fn is_open(app: &AppHandle) -> bool {
+    app.try_state::<Dock>().is_some_and(|d| d.0.lock().unwrap().open)
+}
+
+/// While the panel is open, have the active command-line agent started in the background, so its
+/// model and thinking-level pickers are filled before the first message. Also called after the AI
+/// changes (see `setup_call`). A no-op when the panel is closed or the AI needs no process.
+pub fn warm_start(app: &AppHandle) {
+    if !is_open(app) {
+        return;
+    }
+    if let Some(hub) = app.try_state::<Arc<AgentHub>>() {
+        hub.inner().warm_start();
+    }
 }
 
 /// Close the panel and give the notes UI the room back.
@@ -338,7 +359,21 @@ pub async fn acp_cancel(hub: Hub<'_>) -> Result<(), String> {
 #[tauri::command]
 pub async fn acp_new_session(hub: Hub<'_>) -> Result<(), String> {
     hub.new_session();
+    hub.inner().warm_start(); // the panel is open: refill the model and thinking-level pickers
     Ok(())
+}
+
+/// The model and thinking-level pickers of the running session (empty until it is up).
+/// The panel asks when it loads and whenever it is shown; changes arrive as `acp:options`.
+#[tauri::command]
+pub async fn acp_options(hub: Hub<'_>) -> Result<Vec<OptionView>, String> {
+    Ok(hub.options())
+}
+
+/// Pick a model or thinking level. Only a choice the agent itself offered is accepted.
+#[tauri::command]
+pub async fn acp_set_option(hub: Hub<'_>, id: String, value: String) -> Result<(), String> {
+    hub.set_option(id, value).map_err(err)
 }
 
 #[tauri::command]

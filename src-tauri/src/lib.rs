@@ -275,6 +275,8 @@ fn try_run() -> anyhow::Result<()> {
             command_bar::acp_new_session,
             command_bar::acp_permission_respond,
             command_bar::acp_status,
+            command_bar::acp_options,
+            command_bar::acp_set_option,
             command_bar::command_bar_take_prefill,
             onboarding::setup_call,
         ])

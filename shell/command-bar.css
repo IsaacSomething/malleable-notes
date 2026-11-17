@@ -91,9 +91,29 @@ html, body { background: var(--bg); font-size: 14px; line-height: 1.5; overflow:
 .link:hover { color: var(--text); }
 kbd { font-size: 11px; padding: 1px 5px; border: 1px solid var(--panel-border); border-radius: 4px; }
 
-/* The drag handle on the panel's right edge. */
-.grip { position: absolute; top: 0; bottom: 0; right: 0; width: 7px; cursor: col-resize; z-index: 2; }
+/* The drag handle on the panel's right edge (above the modal, so the panel can still be resized). */
+.grip { position: absolute; top: 0; bottom: 0; right: 0; width: 7px; cursor: col-resize; z-index: 4; }
 .grip:hover, .grip.dragging { box-shadow: inset -2px 0 0 var(--muted); }
+
+/* A modal inside the panel, for the AI settings and for the model and level. It covers the panel
+   below its header, edge to edge (the resize grip above is drawn over it), and dims the
+   conversation and text box behind it. Its card is as tall as its
+   content, up to the panel's height, and scrolls beyond that. The contents are .settings
+   sections, so they look like the rest of the AI settings. */
+.modal {
+  position: absolute; top: 32px; left: 0; right: 0; bottom: 0; z-index: 3;
+  display: flex; flex-direction: column; justify-content: flex-start; padding: 12px;
+  background: rgba(0, 0, 0, 0.4);
+}
+.modal[hidden] { display: none; }
+.modal-card {
+  display: flex; flex-direction: column; min-height: 0; max-height: 100%; overflow: hidden;
+  background: var(--bg); border: 1px solid var(--line-strong); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+}
+.modal-card .settings[hidden] { display: none; }
+.modal-card .settings { flex: 0 1 auto; padding-bottom: 14px; }
+.settings .busy-note { margin: 12px 0 0; padding: 1px 0 1px 12px; border-left: 2px solid var(--line-strong); color: var(--muted); font-size: 12.5px; }
 
 /* The AI settings, shown in place of the conversation. The markup comes from ai-connect.js
    (the same screens as the welcome flow), so these rules restyle its class names at panel size.
@@ -147,11 +167,11 @@ kbd { font-size: 11px; padding: 1px 5px; border: 1px solid var(--panel-border); 
 .settings .field > label { display: block; font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 3px; }
 .settings .hint { color: var(--muted); font-size: 12px; margin-top: 5px; }
 .settings .inline { display: flex; gap: 12px; align-items: center; }
-.settings select, .settings input[type="text"], .settings input[type="password"], .settings input[type="number"], .settings input:not([type]) {
+/* (Drop-downs are styled in appearance.css, the same on every page.) */
+.settings input[type="text"], .settings input[type="password"], .settings input[type="number"], .settings input:not([type]) {
   width: 100%; padding: 6px 0; border: 0; border-bottom: 1px solid var(--line-strong); border-radius: 0; background: transparent; outline: 0; font-size: 14px;
 }
-.settings select option { background: var(--bg); color: var(--text); }
-.settings select:focus, .settings input:focus { border-bottom-color: var(--text); }
+.settings input:focus { border-bottom-color: var(--text); }
 .settings details { margin: 16px 0; }
 .settings summary { cursor: pointer; color: var(--muted); user-select: none; }
 .settings details[open] summary { margin-bottom: 2px; }

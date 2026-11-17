@@ -249,6 +249,74 @@ async fn ollama_native_protocol_sets_the_context_window_and_round_trips_tools() 
     assert!(tool["content"].as_str().unwrap().contains("features/notes/notes.js"));
 }
 
+/// What the AI panel's model and Thinking pickers do to the requests on the wire.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_panels_model_and_thinking_choices_reach_the_requests() {
+    let app = common::test_app().await;
+    let (_log, emit) = collector();
+
+    // OpenAI-style: nothing extra until a level is chosen; then `reasoning_effort` rides on every request.
+    let mock = Arc::new(Mock::default());
+    let base = serve(Router::new().route("/v1/chat/completions", post(openai_chat)).with_state(mock.clone())).await;
+    let mut session = ChatSession::start(app.state.clone(), api(format!("{base}/v1"), Protocol::Openai, None)).await.unwrap();
+    session.turn("Add a hello feature", &emit).await.unwrap();
+    session.set_reasoning(Some("low".into()));
+    session.set_model("other-model"); // the conversation carries over to the new model
+    session.turn("And again", &emit).await.unwrap();
+    session.set_reasoning(None);
+    session.turn("Once more", &emit).await.unwrap();
+    let requests = mock.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4, "two for the first turn, one each for the others");
+    for r in &requests[..2] {
+        assert!(r.get("reasoning_effort").is_none(), "nothing is sent until the user picks a level");
+        assert_eq!(r["model"], "mock-model");
+    }
+    assert_eq!(requests[2]["reasoning_effort"], "low");
+    assert_eq!(requests[2]["model"], "other-model");
+    assert!(requests[2].get("think").is_none());
+    assert!(requests[3].get("reasoning_effort").is_none(), "back to Default sends nothing again");
+    assert_eq!(requests[3]["model"], "other-model", "the model pick stays");
+    drop(requests);
+
+    // Ollama: `think` is a yes/no for most models and a level for gpt-oss; unset sends nothing.
+    let mock = Arc::new(Mock::default());
+    let base = serve(Router::new().route("/api/chat", post(ollama_chat)).with_state(mock.clone())).await;
+    let mut session = ChatSession::start(app.state.clone(), api(base, Protocol::Ollama, None)).await.unwrap();
+    session.turn("List the files", &emit).await.unwrap();
+    session.set_reasoning(Some("off".into()));
+    session.turn("again", &emit).await.unwrap();
+    session.set_reasoning(Some("on".into()));
+    session.turn("again", &emit).await.unwrap();
+    session.set_reasoning(Some("high".into()));
+    session.turn("again", &emit).await.unwrap();
+    let requests = mock.requests.lock().unwrap();
+    assert!(requests[0].get("think").is_none());
+    assert_eq!(requests[2]["think"], json!(false));
+    assert_eq!(requests[3]["think"], json!(true));
+    assert_eq!(requests[4]["think"], json!("high"));
+    assert!(requests[2].get("reasoning_effort").is_none());
+    assert_eq!(requests[2]["options"]["num_ctx"], 16384, "the context window is still set");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_over_the_thinking_setting_says_how_to_undo_it() {
+    let app = common::test_app().await;
+    let (_log, emit) = collector();
+    async fn refuses() -> impl IntoResponse {
+        (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "Unrecognized request argument supplied: reasoning_effort"}})))
+    }
+    let base = serve(Router::new().route("/v1/chat/completions", post(refuses))).await;
+    let mut session = ChatSession::start(app.state.clone(), api(format!("{base}/v1"), Protocol::Openai, None)).await.unwrap();
+    session.set_reasoning(Some("high".into()));
+    let msg = format!("{:#}", session.turn("hi", &emit).await.unwrap_err());
+    assert!(msg.contains("reasoning_effort"), "the service's own words are kept: {msg}");
+    assert!(msg.contains("Set it back to Default"), "{msg}");
+    // Without the setting, the same refusal is reported as it is, with no advice about it.
+    session.set_reasoning(None);
+    let msg = format!("{:#}", session.turn("hi", &emit).await.unwrap_err());
+    assert!(!msg.contains("Thinking setting"), "{msg}");
+}
+
 fn ndjson(lines: &[Value]) -> impl IntoResponse {
     let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
     ([(header::CONTENT_TYPE, "application/x-ndjson")], body)

@@ -10,13 +10,16 @@ body { position: relative; } /* the progress line sits at the top of the page, b
 .progress { position: absolute; inset: 0 0 auto 0; height: 2px; background: var(--line); z-index: 1; }
 .progress i { display: block; height: 100%; width: 0; background: var(--text); transition: width 0.25s ease; }
 
-.shell { height: 100%; display: flex; flex-direction: column; }
+/* The whole page scrolls (the header row with it), so content slides up under the title bar's own
+   line. When only #view scrolled, anything scrolled up was sliced off mid-letter below a blank band
+   (the header row's padding) instead. */
+.shell { height: 100%; display: flex; flex-direction: column; overflow-y: auto; }
 .top { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 24px 40px 0; }
 .brand { font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }
 html[data-titlebar] .brand { display: none; } /* the title bar above already says it */
 .step { margin-left: auto; font: 12px var(--mono); letter-spacing: 0.04em; color: var(--muted); white-space: nowrap; }
 
-#view { flex: 1; overflow-y: auto; padding: 8vh 40px 0; outline: 0; }
+#view { flex: 1 0 auto; padding: 8vh 40px 0; outline: 0; }
 .page { max-width: 600px; margin: 0 auto; animation: rise 0.18s ease-out; }
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 h1 { font-size: 34px; line-height: 1.12; font-weight: 600; letter-spacing: -0.03em; margin: 0 0 14px; }
@@ -92,11 +95,11 @@ button.chip:hover { text-decoration: underline; text-decoration-color: var(--lin
 .field > label { display: block; font: 500 11.5px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
 .field .hint, .hint { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
 .inline { display: flex; gap: 16px; align-items: center; }
-select, input[type="text"], input[type="password"], input[type="number"], input:not([type]) {
+/* (Drop-downs are styled in appearance.css, the same on every page.) */
+input[type="text"], input[type="password"], input[type="number"], input:not([type]) {
   width: 100%; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line-strong); border-radius: 0; background: transparent; outline: 0;
 }
-select option { background: var(--bg); color: var(--text); }
-select:focus, input:focus { border-bottom-color: var(--text); }
+input:focus { border-bottom-color: var(--text); }
 /* The app's name (step 2): written large, like the headings around it. */
 input.big { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; padding: 10px 0; }
 input.big::placeholder { color: var(--muted); opacity: 0.7; }

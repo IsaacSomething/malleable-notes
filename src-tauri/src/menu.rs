@@ -42,7 +42,6 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
         .item(&MenuItemBuilder::with_id("file.export", "&Export Notes").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("file.start_over", "Start &Over…").build(app)?)
-        .separator()
         .item(&PredefinedMenuItem::quit(app, Some("&Quit"))?)
         .build()?;
 
@@ -67,7 +66,6 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
         .item(&MenuItemBuilder::with_id("ui.tidy", "Tidy &Up UI…").build(app)?)
         .separator()
         .item(&theme)
-        .separator()
         .item(
             &MenuItemBuilder::with_id("ui.reload", "Re&load UI")
                 .accelerator(&hk.reload)

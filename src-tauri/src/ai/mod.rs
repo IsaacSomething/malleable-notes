@@ -393,6 +393,39 @@ impl AiSettings {
         self.inner.read().unwrap().agent.auto_approve_app_tools
     }
 
+    /// What the user last picked in the AI panel for provider `name` (option id to value).
+    pub fn choices(&self, name: &str) -> BTreeMap<String, String> {
+        self.inner.read().unwrap().agent.choices.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Use another model for API provider `name` (picked in the AI panel).
+    pub fn set_api_model(&self, name: &str, model: &str) -> Result<()> {
+        let model = model.trim();
+        if model.is_empty() {
+            bail!("choose a model first");
+        }
+        let mut inner = self.inner.write().unwrap();
+        let Some(api) = inner.agent.apis.get_mut(name) else {
+            bail!("there is no API provider called {name:?}");
+        };
+        if api.model == model {
+            return Ok(());
+        }
+        api.model = model.to_string();
+        self.persist(&inner)
+    }
+
+    /// Remember a pick from the AI panel so the next session starts with it.
+    pub fn set_choice(&self, name: &str, id: &str, value: &str) -> Result<()> {
+        let mut inner = self.inner.write().unwrap();
+        let slot = inner.agent.choices.entry(name.to_string()).or_default();
+        if slot.get(id).is_some_and(|v| v == value) {
+            return Ok(());
+        }
+        slot.insert(id.to_string(), value.to_string());
+        self.persist(&inner)
+    }
+
     pub fn set_welcome_done(&self, done: bool) -> Result<()> {
         let mut inner = self.inner.write().unwrap();
         if inner.welcome_done == done {
@@ -587,6 +620,7 @@ impl AiSettings {
         let mut inner = self.inner.write().unwrap();
         let had_api = inner.agent.apis.remove(name).is_some();
         inner.keys.remove(name);
+        inner.agent.choices.remove(name);
         // Built-in agents can't be removed (they are re-added from defaults);
         // custom ones can.
         let had_cli = !BUILTIN_PRESETS.contains(&name) && inner.agent.presets.remove(name).is_some();
@@ -759,6 +793,54 @@ mod tests {
         let cfg = Config::load_or_create(&paths.config_path).unwrap();
         let again = AiSettings::new(&cfg, &paths);
         assert_eq!(again.overview().active.as_deref(), Some("ollama"));
+    }
+
+    #[test]
+    fn panel_choices_are_remembered_per_provider_and_forgotten_with_it() {
+        let (ai, dir) = settings();
+        assert!(ai.choices("claude").is_empty());
+        ai.set_choice("claude", "model", "opus").unwrap();
+        ai.set_choice("claude", "effort", "high").unwrap();
+        ai.set_choice("claude", "model", "haiku").unwrap(); // a later pick replaces the earlier one
+        ai.set_choice("gemini", "model", "pro").unwrap();
+        assert_eq!(ai.choices("claude")["model"], "haiku");
+        assert_eq!(ai.choices("claude")["effort"], "high");
+        assert_eq!(ai.choices("gemini")["model"], "pro", "another AI keeps its own picks");
+
+        // They survive a restart, in config.toml where they can be read.
+        let paths = Paths::at(dir.path());
+        let cfg = Config::load_or_create(&paths.config_path).unwrap();
+        let again = AiSettings::new(&cfg, &paths);
+        assert_eq!(again.choices("claude")["model"], "haiku");
+        let text = std::fs::read_to_string(&paths.config_path).unwrap();
+        assert!(text.contains("[agent.choices.claude]"), "{text}");
+
+        // Removing an AI takes its picks along; starting over with "forget the AI" clears the rest.
+        ai.save(api("ollama", None, true)).unwrap();
+        ai.set_choice("ollama", "model", "x").unwrap();
+        ai.remove("ollama").unwrap();
+        assert!(ai.choices("ollama").is_empty());
+        ai.start_over(false).unwrap();
+        assert_eq!(ai.choices("claude")["model"], "haiku", "keeping the AI keeps what was picked");
+        ai.start_over(true).unwrap();
+        assert!(ai.choices("claude").is_empty());
+        assert!(ai.choices("gemini").is_empty());
+    }
+
+    #[test]
+    fn an_api_providers_model_can_be_changed_and_is_saved() {
+        let (ai, dir) = settings();
+        ai.save(api("ollama", None, true)).unwrap();
+        ai.set_api_model("ollama", "  llama3  ").unwrap();
+        let Some(Active::Api(a)) = ai.active() else { panic!("expected an API provider") };
+        assert_eq!(a.model, "llama3");
+        assert_eq!(a.label, "Ollama", "nothing else about it changes");
+        let paths = Paths::at(dir.path());
+        let again = AiSettings::new(&Config::load_or_create(&paths.config_path).unwrap(), &paths);
+        assert_eq!(again.overview().providers[0].model.as_deref(), Some("llama3"));
+        assert!(ai.set_api_model("ollama", "   ").is_err());
+        assert!(ai.set_api_model("nope", "x").is_err());
+        assert!(ai.set_api_model("claude", "x").is_err(), "a command-line agent has no model setting");
     }
 
     #[test]

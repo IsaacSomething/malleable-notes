@@ -413,6 +413,27 @@ fn cap_tool_text(mut text: String) -> String {
     text
 }
 
+/// Add the user's thinking choice to a request body, in the form each service knows.
+fn apply_reasoning(protocol: Protocol, choice: &str, body: &mut Value) {
+    match protocol {
+        // `think` is a yes/no for most thinking models and a level for gpt-oss.
+        Protocol::Ollama => {
+            body["think"] = match choice {
+                "on" => json!(true),
+                "off" => json!(false),
+                level => json!(level),
+            }
+        }
+        Protocol::Openai => body["reasoning_effort"] = json!(choice),
+    }
+}
+
+/// True when a refused request looks like it was refused over the thinking setting.
+fn rejects_thinking(status: u16, body: &str) -> bool {
+    let b = body.to_ascii_lowercase();
+    (400..500).contains(&status) && (b.contains("think") || b.contains("reasoning"))
+}
+
 fn tool_title(name: &str, args: &Map<String, Value>) -> String {
     match args.get("path").and_then(Value::as_str) {
         Some(p) => format!("{name} {p}"),
@@ -428,6 +449,9 @@ pub struct ChatSession {
     mcp: RunningService<RoleClient, ()>,
     tools: Vec<Value>,
     messages: Vec<Value>,
+    /// The thinking setting the user picked in the AI panel, sent with every request when
+    /// set. Ollama: `on`, `off`, or a level. OpenAI-style: a level. `None` sends nothing.
+    reasoning: Option<String>,
 }
 
 impl ChatSession {
@@ -455,7 +479,18 @@ impl ChatSession {
             mcp,
             messages: vec![json!({ "role": "system", "content": format!("{SYSTEM_INTRO}{name_note}\n\n{GUIDELINES}") })],
             api,
+            reasoning: None,
         })
+    }
+
+    /// Use another model from the next request on; the conversation carries over.
+    pub fn set_model(&mut self, model: &str) {
+        self.api.model = model.to_string();
+    }
+
+    /// Set (or clear) the thinking setting sent with each request.
+    pub fn set_reasoning(&mut self, reasoning: Option<String>) {
+        self.reasoning = reasoning;
     }
 
     /// Remember where the conversation is, to roll back a cancelled request.
@@ -543,7 +578,7 @@ impl ChatSession {
     /// One model round trip, streaming text to `emit` as it arrives.
     async fn complete(&self, emit: Emit<'_>) -> Result<Assistant> {
         let base = normalize_for(self.api.protocol, &self.api.base_url);
-        let (path, body) = match self.api.protocol {
+        let (path, mut body) = match self.api.protocol {
             Protocol::Openai => (
                 "/chat/completions",
                 json!({ "model": self.api.model, "messages": self.messages, "tools": self.tools, "stream": true }),
@@ -560,6 +595,9 @@ impl ChatSession {
                 }),
             ),
         };
+        if let Some(r) = &self.reasoning {
+            apply_reasoning(self.api.protocol, r, &mut body);
+        }
         let mut req = self.http.post(format!("{base}{path}")).json(&body);
         if let Some(key) = &self.api.api_key {
             req = req.bearer_auth(key);
@@ -568,7 +606,11 @@ impl ChatSession {
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
-            bail!("{}", describe_http_error(status.as_u16(), &text, &base, &self.api.model));
+            let mut msg = describe_http_error(status.as_u16(), &text, &base, &self.api.model);
+            if self.reasoning.is_some() && rejects_thinking(status.as_u16(), &text) {
+                msg.push_str("\n\nThe Thinking setting in the AI panel may not be supported by this model. Set it back to Default.");
+            }
+            bail!("{msg}");
         }
         let is_sse = resp
             .headers()
@@ -792,5 +834,33 @@ mod tests {
         assert!(cut.contains("[output cut"));
         assert!(cut.len() < MAX_TOOL_CHARS + 200);
         assert_eq!(cap_tool_text("short".into()), "short");
+    }
+
+    #[test]
+    fn the_thinking_choice_is_sent_in_each_services_own_form() {
+        let base = json!({ "model": "m", "stream": true });
+        let sent = |protocol, choice: &str| {
+            let mut body = base.clone();
+            apply_reasoning(protocol, choice, &mut body);
+            body
+        };
+        // Ollama: yes/no for most models, a level for gpt-oss.
+        assert_eq!(sent(Protocol::Ollama, "on")["think"], json!(true));
+        assert_eq!(sent(Protocol::Ollama, "off")["think"], json!(false));
+        assert_eq!(sent(Protocol::Ollama, "high")["think"], json!("high"));
+        assert!(sent(Protocol::Ollama, "on").get("reasoning_effort").is_none());
+        // OpenAI-style: reasoning_effort, and nothing else changes.
+        let body = sent(Protocol::Openai, "low");
+        assert_eq!(body["reasoning_effort"], json!("low"));
+        assert!(body.get("think").is_none());
+        assert_eq!(body["model"], json!("m"));
+    }
+
+    #[test]
+    fn a_refusal_over_thinking_is_recognised_but_other_errors_are_not() {
+        assert!(rejects_thinking(400, r#"{"error":{"message":"Unrecognized request argument supplied: reasoning_effort"}}"#));
+        assert!(rejects_thinking(400, r#"{"error":"\"qwen3\" does not support thinking"}"#));
+        assert!(!rejects_thinking(400, r#"{"error":{"message":"invalid api key"}}"#));
+        assert!(!rejects_thinking(500, "thinking went wrong"), "a server fault is not the setting's fault");
     }
 }

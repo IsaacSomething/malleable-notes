@@ -121,6 +121,10 @@ api_key_env = "OPENROUTER_API_KEY"   # optional: use a variable instead of secre
 [agent.presets.claude]               # a command-line agent (ACP)
 command = "npx"
 args = ["-y", "@agentclientprotocol/claude-agent-acp"]
+
+[agent.choices.claude]               # written by the app: what you picked in the AI panel
+model = "opus"
+effort = "high"
 ```
 
 ### How the AI is driven
@@ -271,8 +275,24 @@ starts it from `config.toml`, connects over the Agent Client Protocol, and passe
 server. Calls to the app's own sandboxed tools are approved automatically; anything else (shell, file
 edits) asks you first. With an API provider the built-in agent runs the request instead. One request is
 one undo step either way. With no AI connected the panel says so and offers **Set up AI**. That, and the
-panel's *AI settings* link, replace the conversation with the AI settings (connect, switch or remove an AI;
-*Back to chat* returns). Changing the AI starts a new session, since the old one belonged to the old AI.
+panel's *AI settings* link, open the AI settings (connect, switch or remove an AI) in a modal inside the panel,
+over the dimmed conversation (**Close** or Esc dismisses it). Changing the AI starts a new session, since the old one
+belonged to the old AI.
+Next to *AI settings* a **Model & level** button, shown when the AI has something to choose, opens a second modal with
+a **Model** drop-down and a **Level** drop-down (the thinking or effort setting, whatever the AI calls it; clicking the
+dimmed area also closes this one). The AI is started in the background when the panel opens
+(a process for a command-line agent, a request for the model list for an API provider; no tokens either way) so the
+button is there before you type. A pick takes effect from the next request without losing the conversation, is
+remembered per AI, and can only be changed while no request is running.
+* **Command-line agents** report their own options over ACP session config options, so the drop-downs show whatever
+  the agent offers: Claude Code lists its models and low/medium/high/xhigh/max effort, and an agent that offers
+  neither shows nothing. Picks are kept in `[agent.choices.<name>]` and applied again when that agent next starts.
+* **API providers** (Ollama, OpenAI and the like): the model list comes from the service (Ollama models that can't use
+  tools, and obvious embedding/image/speech models, are left out), and a pick is saved as that provider's `model`.
+  Thinking is only offered where it can work: for Ollama, models with the `thinking` capability get Default / On / Off
+  (`think` in the request), gpt-oss models get Default / Low / Medium / High; for OpenAI-style services Default / Low /
+  Medium / High is offered as `reasoning_effort`, which not every model accepts. Default sends nothing, and a refusal
+  over the setting says to set it back. The thinking pick is kept in `[agent.choices.<name>]`.
 On Windows, while the panel is open the title bar's logo and menu buttons sit just past its right edge (and
 slide with it as it opens and closes): the panel is a separate native view that is always drawn above the
 page, and the menus are drawn inside the page, so a dropdown over the panel would open behind it. The panel's

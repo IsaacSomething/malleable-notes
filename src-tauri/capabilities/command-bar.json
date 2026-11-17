@@ -12,6 +12,8 @@
     "allow-acp-new-session",
     "allow-acp-permission-respond",
     "allow-acp-status",
+    "allow-acp-options",
+    "allow-acp-set-option",
     "allow-setup-call",
     "allow-window-control",
     "allow-command-bar-take-prefill"
