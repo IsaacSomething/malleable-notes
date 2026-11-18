@@ -34,7 +34,7 @@ This file is the map of the app's interface. **Read it first; update it with eve
 - Files: `status.js` (markup + the `statusFeature()` Alpine component), `status.css`.
 - Slot: `footer` (the status bar).
 - What it does: left, the AI's state (a dot plus "Claude Code · ready / working… / error", or "No AI connected";
-  clicking opens the Ctrl+K AI panel); next to it, the last change an AI made to this UI with an Undo link
+  clicking opens the Ctrl+K AI panel, or closes it if it is open); next to it, the last change an AI made to this UI with an Undo link
   (only while that change is the newest version). Right, from the notes feature: the open note's word count and
   "Edited 3 h ago" (only while a note is open), then the note count.
 - Data: none of its own. It reads `window.appStatus` (`get()`, `onChange(cb)`, `openCommandBar()`), provided by the core.

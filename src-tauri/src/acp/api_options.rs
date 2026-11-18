@@ -42,6 +42,17 @@ pub struct Facts {
     pub models: Vec<String>,
     /// Ollama only: how each installed model can think.
     pub thinking: BTreeMap<String, Thinking>,
+    /// Ollama only: whether each installed model can see images (only models that said).
+    pub vision: BTreeMap<String, bool>,
+}
+
+/// Whether the provider's current model takes images: known for Ollama (each model says), unknown
+/// (`None`) for OpenAI-style services, which are then simply sent the image and may refuse it.
+pub fn accepts_images(api: &ResolvedApi, facts: &Facts) -> Option<bool> {
+    match api.protocol {
+        Protocol::Ollama => facts.vision.get(&api.model).copied(),
+        Protocol::Openai => None,
+    }
 }
 
 /// How an installed Ollama model can think.
@@ -73,6 +84,9 @@ pub async fn fetch(api: &ResolvedApi) -> Facts {
             let mut facts = Facts::default();
             for m in models {
                 facts.thinking.insert(m.name.clone(), ollama_thinking(&m.name, m.thinking));
+                if let Some(vision) = m.vision {
+                    facts.vision.insert(m.name.clone(), vision);
+                }
                 // A model that says it can't use tools (an embedding model, say) is of no use here.
                 if m.tools != Some(false) {
                     facts.models.push(m.name);
@@ -164,6 +178,7 @@ mod tests {
         Facts {
             models: models.iter().map(|m| m.to_string()).collect(),
             thinking: thinking.iter().map(|(n, t)| (n.to_string(), *t)).collect(),
+            ..Facts::default()
         }
     }
 

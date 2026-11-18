@@ -4,7 +4,9 @@
 //! The MCP server lives inside the running app (it needs the live WebView to
 //! reload and to capture errors), so this tiny process only copies bytes
 //! between stdio and the app's local socket. If the app isn't running, it is
-//! started first.
+//! started first. Before any MCP message it sends the app's token from
+//! `mcp-token` (see `mcp::socket`), which only programs running as the same user
+//! can read.
 
 use std::process::{ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -14,10 +16,49 @@ use interprocess::local_socket::tokio::{prelude::*, Stream};
 
 use malleable_notes_lib::mcp::socket;
 use malleable_notes_lib::paths::Paths;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 async fn connect(paths: &Paths) -> std::io::Result<Stream> {
     Stream::connect(socket::name(paths)?).await
+}
+
+/// Send the token as the first line and wait for the app's one-line answer. The app made
+/// the token file before it opened the socket, so it is there once the connection is.
+async fn authenticate(conn: &mut Stream, paths: &Paths) -> Result<()> {
+    let token = std::fs::read_to_string(&paths.token_path)
+        .with_context(|| format!("reading the app's token from {}", paths.token_path.display()))?;
+    conn.write_all(format!("{}{}\n", socket::AUTH_PREFIX, token.trim()).as_bytes())
+        .await
+        .context("sending the token to the app")?;
+    // A byte at a time, so nothing after the answer (the start of MCP) is read here.
+    let read_answer = async {
+        let mut answer = Vec::new();
+        let mut byte = [0u8; 1];
+        while answer.len() <= 64 {
+            match conn.read(&mut byte).await {
+                Ok(0) => break,
+                Ok(_) if byte[0] == b'\n' => break,
+                Ok(_) => answer.push(byte[0]),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok::<_, std::io::Error>(answer)
+    };
+    let answer = tokio::time::timeout(Duration::from_secs(10), read_answer)
+        .await
+        .context("the app did not answer (is it an older version? restart it)")?
+        .context("reading the app's answer")?;
+    let answer = String::from_utf8_lossy(&answer);
+    match answer.trim_end() {
+        socket::AUTH_OK => Ok(()),
+        socket::AUTH_DENIED => bail!(
+            "the app refused the connection: the token in {} is not the one it is using. \
+             If that file was replaced or deleted, restart Malleable Notes.",
+            paths.token_path.display()
+        ),
+        "" => bail!("the app closed the connection without answering (is it an older version? restart it)"),
+        other => bail!("unexpected answer from the app: {other:?}"),
+    }
 }
 
 fn launch_app() -> Result<()> {
@@ -60,7 +101,8 @@ async fn connect_or_launch(paths: &Paths) -> Result<Stream> {
 
 async fn run() -> Result<()> {
     let paths = Paths::resolve()?;
-    let conn = connect_or_launch(&paths).await?;
+    let mut conn = connect_or_launch(&paths).await?;
+    authenticate(&mut conn, &paths).await?;
     let (mut from_app, mut to_app) = tokio::io::split(conn);
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();

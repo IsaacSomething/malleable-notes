@@ -28,6 +28,7 @@ fn main() {
             "acp_new_session",
             "acp_permission_respond",
             "acp_status",
+            "acp_subscribe",
             "acp_options",
             "acp_set_option",
             "command_bar_take_prefill",

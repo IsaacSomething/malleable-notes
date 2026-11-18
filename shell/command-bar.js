@@ -139,13 +139,27 @@ let lastPick = ''; // the drop-down just used, so the keyboard stays on it when 
 const optionLabel = (view) => (view.category === 'thought_level' ? 'Level' : view.name);
 const choiceName = (view, value) => view.choices.find((c) => c.value === value)?.name ?? value;
 
+// The button has three looks: hidden (nothing to choose), a ghost while the AI is starting and hasn't
+// said yet what it offers (an agent takes a few seconds to start, so the choices arrive late), and
+// the real button. The ghost keeps the button's size, so the row doesn't jump when the choices come.
+// An AI that turns out to offer nothing simply loses the ghost when it is ready.
+function showModelBtn() {
+  const loading = optionViews.length === 0 && agentState === 'starting';
+  modelBtn.hidden = !loading && optionViews.length === 0;
+  modelBtn.classList.toggle('loading', loading);
+  modelBtn.disabled = loading;
+  modelBtn.toggleAttribute('aria-busy', loading);
+  modelBtn.title = loading
+    ? 'Finding out which models this AI offers…'
+    : optionViews.length
+      ? `Now: ${optionViews.map((v) => `${optionLabel(v)} ${choiceName(v, v.current)}`).join(', ')}`
+      : 'Choose the model and level';
+}
+
 function renderOptions(views) {
   clearTimeout(pickerTimer);
   optionViews = Array.isArray(views) ? views : [];
-  modelBtn.hidden = optionViews.length === 0;
-  modelBtn.title = optionViews.length
-    ? `Now: ${optionViews.map((v) => `${optionLabel(v)} ${choiceName(v, v.current)}`).join(', ')}`
-    : 'Choose the model and level';
+  showModelBtn();
   if (modalPane === 'model') {
     if (optionViews.length) showModelPane();
     else closeModelPane(); // the AI went away (a new session, a different AI): nothing left to choose
@@ -208,7 +222,7 @@ async function chooseOption(view, select) {
   modelPane.querySelectorAll('select').forEach((s) => (s.disabled = true));
   try {
     await invoke('acp_set_option', { id: view.id, value });
-    // The refreshed list arrives as `acp:options`; if it never does, give the drop-downs back.
+    // The refreshed list arrives as an `options` event; if it never does, give the drop-downs back.
     pickerTimer = setTimeout(() => renderOptions(optionViews), 10000);
   } catch (e) {
     renderOptions(optionViews); // back to what is really in force
@@ -229,6 +243,7 @@ function setStatus({ state, agent, message }) {
     stopWorking();
     requestActive = false;
   } else if (workingTimer) showWorkingText();
+  showModelBtn(); // a ghost while the AI starts
   $('dot').className = `dot ${state}`;
   const labels = {
     unconfigured: 'not connected',
@@ -348,12 +363,36 @@ function textOf(content) {
   return '';
 }
 
+// The AI's replies are written in Markdown and arrive in pieces. Each reply keeps its raw text and
+// is formatted again (markdown.js) at most once a frame while pieces arrive, and the conversation
+// keeps following the end if the user was already there.
+const replyText = new WeakMap();
+const toFormat = new Set();
+let formatFrame = 0;
+
+function addReplyText(node, text) {
+  replyText.set(node, (replyText.get(node) || '') + text);
+  toFormat.add(node);
+  if (!formatFrame) formatFrame = requestAnimationFrame(formatReplies);
+}
+
+function formatReplies() {
+  formatFrame = 0;
+  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  for (const node of toFormat) {
+    const text = replyText.get(node) || '';
+    node.replaceChildren(window.Markdown ? window.Markdown.render(text) : text);
+  }
+  toFormat.clear();
+  if (nearBottom) log.scrollTop = log.scrollHeight;
+}
+
 function render(u) {
   switch (u.sessionUpdate) {
     case 'agent_message_chunk': {
       thoughtEl = null;
-      if (!agentEl) agentEl = append(el('div', 'msg agent', ''));
-      agentEl.textContent += textOf(u.content);
+      if (!agentEl) agentEl = append(el('div', 'msg agent md'));
+      addReplyText(agentEl, textOf(u.content));
       break;
     }
     case 'agent_thought_chunk': {
@@ -412,29 +451,200 @@ function showPermission({ id, request }) {
   append(card);
 }
 
+// ---- Images
+//
+// A screenshot or picture can go with a message: paste it (Ctrl+V) or drop it on the panel. It waits
+// as a thumbnail above the text box until the message is sent, and a click on the thumbnail removes it.
+// Big pictures are scaled down here first, to at most 1568 pixels on the long side (what Claude reads
+// at full detail; others are similar), so they are quick to send and cost the AI less.
+const MAX_IMAGES = 5; // the core allows the same
+const MAX_EDGE = 1568;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const KEEP_AS_IS_BYTES = 2 * 1024 * 1024; // a small PNG or JPEG that needs no scaling is sent untouched
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const attachmentsEl = $('attachments');
+let attachments = []; // { mime, data (base64), url (data URL, for the thumbnails) }
+
+function readAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+/** An image file as something to send: scaled down when it is big, and always PNG or JPEG. */
+async function prepareImage(file) {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+    let url = null;
+    if (scale === 1 && (file.type === 'image/png' || file.type === 'image/jpeg') && file.size <= KEEP_AS_IS_BYTES) {
+      url = await readAsDataUrl(file);
+    } else {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext('2d');
+      // Photos stay JPEG. Screenshots and everything else become PNG, which keeps text sharp.
+      if (file.type !== 'image/jpeg') {
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        url = canvas.toDataURL('image/png');
+      }
+      // A JPEG, or a PNG that came out very large: JPEG, drawn on white (JPEG has no transparency).
+      if (!url || url.length > 4 * 1024 * 1024) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        url = canvas.toDataURL('image/jpeg', 0.9);
+      }
+    }
+    const comma = url.indexOf(',');
+    const mime = url.slice(5, url.indexOf(';')); // "data:image/png;base64,…"
+    return { mime, data: url.slice(comma + 1), url };
+  } finally {
+    bitmap.close();
+  }
+}
+
+function attachNote(text) {
+  append(el('div', 'msg notice', text));
+}
+
+async function addImages(fileList) {
+  const files = [...fileList];
+  const images = files.filter((f) => IMAGE_TYPES.includes(f.type));
+  if (files.length && !images.length) {
+    attachNote('Only pictures can be added: PNG, JPEG, GIF or WebP.');
+    return;
+  }
+  for (const file of images) {
+    if (attachments.length >= MAX_IMAGES) {
+      attachNote(`A message can carry up to ${MAX_IMAGES} images.`);
+      break;
+    }
+    const name = file.name ? `“${file.name}”` : 'That image';
+    if (file.size > MAX_FILE_BYTES) {
+      attachNote(`${name} is too large to add (over 20 MB).`);
+      continue;
+    }
+    try {
+      attachments.push(await prepareImage(file));
+      renderAttachments();
+    } catch (_) {
+      attachNote(`${name} couldn’t be read as a picture.`);
+    }
+  }
+}
+
+function renderAttachments() {
+  attachmentsEl.hidden = attachments.length === 0;
+  attachmentsEl.replaceChildren(
+    ...attachments.map((image, i) => {
+      const thumb = el('button', 'thumb');
+      thumb.type = 'button';
+      thumb.title = 'Remove this image';
+      thumb.setAttribute('aria-label', `Remove image ${i + 1}`);
+      const img = el('img');
+      img.src = image.url;
+      img.alt = '';
+      thumb.append(img);
+      thumb.onclick = () => {
+        attachments.splice(i, 1);
+        renderAttachments();
+        input.focus();
+      };
+      return thumb;
+    }),
+  );
+}
+
+// Paste: anywhere in the panel, except in the AI settings and the model modal (their fields take
+// text, API keys among them). Copying from a web page can carry a picture and its text together;
+// then the text still pastes as usual and the picture is added as well.
+document.addEventListener('paste', (e) => {
+  if (modalPane || !e.clipboardData) return;
+  const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
+  if (!files.length) return;
+  if (!e.clipboardData.types.includes('text/plain')) e.preventDefault();
+  addImages(files);
+});
+
+// Drop: anywhere on the panel. A file dropped on a web page opens in its place by default, which
+// would replace the panel, so every file drop is stopped here, whether or not it is an image.
+const draggingFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+document.addEventListener('dragover', (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = modalPane ? 'none' : 'copy';
+  if (!modalPane) composer.classList.add('dropping');
+});
+document.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) composer.classList.remove('dropping'); // it left the panel
+});
+document.addEventListener('drop', (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  composer.classList.remove('dropping');
+  if (!modalPane) {
+    addImages(e.dataTransfer.files);
+    input.focus();
+  }
+});
+
+/** The user's message in the conversation: the words, and under them the images that went with it. */
+function userMessage(text, images) {
+  const msg = el('div', 'msg user', text);
+  if (images.length) {
+    const row = el('div', 'msg-images');
+    for (const image of images) {
+      const img = el('img');
+      img.src = image.url;
+      img.alt = 'Attached image';
+      row.append(img);
+    }
+    msg.append(row);
+  }
+  return msg;
+}
+
 async function send(text) {
   text = (text ?? input.value).trim();
-  if (!text || busy) return;
+  const images = attachments;
+  if ((!text && !images.length) || busy) return;
   if (agentState === 'unconfigured') {
     if (!log.querySelector('.setup-card')) append(setupCard());
     return;
   }
   input.value = '';
   autosize();
+  attachments = [];
+  renderAttachments();
   agentEl = null;
   thoughtEl = null;
   if (log.querySelector('.msg')) append(el('hr', 'divider'));
-  append(el('div', 'msg user', text));
+  append(userMessage(text, images));
   requestActive = true;
   setBusy(true);
   startWorking();
   try {
-    await invoke('acp_prompt', { text });
+    await invoke('acp_prompt', { text, images: images.map(({ mime, data }) => ({ mime, data })) });
   } catch (err) {
     stopWorking();
     append(el('div', 'msg error', String(err)));
     requestActive = false;
     setBusy(false);
+    // Nothing was sent (for example the AI can't see images): give the words and images back,
+    // unless something new has been typed or added since.
+    if (!input.value.trim()) {
+      input.value = text;
+      autosize();
+    }
+    if (!attachments.length) {
+      attachments = images;
+      renderAttachments();
+    }
   }
 }
 
@@ -544,28 +754,45 @@ window.addEventListener('keydown', (e) => {
   grip.addEventListener('pointercancel', stop);
 })();
 
-listen('acp:update', (e) => render(e.payload));
-listen('acp:status', (e) => setStatus(e.payload));
-listen('acp:permission', (e) => showPermission(e.payload));
-listen('acp:notice', (e) => {
-  // With the model and level modal open the conversation is out of sight, so a problem with a
-  // change (for example "wait for the agent to finish") is shown there.
-  if (modalPane === 'model') {
-    paneNote = String(e.payload);
-    showModelPane();
-  } else append(el('div', 'msg notice', String(e.payload)));
-});
-listen('acp:done', (e) => {
-  stopWorking();
-  agentEl = null;
-  thoughtEl = null;
-  const p = e.payload || {};
-  if (p.error) append(el('div', 'msg error', p.error));
-  else if (p.stopReason === 'cancelled') append(el('div', 'msg notice', 'Stopped.'));
-  requestActive = false;
-  setBusy(false);
-});
-listen('acp:options', (e) => renderOptions(e.payload));
+// The agent's events have names only this panel is told (`acp:<key>:update` and so on, with a
+// key made fresh each time the app starts). The notes page shares this window, and Tauri gives an
+// event to every page that listens for its name, so under fixed names the AI-written UI could read
+// the conversation. Listen first, then ask for the current state, so nothing in between is missed.
+async function listenToAgent() {
+  try {
+    const prefix = await invoke('acp_subscribe');
+    const on = (name, handler) => listen(prefix + name, (e) => handler(e.payload));
+    await Promise.all([
+      on('update', render),
+      on('status', setStatus),
+      on('permission', showPermission),
+      on('notice', (text) => {
+        // With the model and level modal open the conversation is out of sight, so a problem with a
+        // change (for example "wait for the agent to finish") is shown there.
+        if (modalPane === 'model') {
+          paneNote = String(text);
+          showModelPane();
+        } else append(el('div', 'msg notice', String(text)));
+      }),
+      on('done', (p) => {
+        stopWorking();
+        agentEl = null;
+        thoughtEl = null;
+        p = p || {};
+        if (p.error) append(el('div', 'msg error', p.error));
+        else if (p.stopReason === 'cancelled') append(el('div', 'msg notice', 'Stopped.'));
+        requestActive = false;
+        setBusy(false);
+      }),
+      on('options', renderOptions),
+    ]);
+  } catch (e) {
+    append(el('div', 'msg error', `The AI panel couldn’t connect to the app: ${e}`));
+  }
+  invoke('acp_status').then(setStatus).catch(() => {});
+  loadOptions();
+}
+
 listen('command-bar:shown', () => {
   input.focus();
   takePrefill();
@@ -574,7 +801,6 @@ listen('command-bar:shown', () => {
   loadOptions(); // the panel may have missed the event while it was closed
 });
 
-invoke('acp_status').then(setStatus).catch(() => {});
-loadOptions();
+listenToAgent();
 takePrefill();
 input.focus();

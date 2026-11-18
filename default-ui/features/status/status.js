@@ -68,7 +68,7 @@
 
       get aiTitle() {
         if (this.ai.message) return this.ai.message;
-        return this.ai.state === 'unconfigured' ? 'Open the AI panel to connect an AI' : 'Open the AI panel (Ctrl+K)';
+        return this.ai.state === 'unconfigured' ? 'Open the AI panel to connect an AI' : 'Open or close the AI panel (Ctrl+K)';
       },
 
       get wordsLabel() {

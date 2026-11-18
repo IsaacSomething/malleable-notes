@@ -162,6 +162,8 @@ pub struct OllamaModel {
     pub tools: Option<bool>,
     /// Whether it can think before answering (the `thinking` capability).
     pub thinking: bool,
+    /// Whether it can see images (the `vision` capability); `None` when the server wouldn't say.
+    pub vision: Option<bool>,
 }
 
 /// Every model installed on an Ollama server and what each can do, for the AI panel's model
@@ -189,12 +191,13 @@ pub async fn ollama_models(base_url: &str, key: Option<&str>) -> Result<Vec<Olla
             OllamaModel {
                 tools: caps.as_ref().map(|c| c.iter().any(|c| c == "tools")),
                 thinking: caps.as_ref().is_some_and(|c| c.iter().any(|c| c == "thinking")),
+                vision: caps.as_ref().map(|c| c.iter().any(|c| c == "vision")),
                 name,
             }
         }
     });
     let mut out = futures::future::join_all(shows).await;
-    out.extend(names.iter().skip(40).map(|name| OllamaModel { name: name.clone(), tools: None, thinking: false }));
+    out.extend(names.iter().skip(40).map(|name| OllamaModel { name: name.clone(), tools: None, thinking: false, vision: None }));
     Ok(out)
 }
 

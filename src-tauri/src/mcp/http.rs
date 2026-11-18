@@ -12,18 +12,8 @@ use axum::response::{IntoResponse, Response};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 
-use super::NotesMcp;
+use super::{token_matches, NotesMcp};
 use crate::state::AppState;
-
-fn token_matches(given: &str, expected: &str) -> bool {
-    // Constant-time comparison.
-    given.len() == expected.len()
-        && given
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0
-}
 
 async fn require_token(State(token): State<Arc<String>>, req: Request, next: Next) -> Response {
     let ok = req
@@ -60,16 +50,4 @@ pub async fn serve(state: Arc<AppState>, port: u16, token: String) -> Result<()>
     tracing::info!("MCP Streamable HTTP ready at http://127.0.0.1:{port}/mcp");
     axum::serve(listener, router(state, token)).await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::token_matches;
-
-    #[test]
-    fn token_compare() {
-        assert!(token_matches("abc", "abc"));
-        assert!(!token_matches("abd", "abc"));
-        assert!(!token_matches("ab", "abc"));
-    }
 }

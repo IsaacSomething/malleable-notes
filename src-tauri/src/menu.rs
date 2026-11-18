@@ -84,7 +84,7 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
         .separator()
         .item(&MenuItemBuilder::with_id("ai.copy_claude", "Copy Claude Code &Setup Command").build(app)?)
         .item(&MenuItemBuilder::with_id("ai.copy_json", "Copy MCP Config (&JSON)").build(app)?)
-        .item(&MenuItemBuilder::with_id("ai.copy_http", "Copy &HTTP Endpoint and Token").build(app)?)
+        .item(&MenuItemBuilder::with_id("ai.http", "&HTTP Endpoint and Token…").build(app)?)
         .build()?;
 
     let about = MenuItemBuilder::with_id("help.about", about_label(&state.ai.app_name())).build(app)?;

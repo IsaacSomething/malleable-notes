@@ -1,0 +1,15 @@
+{
+  "name": "malleable-notes-e2e",
+  "private": true,
+  "description": "End-to-end tests that drive the real Malleable Notes desktop app (WebView2) through Playwright over CDP.",
+  "scripts": {
+    "build:app": "node scripts/build-app.mjs",
+    "test": "playwright test",
+    "test:ui": "playwright test --ui-host=127.0.0.1 --ui-port=9323",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "^24.0.0"
+  }
+}

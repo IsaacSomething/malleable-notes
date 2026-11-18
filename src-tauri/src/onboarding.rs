@@ -25,6 +25,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, Url, Webview};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::acp::{AgentHub, BAR};
 use crate::ai::probe::{self, TestOutcome};
@@ -67,6 +68,8 @@ pub enum Step {
     About,
     /// Every version of the interface (UI menu, Restore Version, View All Changes…).
     History,
+    /// The HTTP endpoint and its token, for connecting another AI tool (AI menu).
+    Http,
 }
 
 /// How many versions the "All changes" screen lists at most.
@@ -374,6 +377,21 @@ pub async fn setup_call(
             state.restore(&v.id).map_err(err)?;
             Ok(Value::Null)
         }
+        // The "HTTP endpoint and token" screen. The token itself never comes to a page: the
+        // screen shows where it is kept, and Copy has the core put it on the clipboard.
+        "http_info" => out(json!({
+            "enabled": state.config.mcp.http_enabled,
+            "url": crate::mcp_setup::http_url(&state),
+            "token_path": state.paths.token_path.to_string_lossy(),
+        })),
+        "copy_http" => {
+            if !state.config.mcp.http_enabled {
+                return Err("The HTTP connection is turned off.".into());
+            }
+            let text = crate::mcp_setup::http_info(&state).map_err(err)?;
+            app.clipboard().write_text(text).map_err(err)?;
+            Ok(Value::Null)
+        }
         "set_app_name" => {
             let n: AppName = parse_args(a)?;
             let before = state.ai.custom_app_name();
@@ -504,7 +522,8 @@ mod tests {
         }
         // Not the welcome flow, the look, Start Over, or leaving the screen.
         for op in [
-            "context", "set_appearance", "set_app_name", "history", "restore_version", "reset_info", "start_over", "close", "finish", "nope",
+            "context", "set_appearance", "set_app_name", "history", "restore_version", "reset_info", "start_over", "close", "finish",
+            "http_info", "copy_http", "nope",
         ] {
             assert!(!PANEL_OPS.contains(&op), "{op} must stay on the setup page");
             assert!(!caller_allowed(BAR, Some(&panel), true, op), "{op}");
@@ -538,6 +557,7 @@ mod tests {
         // shell/onboarding.js `stepFrom` knows these names.
         assert_eq!(serde_json::to_value(Step::History).unwrap(), json!("history"));
         assert_eq!(serde_json::to_value(Step::About).unwrap(), json!("about"));
+        assert_eq!(serde_json::to_value(Step::Http).unwrap(), json!("http"));
     }
 
     #[test]

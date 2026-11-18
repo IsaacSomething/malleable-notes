@@ -1,0 +1,121 @@
+import type { Page } from '@playwright/test';
+import { test, expect, addFiles } from '../support/fixtures';
+
+/** Show `text` the way the panel shows a reply, in a box of its own at the end of the conversation. */
+async function showMarkdown(panel: Page, text: string) {
+  await panel.evaluate((text) => {
+    document.getElementById('md-test')?.remove();
+    const box = document.createElement('div');
+    box.id = 'md-test';
+    box.className = 'msg agent md';
+    box.append((window as any).Markdown.render(text));
+    document.getElementById('log')!.append(box);
+  }, text);
+  return panel.locator('#md-test');
+}
+
+test.describe('AI panel, with no AI connected', () => {
+  test('Ctrl+K opens the docked panel, which offers to connect an AI', async ({ app }) => {
+    const panel = await app.openPanel();
+    await expect(panel.locator('.setup-card')).toContainText('Connect an AI to get started');
+    await expect(panel.locator('#status')).toHaveText('No AI connected');
+    await expect(panel.locator('#model-btn')).toBeHidden();
+    // The notes page makes room for it.
+    expect(await app.dockWidth()).toBeGreaterThanOrEqual(280);
+  });
+
+  test('the status bar AI item opens the panel, and closes it again', async ({ app, ui }) => {
+    await ui.locator('.sb-ai').click();
+    await app.panel();
+    await app.panelSettled(true);
+    await ui.locator('.sb-ai').click();
+    await app.panelSettled(false);
+  });
+
+  test('Ctrl+K inside the panel closes it', async ({ app }) => {
+    const panel = await app.openPanel();
+    await panel.locator('#input').press('Control+k');
+    await app.panelSettled(false);
+  });
+
+  test('pasted and dropped pictures wait as thumbnails, and a click removes one', async ({ app }) => {
+    const panel = await app.openPanel();
+    await addFiles(panel, 'paste', [{ name: 'clip.png', type: 'image/png' }]);
+    await addFiles(panel, 'drop', [{ name: 'shot.png', type: 'image/png' }]);
+    await expect(panel.locator('.thumb')).toHaveCount(2);
+
+    await panel.locator('.thumb').first().click();
+    await expect(panel.locator('.thumb')).toHaveCount(1);
+
+    await addFiles(panel, 'drop', [{ name: 'notes.txt', type: 'text/plain' }]);
+    await expect(panel.locator('.msg.notice').last()).toContainText('Only pictures can be added');
+    await expect(panel.locator('.thumb')).toHaveCount(1);
+  });
+
+  test('a message carries at most five pictures', async ({ app }) => {
+    const panel = await app.openPanel();
+    const six = Array.from({ length: 6 }, (_, i) => ({ name: `shot-${i}.png`, type: 'image/png' }));
+    await addFiles(panel, 'drop', six);
+    await expect(panel.locator('.msg.notice').last()).toContainText('up to 5 images');
+    await expect(panel.locator('.thumb')).toHaveCount(5);
+  });
+
+  test('replies are formatted from Markdown', async ({ app }) => {
+    const panel = await app.openPanel();
+    const box = await showMarkdown(
+      panel,
+      [
+        '# Plan',
+        '',
+        'Some **bold**, *italic* and `code` text.',
+        '',
+        '- first',
+        '- second',
+        '  - nested',
+        '',
+        '1. one',
+        '2. two',
+        '',
+        '```js',
+        'const x = 1;',
+        '```',
+        '',
+        '> a quote',
+        '',
+        '| Name | Size |',
+        '| --- | ---: |',
+        '| a | 1 |',
+        '| b | 2 |',
+        '',
+        'snake_case_name and 2 * 3 stay as written.',
+      ].join('\n'),
+    );
+    await expect(box.locator('h1')).toHaveText('Plan');
+    await expect(box.locator('strong')).toHaveText('bold');
+    await expect(box.locator('em')).toHaveText('italic');
+    await expect(box.locator('p code')).toHaveText('code');
+    await expect(box.locator('ul ul > li')).toHaveText(['nested']);
+    await expect(box.locator('ol > li')).toHaveText(['one', 'two']);
+    await expect(box.locator('pre code')).toHaveText('const x = 1;');
+    await expect(box.locator('blockquote')).toHaveText('a quote');
+    await expect(box.locator('td')).toHaveText(['a', '1', 'b', '2']);
+    await expect(box.locator('th').nth(1)).toHaveCSS('text-align', 'right');
+    await expect(box.locator('p').last()).toHaveText('snake_case_name and 2 * 3 stay as written.');
+    await expect(box.locator('p').last().locator('em, strong')).toHaveCount(0);
+  });
+
+  test('Markdown in a reply never becomes HTML or a link that navigates', async ({ app }) => {
+    const panel = await app.openPanel();
+    const box = await showMarkdown(
+      panel,
+      '<img src=x onerror="window.pwned=1"> <script>window.pwned=2</script>\n\n[click me](javascript:window.pwned=3) ![a picture](http://example.com/a.png)',
+    );
+    await expect(box.locator('img, script, a, iframe')).toHaveCount(0);
+    await expect(box).toContainText('<img src=x');
+    await expect(box.locator('.md-link')).toHaveAttribute('title', 'javascript:window.pwned=3');
+    await expect(box.locator('.md-image')).toHaveText('Image: a picture');
+    await box.locator('.md-link').click();
+    expect(await panel.evaluate(() => (window as any).pwned)).toBeUndefined();
+    await expect(panel).toHaveURL(/command-bar\.html/);
+  });
+});

@@ -1,0 +1,151 @@
+import { spawn } from 'node:child_process';
+import net from 'node:net';
+import { BRIDGE_EXE } from '../support/app';
+import { test, expect, sendMessage } from '../support/fixtures';
+
+// What the AI-written notes page (and other programs) must not be able to do. These cover the
+// fixes in FIXES.md #1 (agent events), #4 (MCP socket token) and #10 (the HTTP token).
+
+const INIT = {
+  jsonrpc: '2.0',
+  id: 1,
+  method: 'initialize',
+  params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } },
+};
+
+/** The app's MCP named pipe for a home folder (paths.rs `socket_name`). */
+function pipePath(home: string): string {
+  const user = (process.env.USERNAME ?? process.env.USER ?? 'user').replace(/[^A-Za-z0-9]/g, '_');
+  let h = 2166136261;
+  for (const b of Buffer.from(home.toLowerCase(), 'utf8')) h = Math.imul((h ^ b) >>> 0, 16777619) >>> 0;
+  return `\\\\.\\pipe\\malleable-notes-${user}-${h.toString(16).padStart(8, '0')}.sock`;
+}
+
+/** Connect to the pipe, send `text`, and return the first line that comes back. */
+function firstLine(pipe: string, text: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(pipe);
+    let got = '';
+    const done = (line: string) => (sock.destroy(), resolve(line));
+    sock.setTimeout(15_000, () => (sock.destroy(), reject(new Error('no answer from the app'))));
+    sock.on('connect', () => sock.write(text));
+    sock.on('data', (d) => {
+      got += d.toString('utf8');
+      if (got.includes('\n')) done(got.slice(0, got.indexOf('\n')));
+    });
+    sock.on('end', () => done(got));
+    sock.on('error', reject);
+  });
+}
+
+/** Run the real stdio bridge for `home`, send an MCP initialize, and return its reply. */
+function bridgeInitialize(home: string): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const bridge = spawn(BRIDGE_EXE, [], { env: { ...process.env, MALLEABLE_NOTES_HOME: home } });
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => (bridge.kill(), reject(new Error(`no reply from the bridge: ${err}`))), 20_000);
+    bridge.stderr.on('data', (d) => (err += d));
+    bridge.stdout.on('data', (d) => {
+      out += d;
+      const lines = out.split('\n');
+      lines.pop(); // the last piece may be a line that is still arriving
+      const line = lines.find((l) => l.includes('"id":1'));
+      if (line) {
+        clearTimeout(timer);
+        bridge.kill();
+        resolve(JSON.parse(line));
+      }
+    });
+    bridge.on('error', reject);
+    bridge.stdin.write(`${JSON.stringify(INIT)}\n`);
+  });
+}
+
+test.describe('Security boundaries', () => {
+  test('the notes page cannot send app events (it could fake the AI panel)', async ({ ui }) => {
+    const result = await ui.evaluate(() =>
+      (window as any).__TAURI_INTERNALS__
+        .invoke('plugin:event|emit', { event: 'acp:done', payload: { stopReason: 'end_turn' } })
+        .then(() => 'sent', (e: unknown) => String(e)),
+    );
+    expect(result).toMatch(/not allowed/i);
+  });
+
+  test("the notes page cannot use the AI panel's commands or the setup operations", async ({ app }) => {
+    const panelOnly: Array<[string, Record<string, unknown>]> = [
+      ['acp_subscribe', {}],
+      ['acp_prompt', { text: 'hi' }],
+      ['acp_status', {}],
+      ['acp_permission_respond', { id: 1, optionId: null }],
+      ['command_bar_take_prefill', {}],
+    ];
+    for (const [cmd, args] of panelOnly) {
+      await expect(app.invoke(cmd, args), cmd).rejects.toThrow(/not allowed/i);
+    }
+    await expect(app.invoke('setup_call', { op: 'overview', args: {} })).rejects.toThrow(/only available on the setup screen/);
+  });
+
+  test('the HTTP endpoint screen shows the address, never the token', async ({ app, ui }) => {
+    await app.menu('ai.http');
+    await expect(ui).toHaveURL(/onboarding\.html/);
+    await expect(ui.locator('h1')).toHaveText('HTTP endpoint and token');
+    await expect(ui.locator('.facts')).toContainText(`http://127.0.0.1:${app.httpPort}/mcp`);
+    await expect(ui.getByRole('button', { name: 'Copy address and token' })).toBeVisible();
+    expect(await ui.content()).not.toContain(app.token());
+  });
+
+  test('MCP over HTTP wants the bearer token', async ({ app }) => {
+    const url = `http://127.0.0.1:${app.httpPort}/mcp`;
+    const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+    const post = (extra: Record<string, string> = {}) =>
+      fetch(url, { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(INIT) });
+    expect((await post()).status).toBe(401);
+    expect((await post({ authorization: 'Bearer not-the-token' })).status).toBe(401);
+
+    const ok = await post({ authorization: `Bearer ${app.token()}` });
+    expect(ok.status).toBe(200);
+    // The answer is a stream: read until the server has introduced itself.
+    const reader = ok.body!.getReader();
+    let text = '';
+    while (!text.includes('serverInfo')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+    await reader.cancel();
+    expect(text).toContain('serverInfo');
+  });
+
+  test('the MCP socket turns away a program without the token, and the bridge gets in', async ({ app }) => {
+    test.skip(process.platform !== 'win32', 'the socket is a named pipe on Windows');
+    const pipe = pipePath(app.home);
+    expect(await firstLine(pipe, 'hello\n')).toBe('denied');
+    // A bridge from before the token sends MCP straight away: it is told why, in MCP terms.
+    const older = JSON.parse(await firstLine(pipe, `${JSON.stringify(INIT)}\n`));
+    expect(older.error.message).toContain('older than the Malleable Notes app');
+    // The real bridge reads the token file and gets a session.
+    const reply = await bridgeInitialize(app.home);
+    expect(reply.result.serverInfo).toBeTruthy();
+  });
+});
+
+test.describe('Security boundaries, with an AI connected', () => {
+  test.use({ aiModel: 'mock-vision' });
+
+  test("the notes page cannot overhear the AI's events", async ({ app, ui }) => {
+    // Listen the way a rogue page would, by the names the events used to have.
+    await ui.evaluate(async () => {
+      const w = window as any;
+      w.heard = [];
+      for (const name of ['acp:update', 'acp:status', 'acp:done', 'acp:notice', 'acp:options', 'acp:permission']) {
+        await w.__TAURI__.event.listen(name, () => w.heard.push(name));
+      }
+    });
+    const panel = await app.openPanel();
+    await sendMessage(panel, 'Hello there');
+    await expect(panel.locator('.msg.agent').last().locator('strong')).toHaveText('Done.');
+    await expect(panel.locator('#status')).toContainText('ready');
+    expect(await ui.evaluate(() => (window as any).heard)).toEqual([]);
+  });
+});

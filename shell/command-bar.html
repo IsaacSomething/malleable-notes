@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="appearance.css">
   <link rel="stylesheet" href="command-bar.css">
   <script src="ai-connect.js" defer></script>
+  <script src="markdown.js" defer></script>
   <script src="command-bar.js" defer></script>
 </head>
 <body>
@@ -29,7 +30,9 @@
       </div>
     </main>
     <footer class="composer">
-      <textarea id="input" rows="2" placeholder="Describe how this app should change…" autocomplete="off" spellcheck="false"></textarea>
+      <!-- Images pasted or dropped on the panel, waiting to go with the next message (see command-bar.js). -->
+      <div id="attachments" class="attachments" hidden></div>
+      <textarea id="input" rows="2" placeholder="Describe how this app should change… Paste or drop a screenshot to show it." autocomplete="off" spellcheck="false"></textarea>
       <div class="composer-row">
         <button id="new-session" class="link" title="Start a fresh conversation">New session</button>
         <button id="ai-settings" class="link" title="Connect or switch the AI">AI settings</button>

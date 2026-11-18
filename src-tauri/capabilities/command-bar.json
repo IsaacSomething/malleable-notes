@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "command-bar",
-  "description": "The immutable AI panel (a web view docked inside the main window): drives the embedded ACP agent. It is matched by web view label, and the mutable UI never gets these commands. setup_call is for the panel's AI settings view; the command itself lets the panel run only the connection operations (see onboarding.rs).",
+  "description": "The immutable AI panel (a web view docked inside the main window): drives the embedded ACP agent. It is matched by web view label, and the mutable UI never gets these commands. acp_subscribe tells the panel the secret names of the agent's events, so it must stay panel-only. setup_call is for the panel's AI settings view; the command itself lets the panel run only the connection operations (see onboarding.rs). The panel only listens for events, it never sends one.",
   "webviews": ["command-bar"],
   "permissions": [
-    "core:event:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "allow-command-bar-hide",
     "allow-command-bar-resize",
     "allow-acp-prompt",
@@ -12,6 +13,7 @@
     "allow-acp-new-session",
     "allow-acp-permission-respond",
     "allow-acp-status",
+    "allow-acp-subscribe",
     "allow-acp-options",
     "allow-acp-set-option",
     "allow-setup-call",

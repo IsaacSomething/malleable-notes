@@ -126,7 +126,7 @@ Rules:
 `appStatus.get()` resolves to `{ ai: { state, agent, message }, last_ui_change: { summary, time } | null, app_name }`;
 `app_name` is what the user calls the app (they may have named it during setup), so show that, never a hard-coded name;
 `appStatus.onChange(cb)` calls `cb` now and on every change and returns a stop function;
-`appStatus.openCommandBar()` opens the AI panel (Ctrl+K), or focuses it if it is open. `ai.state` is `unconfigured`, `idle`,
+`appStatus.openCommandBar()` opens the AI panel (Ctrl+K), or closes it if it is open. `ai.state` is `unconfigured`, `idle`,
 `starting`, `ready`, `busy` or `error`; `agent` is a display name such as "Claude Code" or
 "Ollama · qwen3". The status bar (`features/status/`) is built on this; use it for anything
 that should show the AI's state rather than inventing your own.

@@ -62,17 +62,17 @@ function setStep(step) {
 
 // The step to show for a name sent by the core: the numbered ones, or the
 // separate "Start over" and "About" screens.
-const stepFrom = (name) => (['ai', 'reset', 'about', 'history'].includes(name) ? name : 'welcome');
+const stepFrom = (name) => (['ai', 'reset', 'about', 'history', 'http'].includes(name) ? name : 'welcome');
 
 function render() {
-  const n = STEPS.indexOf(state.step) + 1; // 0 for the "Start over", "About" and "All changes" screens
+  const n = STEPS.indexOf(state.step) + 1; // 0 for the "Start over", "About", "All changes" and HTTP screens
   document.getElementById('step-label').textContent = n ? `Step ${n} of ${STEPS.length}` : '';
   const progress = document.getElementById('progress');
   progress.style.width = `${(n / STEPS.length) * 100}%`;
   progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
   onLookChange = null;
-  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, about: aboutView, history: historyView }[state.step]();
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, about: aboutView, history: historyView, http: httpView }[state.step]();
   view.replaceChildren(page);
   document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }
@@ -474,6 +474,68 @@ function historyView() {
     list,
     h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),
   );
+}
+
+// ---------------------------------------------------------------- HTTP endpoint and token
+
+// AI menu, HTTP Endpoint and Token…: what another AI tool on this computer needs to reach the app
+// over HTTP. The token never comes to this page. Copy asks the core to put it on the clipboard, so
+// it is handed out only by a click here: the notes page can open this screen, but opening it
+// replaces the notes page, so it can't press Copy.
+function httpView() {
+  const status = h('div');
+  const body = h('div', {}, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
+  const back = () => call('close').catch((e) => toast(String(e)));
+  const actions = h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', back, 'primary'));
+
+  async function copy(button) {
+    button.disabled = true;
+    try {
+      await call('copy_http');
+      setStatus(status, 'ok', 'Copied. Paste it into the other tool’s settings.');
+    } catch (e) {
+      setStatus(status, 'bad', `Couldn’t copy it: ${e}`);
+    }
+    button.disabled = false;
+  }
+
+  call('http_info').then(
+    (info) => {
+      if (!info.enabled) {
+        body.replaceChildren(
+          h('p', { class: 'lead' }, 'The HTTP connection is turned off.'),
+          h(
+            'div',
+            { class: 'note' },
+            'To turn it on, set ',
+            h('code', {}, 'http_enabled = true'),
+            ' under ',
+            h('code', {}, '[mcp]'),
+            ' in config.toml and restart the app. File, Open Data Folder shows where that file is. The AI menu’s other two items connect a tool without it.',
+          ),
+        );
+        return;
+      }
+      const copyBtn = btn('Copy address and token', () => copy(copyBtn), 'primary');
+      body.replaceChildren(
+        h('p', { class: 'lead' }, 'Another AI tool on this computer, such as Claude Code or Cursor, can work on this app over HTTP. It needs this address and the token.'),
+        h(
+          'div',
+          { class: 'facts' },
+          fact('Address', h('code', {}, info.url)),
+          fact('Token', ['Kept in ', h('code', {}, info.token_path), '. Copy puts it on the clipboard with the address and the command that adds this app to Claude Code.']),
+        ),
+        h('div', { class: 'note' }, 'Anyone with the token can read and change your notes and this interface, so give it only to tools you trust. To make a new one, delete that file and restart the app.'),
+      );
+      actions.replaceChildren(linkBtn('Back to my notes', back), h('span', { class: 'spacer' }), copyBtn);
+    },
+    (e) => {
+      body.replaceChildren();
+      setStatus(status, 'bad', `Couldn’t load the connection details: ${e}`);
+    },
+  );
+
+  return h('div', { class: 'page' }, h('h1', {}, 'HTTP endpoint and token'), body, status, actions);
 }
 
 // ---------------------------------------------------------------- start

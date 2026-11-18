@@ -24,7 +24,11 @@ header-injected CSP (`protocol.rs`), the navigation guard (`lib.rs:51`), paramet
 
 ## P0 — Critical
 
-### [ ] 1. `acp:*` agent events leak to — and can be forged by — the AI-written UI `[v]` · **L**
+### [x] 1. `acp:*` agent events leak to — and can be forged by — the AI-written UI `[v]` · **L**
+**Done 2026-11-18, written but not yet built or run.** Names are `acp:<32 hex>:update` etc. (`#` is not a legal
+Tauri event name, `:` is); the prefix comes from the new panel-only `acp_subscribe`. Both capability files are now
+listen-only. `command-bar:shown` keeps its fixed name: it only says the panel opened, and nothing can forge it now.
+
 **Where:** `capabilities/main.json:6` (`core:event:default`), emit in `src-tauri/src/acp/mod.rs:124-137`
 (`emit_to(BAR, …)`), listen in `shell/command-bar.js`.
 **Why:** `emit_to(BAR, …)` does **not** isolate in Tauri 2.12 — a listener with the default `Any` target in *any*
@@ -70,7 +74,16 @@ dies with the app.
 **Verify:** connect Claude Code, close the app, confirm no orphaned `node`/`npx`
 (`Get-CimInstance Win32_Process | ? CommandLine -match 'claude-agent-acp'`).
 
-### [ ] 4. MCP local socket is unauthenticated `[v]` · **M**
+### [x] 4. MCP local socket is unauthenticated `[v]` · **M**
+**Done 2026-11-18, written but not yet built or run.** First line on the socket must be
+`malleable-notes-auth <token>`; the app answers `ok`/`denied` before MCP starts (`mcp/socket.rs`, unit-tested over
+a duplex, including that nothing after the line is consumed). The bridge reads `mcp-token` and sends it; the token
+is now loaded once at startup for both transports (it used to be HTTP-only). `token_matches` moved to `mcp/mod.rs`.
+Caveat: a same-user program can read the token file and write `ui/` directly, so this closes cross-user and
+sandboxed access (notably Linux's permission-less abstract socket), not same-user malware. #11 (token file perms)
+completes it on Unix. A bridge from before the token sends an MCP request as its first line; the app answers it with
+a JSON-RPC error ("older than the app…") that the MCP client shows, instead of a bare `denied`.
+
 **Where:** `src-tauri/src/mcp/socket.rs:31`; pipe name in `src-tauri/src/paths.rs` (username + FNV hash of home).
 **Why:** accepts every connection and serves the full tool set (read/write/delete UI files, `data_inspect_shape`)
 with no token/peer check — unlike the token-gated HTTP transport. Any local program running as the user (e.g. a
@@ -106,7 +119,11 @@ and the MCP HTTP server — compounds #2.
 **Fix:** memoize the last-commit summary and invalidate it from `on_ui_change`; and/or cache the opened
 `Repository`. Pairs with #6.
 
-### [ ] 8. Stale agent session clobbers the current session's status line `[v]` · **S**
+### [x] 8. Stale agent session clobbers the current session's status line `[v]` · **S**
+**Done 2026-11-18, written but not yet built or run.** `set_session_status(epoch, …)` for every status a session
+sets itself (connected/busy/ready, and its idle/error when it ends); the epoch is checked and the event sent under the
+status lock, so the check can't race `new_session`. Also keeps the "Model & level" ghost from vanishing early.
+
 **Where:** un-epoch-guarded `set_status("ready", …)` in `acp/mod.rs:368` (`run_api`) and `session_loop` (~`:578`);
 contrast the guarded `publish_options` (`:208`). *(Introduced with the model-picker work.)*
 **Why:** open panel (warm-start connects A), switch to B immediately; A's slow start finishes and sets
@@ -121,7 +138,13 @@ re-sends cancel). The API path breaks immediately for comparison.
 **Fix:** race the future against a timeout on cancel; if it doesn't stop, emit `acp:done{cancelled}` and tear the
 session down.
 
-### [ ] 10. `menu_action` lets the AI UI put the MCP token on the clipboard `[v]` · **S–M**
+### [x] 10. `menu_action` lets the AI UI put the MCP token on the clipboard `[v]` · **S–M**
+**Done 2026-11-18, written but not yet built or run.** The item is now "HTTP Endpoint and Token…" (id `ai.http`,
+both menus): it opens a setup screen (`Step::Http`) showing the address and the token file, with a Copy button that
+calls the setup-page-only op `copy_http`, so the token never reaches any page's JS. No id allow-list: the title bar
+legitimately sends every id `run_menu_action` handles, and unknown ids already do nothing; the remaining
+page-reachable actions hand out no secret (`ai.copy_claude`/`ai.copy_json` carry only the bridge path).
+
 **Where:** `commands.rs:124` (`menu_action` reachable from the main webview, forwards any id); `ai.copy_http` →
 clipboard token in `lib.rs:154`.
 **Why:** the AI UI can invoke `menu_action('ai.copy_http')` with no user gesture → HTTP MCP **bearer token** on the
@@ -133,7 +156,13 @@ user copies manually), and/or allow-list the ids the title bar actually needs.
 
 ## P3 — Low / hardening (quick; do alongside)
 
-### [ ] 11. `mcp-token` written world-readable `[v]` · **S**
+### [x] 11. `mcp-token` written world-readable `[v]` · **S**
+**Done 2026-11-18, written but not yet built or run.** New `config::write_private` (temp file created with mode 0600
+via `OpenOptionsExt`, then renamed, so it is never briefly readable; the old `secrets.toml` path chmod-ed after
+writing). Used for the token and for `secrets.toml`; an existing token file readable by others is tightened when
+read. Windows: no ACL code (would need a new crate); files in the default home inherit the profile's owner-only ACL.
+A custom `MALLEABLE_NOTES_HOME` on a shared folder would not get that.
+
 `secrets.toml` gets `0600` (`ai/mod.rs:258`) but the token is a plain `std::fs::write` (`config.rs:301`). Write it
 with the same restricted perms / Windows ACL (reuse `write_atomic`).
 

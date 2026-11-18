@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-acp-subscribe"
+description = "Enables the acp_subscribe command without any pre-configured scope."
+commands.allow = ["acp_subscribe"]
+
+[[permission]]
+identifier = "deny-acp-subscribe"
+description = "Denies the acp_subscribe command without any pre-configured scope."
+commands.deny = ["acp_subscribe"]

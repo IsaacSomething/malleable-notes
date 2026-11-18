@@ -35,7 +35,7 @@
   // The status bar is built on this.
   //   get() -> { ai: { state, agent, message }, last_ui_change: { summary, time } | null, app_name }
   //   onChange(cb) calls cb now and whenever the status changes; returns a stop function.
-  //   openCommandBar() toggles the Ctrl+K bar.
+  //   openCommandBar() opens the AI panel, or closes it if it is open (the status bar's AI item).
   // ai.state is one of: unconfigured | idle | starting | ready | busy | error.
   const appStatus = Object.freeze({
     get: () => invoke('app_status'),
@@ -60,7 +60,8 @@
         clearInterval(timer);
       };
     },
-    openCommandBar: () => invoke('command_bar_toggle'),
+    // A toggle, unlike Ctrl+K (which opens or focuses). The name is kept: existing UIs call it.
+    openCommandBar: () => invoke('command_bar_toggle', { toggle: true }),
   });
   Object.defineProperty(window, 'appStatus', { value: appStatus, writable: false, configurable: false });
 

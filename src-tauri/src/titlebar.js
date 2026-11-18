@@ -71,7 +71,7 @@
         '-',
         { id: 'ai.copy_claude', label: 'Copy Claude Code Setup Command' },
         { id: 'ai.copy_json', label: 'Copy MCP Config (JSON)' },
-        { id: 'ai.copy_http', label: 'Copy HTTP Endpoint and Token' },
+        { id: 'ai.http', label: 'HTTP Endpoint and Token…' },
       ],
     },
     {

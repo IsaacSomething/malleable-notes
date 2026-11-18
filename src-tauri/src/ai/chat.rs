@@ -59,6 +59,70 @@ pub enum Event {
 
 pub type Emit<'a> = &'a (dyn Fn(Event) + Send + Sync);
 
+// ------------------------------------------------------------ images
+
+/// Picture formats the AI panel may send. The panel re-encodes what is pasted or dropped
+/// as PNG or JPEG; GIF and WebP are accepted too because every service that reads images does.
+pub const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// Most images one message may carry.
+pub const MAX_IMAGES: usize = 5;
+/// Largest image, as base64 (about 6 MB of picture; the panel scales screenshots well below this).
+const MAX_IMAGE_BASE64: usize = 8 * 1024 * 1024;
+/// What an image counts as when the history is trimmed to its budget (about 1,500 tokens).
+const IMAGE_CHARS: usize = 6_000;
+
+/// An image sent with a request from the AI panel: its type and its bytes in base64.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct Image {
+    pub mime: String,
+    pub data: String,
+}
+
+impl Image {
+    /// Refuse what no service would take: too many images, another format, or data that
+    /// isn't base64. (The page that sends them is the app's own, but the check is cheap.)
+    pub fn check_all(images: &[Image]) -> Result<()> {
+        if images.len() > MAX_IMAGES {
+            bail!("A message can carry at most {MAX_IMAGES} images.");
+        }
+        for image in images {
+            if !IMAGE_TYPES.contains(&image.mime.as_str()) {
+                bail!("{} images can't be sent. Use PNG, JPEG, GIF or WebP.", image.mime);
+            }
+            let d = image.data.as_bytes();
+            let base64 = !d.is_empty()
+                && d.len() % 4 == 0
+                && d.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+            if !base64 {
+                bail!("An attached image couldn't be read.");
+            }
+            if d.len() > MAX_IMAGE_BASE64 {
+                bail!("An attached image is too large to send.");
+            }
+        }
+        Ok(())
+    }
+
+    fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.data)
+    }
+}
+
+/// The user's message in OpenAI's shape: plain text, or, with images, a list of parts
+/// (the text, then each image as a data URL). [`to_ollama_messages`] turns the parts into
+/// Ollama's `images` field.
+pub fn user_message(text: &str, images: &[Image]) -> Value {
+    if images.is_empty() {
+        return json!({ "role": "user", "content": text });
+    }
+    let mut parts = Vec::new();
+    if !text.is_empty() {
+        parts.push(json!({ "type": "text", "text": text }));
+    }
+    parts.extend(images.iter().map(|i| json!({ "type": "image_url", "image_url": { "url": i.data_url() } })));
+    json!({ "role": "user", "content": parts })
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ToolCall {
     pub id: String,
@@ -320,6 +384,18 @@ pub fn to_ollama_messages(messages: &[Value]) -> Vec<Value> {
                 }
                 t
             }
+            // A message with images (see `user_message`): Ollama wants the text as the content
+            // and the images, as bare base64, in a list of their own.
+            _ if m["content"].is_array() => {
+                let parts = m["content"].as_array().unwrap();
+                let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n");
+                let images: Vec<&str> = parts
+                    .iter()
+                    .filter_map(|p| p["image_url"]["url"].as_str())
+                    .filter_map(|url| url.split_once(";base64,").map(|(_, data)| data))
+                    .collect();
+                json!({ "role": m["role"], "content": text, "images": images })
+            }
             _ => m.clone(),
         })
         .collect()
@@ -370,7 +446,14 @@ fn tool_specs(tools: &[rmcp::model::Tool]) -> Vec<Value> {
 }
 
 fn message_chars(m: &Value) -> usize {
-    let content = m["content"].as_str().map_or(0, str::len);
+    let content = match m["content"].as_array() {
+        // Text and images (see `user_message`): an image counts as a fixed amount.
+        Some(parts) => parts
+            .iter()
+            .map(|p| p["text"].as_str().map_or(IMAGE_CHARS * usize::from(p["image_url"].is_object()), str::len))
+            .sum::<usize>(),
+        None => m["content"].as_str().map_or(0, str::len),
+    };
     let calls: usize = m["tool_calls"]
         .as_array()
         .map(|a| a.iter().map(|c| c["function"]["arguments"].as_str().map_or(0, str::len)).sum())
@@ -501,8 +584,13 @@ impl ChatSession {
     /// Drop a half-finished request but keep the user's words and a note that
     /// it was stopped, so the history stays well-formed.
     pub fn rollback(&mut self, mark: usize, user_text: &str) {
+        self.rollback_with_images(mark, user_text, &[]);
+    }
+
+    /// [`rollback`](Self::rollback) for a request that came with images.
+    pub fn rollback_with_images(&mut self, mark: usize, user_text: &str, images: &[Image]) {
         self.messages.truncate(mark);
-        self.messages.push(json!({ "role": "user", "content": user_text }));
+        self.messages.push(user_message(user_text, images));
         self.messages.push(json!({ "role": "assistant", "content": "(Stopped by the user before I finished.)" }));
     }
 
@@ -517,7 +605,13 @@ impl ChatSession {
     /// Run one user request to completion: model calls and tool calls until the
     /// model answers without asking for a tool.
     pub async fn turn(&mut self, user_text: &str, emit: Emit<'_>) -> Result<()> {
-        self.messages.push(json!({ "role": "user", "content": user_text }));
+        self.turn_with_images(user_text, &[], emit).await
+    }
+
+    /// [`turn`](Self::turn) for a request that comes with images (screenshots, mock-ups). They
+    /// stay in the history, so later requests can refer back to them.
+    pub async fn turn_with_images(&mut self, user_text: &str, images: &[Image], emit: Emit<'_>) -> Result<()> {
+        self.messages.push(user_message(user_text, images));
         let mut nudges = 0;
         for _ in 0..MAX_STEPS {
             let budget = self.history_budget();
@@ -777,6 +871,43 @@ mod tests {
         assert_eq!(out[3]["tool_name"], "ui_list_files");
         assert!(out[3].get("tool_call_id").is_none());
         assert_eq!(out[0], history[0]);
+    }
+
+    fn png(data: &str) -> Image {
+        Image { mime: "image/png".into(), data: data.into() }
+    }
+
+    #[test]
+    fn images_go_in_each_services_own_shape() {
+        // Without images nothing changes.
+        assert_eq!(user_message("hi", &[]), json!({"role":"user","content":"hi"}));
+        // OpenAI: text first, then each image as a data URL.
+        let m = user_message("like this", &[png("AAAA"), png("BBBB")]);
+        assert_eq!(m["content"][0], json!({"type":"text","text":"like this"}));
+        assert_eq!(m["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        assert_eq!(m["content"][2]["image_url"]["url"], "data:image/png;base64,BBBB");
+        // An image on its own has no empty text part.
+        assert_eq!(user_message("", &[png("AAAA")])["content"].as_array().unwrap().len(), 1);
+        // Ollama: the text as content, the images as bare base64.
+        let out = to_ollama_messages(&[m]);
+        assert_eq!(out[0], json!({"role":"user","content":"like this","images":["AAAA","BBBB"]}));
+    }
+
+    #[test]
+    fn only_sendable_images_pass_the_check() {
+        assert!(Image::check_all(&[png("iVBORw0KGgo=")]).is_ok());
+        assert!(Image::check_all(&[]).is_ok());
+        let svg = Image { mime: "image/svg+xml".into(), data: "AAAA".into() };
+        assert!(Image::check_all(&[svg]).is_err(), "a format no service reads");
+        assert!(Image::check_all(&[png("not base64!")]).is_err());
+        assert!(Image::check_all(&[png("")]).is_err());
+        assert!(Image::check_all(&vec![png("AAAA"); MAX_IMAGES + 1]).is_err(), "too many");
+    }
+
+    #[test]
+    fn an_image_counts_toward_the_history_budget() {
+        let m = user_message("abc", &[png("AAAA")]);
+        assert_eq!(message_chars(&m), 3 + IMAGE_CHARS);
     }
 
     #[test]

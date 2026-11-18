@@ -151,7 +151,9 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
             }
             "ai.copy_claude" => copy(app, mcp_setup::claude_command()),
             "ai.copy_json" => copy(app, mcp_setup::json_config()),
-            "ai.copy_http" => copy(app, mcp_setup::http_info(&state)),
+            // Not a copy: the token is a secret, and on Windows the menu is page code that the
+            // AI-written UI could run without the user. A screen shows it and copies on a click.
+            "ai.http" => onboarding::open(app, onboarding::Step::Http)?,
             other => {
                 if let Some(commit) = other.strip_prefix("ui.restore:") {
                     state.restore(commit)?;
@@ -195,15 +197,21 @@ pub mod mcp_setup {
         serde_json::to_string_pretty(&cfg).unwrap()
     }
 
-    pub fn http_info(state: &AppState) -> String {
-        let token = config::load_or_create_token(&state.paths.token_path).unwrap_or_default();
-        if !state.config.mcp.http_enabled {
-            return "HTTP transport is disabled (set mcp.http_enabled = true in config.toml).".into();
-        }
-        format!(
-            "URL: http://127.0.0.1:{port}/mcp\nHeader: Authorization: Bearer {token}\n\nClaude Code:\nclaude mcp add --transport http malleable-notes http://127.0.0.1:{port}/mcp --header \"Authorization: Bearer {token}\"",
-            port = state.config.mcp.http_port
-        )
+    /// The HTTP endpoint's address.
+    pub fn http_url(state: &AppState) -> String {
+        format!("http://127.0.0.1:{}/mcp", state.config.mcp.http_port)
+    }
+
+    /// What "Copy address and token" puts on the clipboard: the address, the header with the
+    /// token, and the Claude Code command. The token lets any program read and change the notes
+    /// and the interface, so only the HTTP setup screen (through `setup_call`) uses this; no
+    /// command the notes page can reach hands it out.
+    pub fn http_info(state: &AppState) -> anyhow::Result<String> {
+        let token = config::load_or_create_token(&state.paths.token_path)?;
+        let url = http_url(state);
+        Ok(format!(
+            "URL: {url}\nHeader: Authorization: Bearer {token}\n\nClaude Code:\nclaude mcp add --transport http malleable-notes {url} --header \"Authorization: Bearer {token}\""
+        ))
     }
 }
 
@@ -275,6 +283,7 @@ fn try_run() -> anyhow::Result<()> {
             command_bar::acp_new_session,
             command_bar::acp_permission_respond,
             command_bar::acp_status,
+            command_bar::acp_subscribe,
             command_bar::acp_options,
             command_bar::acp_set_option,
             command_bar::command_bar_take_prefill,
@@ -339,15 +348,18 @@ fn try_run() -> anyhow::Result<()> {
             let watcher = watcher::start(snapshots, reload, on_change)?;
             app.manage(std::sync::Mutex::new(Some(watcher)));
 
-            // MCP: local socket (for the stdio bridge) and loopback HTTP.
+            // MCP: local socket (for the stdio bridge) and loopback HTTP. Both want the token,
+            // so it is read (or made) once, here, before either starts: the bridge reads the
+            // same file when it connects, and two first-run reads could each make a different one.
+            let token = config::load_or_create_token(&paths.token_path)?;
             let socket_state = state.clone();
+            let socket_token = token.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = mcp::socket::serve(socket_state).await {
+                if let Err(e) = mcp::socket::serve(socket_state, socket_token).await {
                     tracing::error!("MCP socket server stopped: {e:#}");
                 }
             });
             if config.mcp.http_enabled {
-                let token = config::load_or_create_token(&paths.token_path)?;
                 let http_state = state.clone();
                 let port = config.mcp.http_port;
                 tauri::async_runtime::spawn(async move {

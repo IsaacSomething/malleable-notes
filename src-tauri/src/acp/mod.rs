@@ -7,8 +7,15 @@
 //! * an **API provider** (Ollama, OpenAI, OpenRouter, …) that the built-in
 //!   agent in `ai::chat` drives itself.
 //!
-//! Both stream their progress to the bar as the same `acp:*` events, so the
-//! bar doesn't care which one it is talking to.
+//! Both stream their progress to the bar as the same events, so the bar doesn't
+//! care which one it is talking to.
+//!
+//! The event names carry a random key made when the app starts
+//! (`acp:<key>:update`, `acp:<key>:status`, …) and only the panel is told it
+//! (`acp_subscribe`, a panel-only command). Tauri delivers an event to every web
+//! view that listens for its name, whatever target it was sent to, and the
+//! AI-written UI shares the panel's window. Under a fixed name that UI could read
+//! the agent's replies, tool calls and their arguments, and permission prompts.
 
 pub mod api_options;
 pub mod options;
@@ -21,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, EnvVariable, Implementation, InitializeRequest, McpServer,
+    CancelNotification, ContentBlock, EnvVariable, ImageContent, Implementation, InitializeRequest, McpServer,
     McpServerStdio, NewSessionRequest, PermissionOptionKind, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionConfigId, SessionId, SessionNotification,
@@ -35,7 +42,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use crate::ai::chat::{ChatSession, Event as ChatEvent};
+use crate::ai::chat::{ChatSession, Event as ChatEvent, Image};
 use crate::ai::{cli_label, Active, ResolvedApi};
 use crate::config::AgentPreset;
 use crate::state::AppState;
@@ -70,11 +77,28 @@ pub struct Status {
 }
 
 enum Cmd {
-    Prompt(String),
+    Prompt(Prompt),
     Cancel,
     /// Change the model or thinking level (an option id and one of its values).
     SetOption { id: String, value: String },
     Shutdown,
+}
+
+/// One request from the panel: what the user typed, and any images that go with it.
+struct Prompt {
+    text: String,
+    images: Vec<Image>,
+}
+
+impl Prompt {
+    /// The request's name in the UI history (one request is one undo step).
+    fn title(&self) -> String {
+        if self.text.is_empty() {
+            "Request with an image".into()
+        } else {
+            self.text.clone()
+        }
+    }
 }
 
 pub struct AgentHub {
@@ -90,6 +114,11 @@ pub struct AgentHub {
     /// Counts sessions. A session that has been replaced must not touch the
     /// status or pickers of the new one when it winds down.
     epoch: AtomicU64,
+    /// Start of every event name sent to the panel: `acp:<random key>:`. See the module docs.
+    events: String,
+    /// Whether the running session's AI takes images: `None` until it has said (or when it
+    /// never will, like an OpenAI-style service, which is then sent them and may refuse).
+    accepts_images: Mutex<Option<bool>>,
 }
 
 impl AgentHub {
@@ -104,7 +133,31 @@ impl AgentHub {
             status: Mutex::new(status),
             options: Mutex::new(Vec::new()),
             epoch: AtomicU64::new(0),
+            events: event_prefix(),
+            accepts_images: Mutex::new(None),
         })
+    }
+
+    /// Record whether the session's AI takes images, unless that session has been replaced.
+    fn set_accepts_images(&self, epoch: u64, accepts: Option<bool>) {
+        if self.is_current(epoch) {
+            *self.accepts_images.lock().unwrap() = accepts;
+        }
+    }
+
+    /// The answer to images sent to an AI that can't see them.
+    fn no_images_message(&self) -> String {
+        format!(
+            "{} can't see images. Send your message without them, or switch to an AI or model that can.",
+            Self::agent_label(&self.state)
+        )
+    }
+
+    /// The start of the panel's event names (`acp:<key>:`). Only the panel may ask
+    /// (`acp_subscribe`); it listens for this followed by `update`, `status`,
+    /// `permission`, `notice`, `done` and `options`.
+    pub fn event_prefix(&self) -> &str {
+        &self.events
     }
 
     fn agent_label(state: &AppState) -> String {
@@ -124,25 +177,47 @@ impl AgentHub {
     }
 
     fn set_status(&self, state: &'static str, message: Option<String>) {
-        let s = {
-            let mut st = self.status.lock().unwrap();
-            st.state = state;
-            st.agent = Self::agent_label(&self.state);
-            st.message = message;
-            st.clone()
-        };
-        let _ = self.app.emit_to(BAR, "acp:status", s);
+        self.update_status(None, state, message);
     }
 
-    fn emit(&self, event: &str, payload: impl Serialize + Clone) {
-        let _ = self.app.emit_to(BAR, event, payload);
+    /// `set_status` for a session's own news (connected, working, ready, stopped). A session
+    /// that has been replaced says nothing: one still starting when the user switched AI or
+    /// pressed New session would otherwise announce "Connected to <the old AI>" over the new
+    /// one's "Starting…" (or its error).
+    fn set_session_status(&self, epoch: u64, state: &'static str, message: Option<String>) {
+        self.update_status(Some(epoch), state, message);
     }
 
-    /// Send a prompt, starting the agent first if needed.
-    pub fn prompt(self: &Arc<Self>, text: String) -> anyhow::Result<()> {
+    fn update_status(&self, epoch: Option<u64>, state: &'static str, message: Option<String>) {
+        // Checked, stored and sent under the lock. `start` and `new_session` move the epoch on
+        // before they set their own status, so a replaced session either sees that and stays
+        // quiet, or gets in first and is overwritten, never the other way round.
+        let mut st = self.status.lock().unwrap();
+        if epoch.is_some_and(|e| !self.is_current(e)) {
+            return;
+        }
+        st.state = state;
+        st.agent = Self::agent_label(&self.state);
+        st.message = message;
+        self.emit("status", st.clone());
+    }
+
+    /// Send one of the panel's events; `name` is the part after the secret prefix.
+    fn emit(&self, name: &str, payload: impl Serialize + Clone) {
+        let _ = self.app.emit_to(BAR, &format!("{}{name}", self.events), payload);
+    }
+
+    /// Send a prompt, with any images the user attached, starting the agent first if needed.
+    /// Images to an AI already known not to see them are refused here, so the panel can give
+    /// them back; while that isn't known yet, the session checks when it gets the prompt.
+    pub fn prompt(self: &Arc<Self>, text: String, images: Vec<Image>) -> anyhow::Result<()> {
         let text = text.trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && images.is_empty() {
             return Ok(());
+        }
+        Image::check_all(&images)?;
+        if !images.is_empty() && *self.accepts_images.lock().unwrap() == Some(false) {
+            anyhow::bail!(self.no_images_message());
         }
         let mut live = self.live.lock().unwrap();
         let alive = live.as_ref().is_some_and(|tx| !tx.is_closed());
@@ -151,7 +226,7 @@ impl AgentHub {
         }
         live.as_ref()
             .unwrap()
-            .send(Cmd::Prompt(text))
+            .send(Cmd::Prompt(Prompt { text, images }))
             .map_err(|_| anyhow::anyhow!("the agent connection closed"))
     }
 
@@ -169,6 +244,7 @@ impl AgentHub {
             let _ = tx.send(Cmd::Shutdown);
         }
         self.epoch.fetch_add(1, Ordering::SeqCst); // the old session is now a stale one
+        *self.accepts_images.lock().unwrap() = None;
         self.resolve_all_permissions(None);
         self.clear_options();
         let idle = Self::idle_status(&self.state);
@@ -210,13 +286,13 @@ impl AgentHub {
             return;
         }
         *self.options.lock().unwrap() = views.clone();
-        self.emit("acp:options", views);
+        self.emit("options", views);
     }
 
     fn clear_options(&self) {
         let had = !std::mem::take(&mut *self.options.lock().unwrap()).is_empty();
         if had {
-            self.emit("acp:options", Vec::<options::OptionView>::new());
+            self.emit("options", Vec::<options::OptionView>::new());
         }
     }
 
@@ -260,6 +336,7 @@ impl AgentHub {
         let (tx, rx) = mpsc::unbounded_channel();
         let hub = self.clone();
         let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.accepts_images.lock().unwrap() = None; // the new AI hasn't said yet
         self.clear_options();
         self.set_status("starting", Some(format!("Starting {name}…")));
         std::thread::Builder::new()
@@ -277,18 +354,14 @@ impl AgentHub {
                 });
                 // A session that was replaced while it wound down leaves the new one's
                 // status, pickers and permission prompts alone.
-                let current = hub.is_current(epoch);
                 match result {
-                    Ok(()) if current => hub.set_status(Self::idle_status(&hub.state).state, None),
-                    Ok(()) => {}
+                    Ok(()) => hub.set_session_status(epoch, Self::idle_status(&hub.state).state, None),
                     Err(e) => {
                         tracing::warn!("agent {name} stopped: {e:#}");
-                        if current {
-                            hub.set_status("error", Some(format!("{e:#}")));
-                        }
+                        hub.set_session_status(epoch, "error", Some(format!("{e:#}")));
                     }
                 }
-                if current {
+                if hub.is_current(epoch) {
                     hub.resolve_all_permissions(None);
                     hub.clear_options();
                 }
@@ -314,22 +387,22 @@ impl AgentHub {
     fn chat_event(&self, ev: ChatEvent) {
         match ev {
             ChatEvent::Text(t) => self.emit(
-                "acp:update",
+                "update",
                 serde_json::json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }),
             ),
             ChatEvent::Thought(t) => self.emit(
-                "acp:update",
+                "update",
                 serde_json::json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": t } }),
             ),
             ChatEvent::ToolStart { id, title } => self.emit(
-                "acp:update",
+                "update",
                 serde_json::json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": title, "status": "in_progress" }),
             ),
             ChatEvent::ToolEnd { id, ok } => self.emit(
-                "acp:update",
+                "update",
                 serde_json::json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": if ok { "completed" } else { "failed" } }),
             ),
-            ChatEvent::Notice(n) => self.emit("acp:notice", n),
+            ChatEvent::Notice(n) => self.emit("notice", n),
         }
     }
 
@@ -347,6 +420,8 @@ impl AgentHub {
         let (views, send) = api_options::build(api.protocol, &api.model, facts, saved);
         session.set_reasoning(send);
         self.publish_options(epoch, views);
+        // Whether the model can see images depends on the model, so it is redone here too.
+        self.set_accepts_images(epoch, api_options::accepts_images(api, facts));
     }
 
     async fn run_api(
@@ -365,11 +440,16 @@ impl AgentHub {
         // does not answer just leaves them out; it never keeps the AI from starting.
         let facts = api_options::fetch(&api).await;
         self.show_api_options(epoch, &mut session, &api, &facts);
-        self.set_status("ready", Some(format!("Connected to {}", api.label)));
+        self.set_session_status(epoch, "ready", Some(format!("Connected to {}", api.label)));
 
         while let Some(cmd) = rx.recv().await {
-            let text = match cmd {
-                Cmd::Prompt(t) => t,
+            let prompt = match cmd {
+                // Sent before the model was known to be blind (the panel was told in `prompt` if it was).
+                Cmd::Prompt(p) if !p.images.is_empty() && api_options::accepts_images(&api, &facts) == Some(false) => {
+                    self.emit("done", serde_json::json!({ "error": self.no_images_message() }));
+                    continue;
+                }
+                Cmd::Prompt(p) => p,
                 Cmd::Cancel => continue,
                 Cmd::SetOption { id, value } => {
                     let saved = match id.as_str() {
@@ -381,47 +461,47 @@ impl AgentHub {
                         _ => Ok(()),
                     };
                     if let Err(e) = saved {
-                        self.emit("acp:notice", format!("Couldn't change that setting: {e:#}"));
+                        self.emit("notice", format!("Couldn't change that setting: {e:#}"));
                     }
                     // A new model can change what thinking offers; this also puts the pickers
                     // back to what is really in force after a failure.
                     self.show_api_options(epoch, &mut session, &api, &facts);
-                    self.set_status("ready", None); // the status line names the model
+                    self.set_session_status(epoch, "ready", None); // the status line names the model
                     continue;
                 }
                 Cmd::Shutdown => return Ok(()),
             };
             let base = self.state.snapshots.head_id();
-            self.set_status("busy", None);
+            self.set_session_status(epoch, "busy", None);
             let mark = session.mark();
             let outcome = {
                 let hub = self.clone();
                 let emit = move |ev: ChatEvent| hub.chat_event(ev);
-                let turn = session.turn(&text, &emit);
+                let turn = session.turn_with_images(&prompt.text, &prompt.images, &emit);
                 tokio::pin!(turn);
                 loop {
                     tokio::select! {
                         res = &mut turn => break Outcome::Done(res),
                         cmd = rx.recv() => match cmd {
                             Some(Cmd::Cancel) => break Outcome::Cancelled,
-                            Some(Cmd::Prompt(_)) => self.emit("acp:notice", "The AI is still working. Press Esc to stop it first."),
-                            Some(Cmd::SetOption { .. }) => self.emit("acp:notice", "Wait for the AI to finish before changing that setting."),
+                            Some(Cmd::Prompt(_)) => self.emit("notice", "The AI is still working. Press Esc to stop it first."),
+                            Some(Cmd::SetOption { .. }) => self.emit("notice", "Wait for the AI to finish before changing that setting."),
                             Some(Cmd::Shutdown) | None => break Outcome::Shutdown,
                         }
                     }
                 }
             };
             match outcome {
-                Outcome::Done(Ok(())) => self.emit("acp:done", serde_json::json!({ "stopReason": "end_turn" })),
-                Outcome::Done(Err(e)) => self.emit("acp:done", serde_json::json!({ "error": format!("{e:#}") })),
+                Outcome::Done(Ok(())) => self.emit("done", serde_json::json!({ "stopReason": "end_turn" })),
+                Outcome::Done(Err(e)) => self.emit("done", serde_json::json!({ "error": format!("{e:#}") })),
                 Outcome::Cancelled => {
-                    session.rollback(mark, &text);
-                    self.emit("acp:done", serde_json::json!({ "stopReason": "cancelled" }));
+                    session.rollback_with_images(mark, &prompt.text, &prompt.images);
+                    self.emit("done", serde_json::json!({ "stopReason": "cancelled" }));
                 }
                 Outcome::Shutdown => return Ok(()),
             }
-            self.group_turn(base, &text).await;
-            self.set_status("ready", None);
+            self.group_turn(base, &prompt.title()).await;
+            self.set_session_status(epoch, "ready", None);
         }
         Ok(())
     }
@@ -453,7 +533,7 @@ impl AgentHub {
             .on_receive_notification(
                 async move |n: SessionNotification, _cx| {
                     match serde_json::to_value(&n.update) {
-                        Ok(v) => notify_hub.emit("acp:update", v),
+                        Ok(v) => notify_hub.emit("update", v),
                         Err(e) => tracing::warn!("unserializable session update: {e}"),
                     }
                     Ok(())
@@ -477,7 +557,7 @@ impl AgentHub {
                     let (tx, rx) = oneshot::channel();
                     hub.permissions.lock().unwrap().insert(id, tx);
                     hub.emit(
-                        "acp:permission",
+                        "permission",
                         serde_json::json!({ "id": id, "request": request_json }),
                     );
                     tokio::spawn(async move {
@@ -547,6 +627,9 @@ impl AgentHub {
             .block_task()
             .await?;
         tracing::info!("agent initialized: {:?}", init.agent_info);
+        // Whether it takes images in a prompt (Claude Code does). It says so once, up front.
+        let takes_images = init.agent_capabilities.prompt_capabilities.image;
+        self.set_accepts_images(epoch, Some(takes_images));
 
         let bridge = crate::bridge_exe_path();
         let server = McpServerStdio::new(MCP_SERVER_NAME, bridge).env(vec![EnvVariable::new(
@@ -575,12 +658,17 @@ impl AgentHub {
             }
         }
         self.publish_options(epoch, opts.clone());
-        self.set_status("ready", Some(format!("Connected to {name}")));
+        self.set_session_status(epoch, "ready", Some(format!("Connected to {name}")));
 
         let mut first = true;
         while let Some(cmd) = rx.recv().await {
-            let text = match cmd {
-                Cmd::Prompt(t) => t,
+            let prompt = match cmd {
+                // Sent before the agent had said it can't take images.
+                Cmd::Prompt(p) if !p.images.is_empty() && !takes_images => {
+                    self.emit("done", serde_json::json!({ "error": self.no_images_message() }));
+                    continue;
+                }
+                Cmd::Prompt(p) => p,
                 Cmd::Cancel => continue,
                 Cmd::SetOption { id, value } => {
                     match self.set_config_option(&cx, &sid, &id, &value).await {
@@ -590,7 +678,7 @@ impl AgentHub {
                                 tracing::warn!("could not remember the choice: {e:#}");
                             }
                         }
-                        Err(e) => self.emit("acp:notice", format!("Couldn't change that setting: {e}")),
+                        Err(e) => self.emit("notice", format!("Couldn't change that setting: {e}")),
                     }
                     // Also after a failure, so the picker snaps back to what is really in force.
                     self.publish_options(epoch, opts.clone());
@@ -599,26 +687,27 @@ impl AgentHub {
                 Cmd::Shutdown => return Ok(()),
             };
             let base = self.state.snapshots.head_id();
-            let title = text.clone();
+            let title = prompt.title();
+            let Prompt { text, images } = prompt;
             let text = if first {
                 first = false;
                 format!("{PREAMBLE}{}{PREAMBLE_END}\n\n{text}", self.state.ai.app_name_note())
             } else {
                 text
             };
-            self.set_status("busy", None);
-            let request = PromptRequest::new(
-                sid.clone(),
-                vec![ContentBlock::Text(TextContent::new(text))],
-            );
+            self.set_session_status(epoch, "busy", None);
+            // The words first, then each image the user attached.
+            let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
+            blocks.extend(images.into_iter().map(|i| ContentBlock::Image(ImageContent::new(i.data, i.mime))));
+            let request = PromptRequest::new(sid.clone(), blocks);
             let fut = cx.send_request(request).block_task();
             tokio::pin!(fut);
             loop {
                 tokio::select! {
                     res = &mut fut => {
                         match res {
-                            Ok(r) => self.emit("acp:done", serde_json::json!({ "stopReason": r.stop_reason })),
-                            Err(e) => self.emit("acp:done", serde_json::json!({ "error": e.to_string() })),
+                            Ok(r) => self.emit("done", serde_json::json!({ "stopReason": r.stop_reason })),
+                            Err(e) => self.emit("done", serde_json::json!({ "error": e.to_string() })),
                         }
                         break;
                     }
@@ -627,8 +716,8 @@ impl AgentHub {
                             let _ = cx.send_notification(CancelNotification::new(sid.clone()));
                             self.resolve_all_permissions(None);
                         }
-                        Some(Cmd::Prompt(_)) => self.emit("acp:notice", "The agent is still working. Press Esc to stop it first."),
-                        Some(Cmd::SetOption { .. }) => self.emit("acp:notice", "Wait for the agent to finish before changing that setting."),
+                        Some(Cmd::Prompt(_)) => self.emit("notice", "The agent is still working. Press Esc to stop it first."),
+                        Some(Cmd::SetOption { .. }) => self.emit("notice", "Wait for the agent to finish before changing that setting."),
                         Some(Cmd::Shutdown) | None => {
                             let _ = cx.send_notification(CancelNotification::new(sid.clone()));
                             return Ok(());
@@ -637,7 +726,7 @@ impl AgentHub {
                 }
             }
             self.group_turn(base, &title).await;
-            self.set_status("ready", None);
+            self.set_session_status(epoch, "ready", None);
         }
         Ok(())
     }
@@ -655,6 +744,13 @@ fn is_own_tool(request: &Value) -> bool {
     by_name || by_server
 }
 
+/// A fresh `acp:<key>:` prefix for the panel's event names. The key is a random
+/// (v4) UUID in hex, so it can't be guessed, and it only uses characters Tauri
+/// allows in an event name (letters, digits, `-`, `/`, `:`, `_`).
+fn event_prefix() -> String {
+    format!("acp:{}:", uuid::Uuid::new_v4().simple())
+}
+
 /// Prefer the narrowest "allow" option.
 fn allow_option(req: &RequestPermissionRequest) -> Option<agent_client_protocol::v1::schema::PermissionOptionId> {
     [PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways]
@@ -669,8 +765,23 @@ fn allow_option(req: &RequestPermissionRequest) -> Option<agent_client_protocol:
 
 #[cfg(test)]
 mod tests {
-    use super::is_own_tool;
+    use super::{event_prefix, is_own_tool};
     use serde_json::json;
+
+    #[test]
+    fn event_names_are_secret_and_valid() {
+        let a = event_prefix();
+        let b = event_prefix();
+        assert_ne!(a, b, "every run gets its own key");
+        let key = a.strip_prefix("acp:").and_then(|k| k.strip_suffix(':')).unwrap();
+        assert_eq!(key.len(), 32);
+        assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
+        // What Tauri accepts as an event name (tauri::event::event_name), for every name sent.
+        for name in ["update", "status", "permission", "notice", "done", "options"] {
+            let full = format!("{a}{name}");
+            assert!(full.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '/' | ':' | '_')), "{full}");
+        }
+    }
 
     #[test]
     fn own_tool_detection_uses_tool_identity_only() {

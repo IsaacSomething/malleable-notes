@@ -117,8 +117,10 @@ pub async fn app_status(state: S<'_>, hub: State<'_, Arc<AgentHub>>) -> Result<A
 
 // The in-window title bar (see `titlebar.js`) lives inside the page, so the page's own
 // code can call these too. That is acceptable: every menu action is something the user
-// can do from the menu anyway, and none of them deletes data (Start Over only opens its
-// confirmation screen, which the page cannot press).
+// can do from the menu anyway, none of them deletes data (Start Over only opens its
+// confirmation screen, which the page cannot press), and none hands out a secret. The
+// HTTP token is the one secret, so its menu item only opens a setup screen; that screen
+// replaces the page, and its Copy button is a click only the user can make.
 
 /// Run a menu item by its id, exactly as if it had been chosen in the native menu.
 #[tauri::command]
@@ -157,12 +159,18 @@ pub async fn window_control(window: Window, action: String) -> Result<bool, Stri
     window.is_maximized().map_err(err)
 }
 
-/// Ctrl+K and the status bar's AI button: open the AI panel, or move focus into it if
-/// it is already open. (The name is from when it was a pop-up that toggled.)
+/// Ctrl+K and the status bar's AI item. Ctrl+K opens the AI panel, or moves focus into it
+/// if it is already open (Ctrl+K inside the panel closes it). The status bar's item passes
+/// `toggle: true` (`appStatus.openCommandBar()` in `bootstrap.js`): it opens the panel, or
+/// closes it if it is open. The throttle keeps a double click from opening and closing it.
 #[tauri::command]
-pub async fn command_bar_toggle(app: AppHandle, state: S<'_>) -> Result<(), String> {
+pub async fn command_bar_toggle(app: AppHandle, state: S<'_>, toggle: Option<bool>) -> Result<(), String> {
     if state.throttle("command_bar", Duration::from_millis(250)) {
-        crate::command_bar::show(&app).map_err(err)?;
+        if toggle == Some(true) && crate::command_bar::is_open(&app) {
+            crate::command_bar::hide(&app).map_err(err)?;
+        } else {
+            crate::command_bar::show(&app).map_err(err)?;
+        }
     }
     Ok(())
 }

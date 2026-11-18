@@ -94,8 +94,9 @@ Erasing notes is permanent; the old interface stays under *UI → Restore Versio
 
 Settings are written to `~/.malleable-notes/config.toml`. **API keys go to `secrets.toml`**
 (or are read from an environment variable), never into `config.toml` or the UI folder, and are
-never sent to any page. They are stored as plain text, like `mcp-token`; use an environment
-variable if you want them out of the home folder.
+never sent to any page. They are stored as plain text, like `mcp-token`, in files only you can
+read (mode 0600 on macOS and Linux; on Windows they live in your profile, which other users
+can't open). Use an environment variable if you want them out of the home folder.
 
 ```toml
 welcome_done = true
@@ -260,6 +261,9 @@ claude mcp add malleable-notes -- "<path>/malleable-notes-mcp.exe"
 
 Streamable HTTP is also served at `http://127.0.0.1:39217/mcp`. It requires
 `Authorization: Bearer <token>`, with the token stored in `~/.malleable-notes/mcp-token`.
+**AI → HTTP Endpoint and Token…** shows the address and copies it with the token. It is a screen,
+not a one-click copy, because on Windows the menu is part of the page and the AI-written UI could
+otherwise put the token on the clipboard without you.
 
 Tools: `ui_list_files`, `ui_read_file`, `ui_write_file`, `ui_patch_file`,
 `ui_delete_file`, `ui_history`, `ui_revert`, `ui_get_errors`, `data_inspect_shape`.
@@ -274,7 +278,19 @@ Press **Ctrl+K** (or **AI → AI Panel**) and type a request in the panel on the
 starts it from `config.toml`, connects over the Agent Client Protocol, and passes it this app's MCP
 server. Calls to the app's own sandboxed tools are approved automatically; anything else (shell, file
 edits) asks you first. With an API provider the built-in agent runs the request instead. One request is
-one undo step either way. With no AI connected the panel says so and offers **Set up AI**. That, and the
+one undo step either way. Replies are shown formatted from Markdown (`shell/markdown.js`, a small renderer
+that builds the page's elements itself and never parses HTML, so a reply can't inject markup; links show
+their address as a tooltip and aren't followed).
+
+To show the AI something, paste a screenshot (Ctrl+V) or drop an image on the panel: it waits as a thumbnail
+above the text box (click it to remove it) and goes with your next message, up to five per message. Big
+pictures are scaled down to 1568 pixels on the long side first. Claude Code and other agents that say they
+take images get them as ACP image blocks; API providers get them in the message (OpenAI-style `image_url`
+parts, Ollama's `images`). An AI that can't see images (an agent that says so, or an Ollama model without
+the vision capability) is refused before anything is sent, and the message and images go back in the box.
+OpenAI-style services don't say in advance, so the service itself answers if the model can't.
+
+With no AI connected the panel says so and offers **Set up AI**. That, and the
 panel's *AI settings* link, open the AI settings (connect, switch or remove an AI) in a modal inside the panel,
 over the dimmed conversation (**Close** or Esc dismisses it). Changing the AI starts a new session, since the old one
 belonged to the old AI.
@@ -330,12 +346,21 @@ header is the same height as the title bar and drags the window like it (double-
   an AI provider, and only the one you configured.
 - No shell or SQL tools. All data access goes through typed, validated Rust
   commands. `data_inspect_shape` returns structure only, never note text.
+- **Both MCP transports want the token** in `~/.malleable-notes/mcp-token`: HTTP as a bearer token,
+  and the local socket (which the stdio bridge uses) as the first line of every connection, before
+  any MCP message. On Linux that socket has no file permissions (it is in the abstract namespace), so
+  without the token any user on the machine, or a sandboxed app, could rewrite the UI. A program
+  running as you can still read the token, but it could also write the UI folder directly.
 - Window capabilities: the AI-written UI can only call the data, error-reporting
   and escape-hatch commands. Only the AI panel (matched by web view label, not by window) can drive the agent.
-  Known limitation: Tauri delivers an event to every web view that listens for it, so the UI's own code
-  could read the agent's progress events (`acp:*`: reply text, tool names, permission prompts). It still
-  cannot send a prompt, cancel, or answer a permission request. Closing this would mean giving those events
-  per-session names that only the panel is told.
+- **The agent's events have secret names.** Tauri delivers an event to every web view that listens for its
+  name, whatever web view it was sent to, and the AI-written UI shares the panel's window. So the agent's
+  progress events (reply text, tool calls and their arguments, permission prompts) are named
+  `acp:<key>:update`, `acp:<key>:permission` and so on, with a random key made each time the app starts.
+  Only the panel can ask for the key (`acp_subscribe`, granted in `command-bar.json` alone), so the UI's
+  own code can't name the events to listen to them. Pages can also only listen, not send
+  (`core:event:allow-listen`, not `core:event:default`), so the UI can't fake a permission prompt or a
+  reply in the panel either.
 - **Setup runs in the main window, so it is guarded by page, not by window.** Tauri scopes commands per
   window, and setup needs operations the AI-written UI must never reach: they take a server address
   and make the app contact it (a rogue UI could use that to send note text anywhere, defeating the CSP)

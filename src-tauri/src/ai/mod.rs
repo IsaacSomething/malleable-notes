@@ -256,15 +256,12 @@ pub struct AiSettings {
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    // The API keys are written owner-only from the moment the file exists.
+    if path.file_name().is_some_and(|n| n == "secrets.toml") {
+        return crate::config::write_private(path, text);
+    }
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if path.file_name().is_some_and(|n| n == "secrets.toml") {
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-    }
     std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
 }
 

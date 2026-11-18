@@ -291,11 +291,14 @@ impl Config {
     }
 }
 
-/// Read the MCP bearer token, creating a random one on first use.
+/// Read the MCP token (both transports ask for it), creating a random one on first use.
+/// It is written so that only the user can read it, and a file from an older version that
+/// others could read is tightened when it is read.
 pub fn load_or_create_token(path: &Path) -> Result<String> {
     if let Ok(t) = std::fs::read_to_string(path) {
         let t = t.trim().to_string();
         if t.len() >= 32 {
+            make_private(path);
             return Ok(t);
         }
     }
@@ -304,13 +307,86 @@ pub fn load_or_create_token(path: &Path) -> Result<String> {
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    std::fs::write(path, &token).with_context(|| format!("writing {}", path.display()))?;
+    write_private(path, &token)?;
     Ok(token)
+}
+
+/// Write a file that only its owner may read: the MCP token, the API keys. On Unix it is
+/// mode 0600 from the moment it exists (written to a temporary file made with that mode,
+/// then moved into place, so there is never a moment when others could read it, and a
+/// crash never leaves half a file). On Windows a file takes its folder's permissions; the
+/// app's home is in the user's profile by default, which other users can't open.
+pub fn write_private(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    // A leftover from a crash may have been made with other permissions.
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    drop(file);
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// Take away everyone else's access to an existing file (Unix; see [`write_private`] for Windows).
+fn make_private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.permissions().mode() & 0o077 != 0 {
+                if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+                    tracing::warn!("could not make {} private: {e}", path.display());
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_token_is_made_once_and_kept_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp-token");
+        let first = load_or_create_token(&path).unwrap();
+        assert_eq!(first.len(), 64);
+        assert_eq!(load_or_create_token(&path).unwrap(), first, "the same token on every start");
+        assert!(!dir.path().join("mcp-token.tmp").exists(), "no temporary file left behind");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            // A token file from an older version, readable by others, is tightened.
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(load_or_create_token(&path).unwrap(), first);
+            assert_eq!(mode(&path), 0o600);
+        }
+    }
+
+    #[test]
+    fn a_private_write_replaces_the_file_and_survives_a_leftover() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.toml");
+        std::fs::write(dir.path().join("secrets.tmp"), "half a file from a crash").unwrap();
+        write_private(&path, "a = 1").unwrap();
+        write_private(&path, "a = 2").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a = 2");
+        assert!(!dir.path().join("secrets.tmp").exists());
+    }
 
     #[test]
     fn round_trips_and_fills_presets() {

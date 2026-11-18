@@ -25,6 +25,7 @@ use tauri::{
 
 use crate::acp::options::OptionView;
 use crate::acp::{AgentHub, Status, BAR};
+use crate::ai::chat::Image;
 
 /// Panel widths are CSS pixels (logical), so they look the same on every display.
 const DEFAULT_WIDTH: f64 = 360.0;
@@ -186,6 +187,10 @@ fn ensure_panel(app: &AppHandle) -> Result<Webview> {
     let look = crate::appearance::current(app);
     let mut builder = WebviewBuilder::new(BAR, WebviewUrl::App("command-bar.html".into()))
         .initialization_script(crate::appearance::script(look))
+        // Images are dropped on the panel to send them to the AI. Tauri's own drop handler would
+        // take the drop away from the page on Windows (it replaces WebView2's), so the page
+        // handles drops itself, and refuses every drop that isn't an image it can attach.
+        .disable_drag_drop_handler()
         .on_new_window(|url, _| {
             tracing::warn!("blocked new window for {url}");
             tauri::webview::NewWindowResponse::Deny
@@ -286,7 +291,7 @@ pub fn show(app: &AppHandle) -> Result<()> {
 }
 
 /// Whether the panel is (or is sliding) open.
-fn is_open(app: &AppHandle) -> bool {
+pub fn is_open(app: &AppHandle) -> bool {
     app.try_state::<Dock>().is_some_and(|d| d.0.lock().unwrap().open)
 }
 
@@ -345,9 +350,11 @@ pub async fn command_bar_take_prefill(slot: State<'_, PendingPrefill>) -> Result
     Ok(slot.0.lock().unwrap().take())
 }
 
+/// Send a request. `images` are what the user pasted or dropped on the panel (base64, already
+/// scaled down by the panel); an older panel page sends none.
 #[tauri::command]
-pub async fn acp_prompt(hub: Hub<'_>, text: String) -> Result<(), String> {
-    hub.inner().prompt(text).map_err(|e| format!("{e:#}"))
+pub async fn acp_prompt(hub: Hub<'_>, text: String, images: Option<Vec<Image>>) -> Result<(), String> {
+    hub.inner().prompt(text, images.unwrap_or_default()).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -364,7 +371,7 @@ pub async fn acp_new_session(hub: Hub<'_>) -> Result<(), String> {
 }
 
 /// The model and thinking-level pickers of the running session (empty until it is up).
-/// The panel asks when it loads and whenever it is shown; changes arrive as `acp:options`.
+/// The panel asks when it loads and whenever it is shown; changes arrive as its `options` event.
 #[tauri::command]
 pub async fn acp_options(hub: Hub<'_>) -> Result<Vec<OptionView>, String> {
     Ok(hub.options())
@@ -389,6 +396,15 @@ pub async fn acp_permission_respond(
 #[tauri::command]
 pub async fn acp_status(hub: Hub<'_>) -> Result<Status, String> {
     Ok(hub.status())
+}
+
+/// The start of the agent's event names (`acp:<key>:`), which change every time the app
+/// starts. The panel listens for it followed by `update`, `status`, `permission`, `notice`,
+/// `done` and `options`. Only the panel's capability grants this command: the notes page
+/// shares the window, and Tauri would hand it any event it knows the name of.
+#[tauri::command]
+pub async fn acp_subscribe(hub: Hub<'_>) -> Result<String, String> {
+    Ok(hub.event_prefix().to_string())
 }
 
 #[cfg(test)]
