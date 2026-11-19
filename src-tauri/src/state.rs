@@ -75,6 +75,20 @@ impl AppState {
         true
     }
 
+    /// Run `work` (database, git and file operations) on the blocking pool. An `async` function that
+    /// did this itself would hold one of the async runtime's few workers while it waited for the
+    /// disk or a lock, and that runtime also streams the AI's replies, reloads the page and serves
+    /// the MCP connections.
+    pub async fn blocking<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&AppState) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let state = self.clone();
+        tauri::async_runtime::spawn_blocking(move || work(&state))
+            .await
+            .map_err(|e| anyhow::anyhow!("the task did not finish: {e}"))?
+    }
+
     fn changed(&self) {
         self.reload.request();
         (self.on_ui_change)();
@@ -152,7 +166,7 @@ impl AppState {
     /// Write a file, commit it with `summary`, reload and report what the
     /// reloaded page logged.
     pub async fn write_file(
-        &self,
+        self: &Arc<Self>,
         rel: &str,
         content: &str,
         summary: &str,
@@ -160,27 +174,42 @@ impl AppState {
     ) -> Result<String> {
         let norm = Self::check_writable(rel, content)?;
         let after = Instant::now();
-        let commit = self.snapshots.with_lock(|s| {
-            let path = jail::resolve(self.ui_dir(), &norm)?;
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&path, content)?;
-            s.commit_agent_locked(summary, session)
-        })?;
+        let (path, content, summary, session) =
+            (norm.clone(), content.to_string(), summary.to_string(), session.to_string());
+        let commit = self
+            .blocking(move |state| {
+                let commit = state.snapshots.with_lock(|s| {
+                    let path = jail::resolve(state.ui_dir(), &path)?;
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(&path, &content)?;
+                    s.commit_agent_locked(&summary, &session)
+                })?;
+                if commit.is_some() {
+                    state.changed();
+                }
+                Ok(commit)
+            })
+            .await?;
         let Some(oid) = commit else {
             return Ok(format!("No changes: {norm} already had this content."));
         };
-        self.changed();
         let settled = self.reload.await_settled(after).await;
         let mut out = describe(&format!("Wrote {norm}"), &oid.to_string(), &settled);
-        out.push_str(&nudges::render(&nudges::check(self.ui_dir(), &norm)));
+        out.push_str(&self.nudges_for(&norm).await?);
         Ok(out)
+    }
+
+    /// What the guidelines have to say about a file that was just changed (see `nudges`).
+    async fn nudges_for(self: &Arc<Self>, norm: &str) -> Result<String> {
+        let norm = norm.to_string();
+        self.blocking(move |state| Ok(nudges::render(&nudges::check(state.ui_dir(), &norm)))).await
     }
 
     /// Replace exactly one occurrence of `search` with `replace`.
     pub async fn patch_file(
-        &self,
+        self: &Arc<Self>,
         rel: &str,
         search: &str,
         replace: &str,
@@ -190,47 +219,53 @@ impl AppState {
         if search.is_empty() {
             bail!("search must not be empty");
         }
-        let current = self.read_file(rel)?;
+        let path = rel.to_string();
+        let current = self.blocking(move |state| state.read_file(&path)).await?;
         let updated = apply_patch(&current, search, replace)
             .map_err(|why| anyhow::anyhow!("{why} in {rel}"))?;
         self.write_file(rel, &updated, summary, session).await
     }
 
-    pub async fn delete_file(&self, rel: &str, session: &str) -> Result<String> {
+    pub async fn delete_file(self: &Arc<Self>, rel: &str, session: &str) -> Result<String> {
         let norm = jail::normalize(rel)?;
         if PROTECTED.iter().any(|p| p.eq_ignore_ascii_case(&norm)) {
             bail!("{norm} is required by the app and cannot be deleted (rewrite it instead)");
         }
         let after = Instant::now();
-        let commit = self.snapshots.with_lock(|s| {
-            let path = jail::resolve(self.ui_dir(), &norm)?;
-            if !path.is_file() {
-                bail!("{norm} does not exist or is not a file");
-            }
-            std::fs::remove_file(&path)?;
-            // Don't leave empty folders behind (git doesn't track them, and a
-            // leftover `features/<name>/` would look like a live feature).
-            let mut dir = path.parent().map(Path::to_path_buf);
-            for _ in 0..norm.matches('/').count() {
-                let Some(d) = dir else { break };
-                if std::fs::remove_dir(&d).is_err() {
-                    break; // not empty
-                }
-                dir = d.parent().map(Path::to_path_buf);
-            }
-            s.commit_agent_locked(&format!("Delete {norm}"), session)
-        })?;
-        let oid = commit.map(|o| o.to_string()).unwrap_or_default();
-        self.changed();
+        let (name, session) = (norm.clone(), session.to_string());
+        let oid = self
+            .blocking(move |state| {
+                let commit = state.snapshots.with_lock(|s| {
+                    let path = jail::resolve(state.ui_dir(), &name)?;
+                    if !path.is_file() {
+                        bail!("{name} does not exist or is not a file");
+                    }
+                    std::fs::remove_file(&path)?;
+                    // Don't leave empty folders behind (git doesn't track them, and a
+                    // leftover `features/<name>/` would look like a live feature).
+                    let mut dir = path.parent().map(Path::to_path_buf);
+                    for _ in 0..name.matches('/').count() {
+                        let Some(d) = dir else { break };
+                        if std::fs::remove_dir(&d).is_err() {
+                            break; // not empty
+                        }
+                        dir = d.parent().map(Path::to_path_buf);
+                    }
+                    s.commit_agent_locked(&format!("Delete {name}"), &session)
+                })?;
+                state.changed();
+                Ok(commit.map(|o| o.to_string()).unwrap_or_default())
+            })
+            .await?;
         let settled = self.reload.await_settled(after).await;
         let mut out = describe(&format!("Deleted {norm}"), &oid, &settled);
-        out.push_str(&nudges::render(&nudges::check(self.ui_dir(), &norm)));
+        out.push_str(&self.nudges_for(&norm).await?);
         Ok(out)
     }
 
-    pub async fn revert_and_settle(&self, steps: usize) -> Result<String> {
+    pub async fn revert_and_settle(self: &Arc<Self>, steps: usize) -> Result<String> {
         let after = Instant::now();
-        let info = self.revert(steps)?;
+        let info = self.blocking(move |state| state.revert(steps)).await?;
         let settled = self.reload.await_settled(after).await;
         Ok(describe(
             &format!("Reverted {steps} step(s); now at \"{}\"", info.summary),

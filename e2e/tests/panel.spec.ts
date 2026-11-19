@@ -24,6 +24,45 @@ test.describe('AI panel, with no AI connected', () => {
     expect(await app.dockWidth()).toBeGreaterThanOrEqual(280);
   });
 
+  test('the text box grows with what is typed and shows a scroll bar only when it has stopped growing', async ({ app }) => {
+    const panel = await app.openPanel();
+    const input = panel.locator('#input');
+    /** Its height, whether it has to scroll, and whether a scroll bar is allowed to show. */
+    const shape = () =>
+      input.evaluate((el: HTMLTextAreaElement) => ({
+        height: el.offsetHeight,
+        scrolls: el.scrollHeight > el.clientHeight,
+        overflowY: getComputedStyle(el).overflowY,
+      }));
+
+    // Empty, one line, and two lines (the second typed, or the first wrapping): never a scroll bar.
+    const empty = await shape();
+    expect(empty.scrolls).toBe(false);
+    const wrapping = 'a line long enough that it wraps onto a second line in a narrow panel, but not a third';
+    for (const text of ['one line', 'one line\nand a second', wrapping]) {
+      await input.fill(text);
+      expect(await shape(), JSON.stringify(text)).toMatchObject({ scrolls: false });
+      expect((await shape()).overflowY).not.toBe('scroll');
+    }
+
+    // More lines make it taller...
+    await input.fill('1\n2\n3\n4');
+    const four = await shape();
+    expect(four.height).toBeGreaterThan(empty.height);
+    expect(four.scrolls).toBe(false);
+
+    // ...up to a limit, after which it scrolls instead.
+    await input.fill(Array.from({ length: 40 }, (_, i) => String(i)).join('\n'));
+    const many = await shape();
+    expect(many.height).toBeLessThanOrEqual(200);
+    expect(many.scrolls).toBe(true);
+    expect(many.overflowY).toBe('auto');
+
+    // And back to nothing once it is sent or cleared.
+    await input.fill('');
+    expect(await shape()).toMatchObject({ height: empty.height, scrolls: false });
+  });
+
   test('the status bar AI item opens the panel, and closes it again', async ({ app, ui }) => {
     await ui.locator('.sb-ai').click();
     await app.panel();

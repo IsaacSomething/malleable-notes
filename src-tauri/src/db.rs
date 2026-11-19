@@ -4,11 +4,11 @@
 //! `items.meta`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension, Row};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -58,7 +58,11 @@ END;
 CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN
     INSERT INTO items_fts(items_fts, rowid, title, body) VALUES ('delete', old.rid, old.title, old.body);
 END;
-CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE OF title, body ON items BEGIN
+-- `UPDATE OF` fires for every update that lists the columns, changed or not, so pinning or
+-- moving a note would index its whole text again; the WHEN keeps it to real changes.
+-- (Earlier versions made this trigger without the WHEN: `init` replaces that one.)
+CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE OF title, body ON items
+WHEN old.title IS NOT new.title OR old.body IS NOT new.body BEGIN
     INSERT INTO items_fts(items_fts, rowid, title, body) VALUES ('delete', old.rid, old.title, old.body);
     INSERT INTO items_fts(rowid, title, body) VALUES (new.rid, new.title, new.body);
 END;
@@ -163,6 +167,9 @@ impl Default for ListFilter {
 
 pub struct Db {
     conn: Mutex<Connection>,
+    /// The database file (`None` for an in-memory one), so a long read can use a connection of
+    /// its own instead of holding up `conn`. See [`Db::reader`].
+    path: Option<PathBuf>,
 }
 
 fn now() -> String {
@@ -197,22 +204,48 @@ fn valid_ident(s: &str, max: usize) -> bool {
 impl Db {
     pub fn open(path: &Path) -> DbResult<Self> {
         let conn = Connection::open(path)?;
-        Self::init(conn)
+        Self::init(conn, Some(path.to_path_buf()))
     }
 
     pub fn open_in_memory() -> DbResult<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> DbResult<Self> {
+    fn init(conn: Connection, path: Option<PathBuf>) -> DbResult<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // A database made before the update trigger had its WHEN clause: drop that one so the
+        // schema below makes the new one. Only then, so nothing is rewritten on every start.
+        let old_trigger: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'items_au' AND sql NOT LIKE '%WHEN%'",
+            [],
+            |r| r.get(0),
+        )?;
+        if old_trigger > 0 {
+            conn.execute_batch("DROP TRIGGER items_au")?;
+        }
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            path,
         })
+    }
+
+    /// A read-only connection of its own, for work that reads the whole database (backups,
+    /// export). The notes are in write-ahead mode, where a reader never holds up the writer, so
+    /// the app stays responsive however long this takes; going through `conn` instead would
+    /// make every other operation wait for it. `None` for an in-memory database, which has no
+    /// file to open a second time (callers then use `conn`).
+    fn reader(&self) -> DbResult<Option<Connection>> {
+        let Some(path) = &self.path else { return Ok(None) };
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Some(conn))
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -413,20 +446,30 @@ impl Db {
 
     /// Every item of every kind, archived or not, oldest first (for export).
     pub fn all_items(&self) -> DbResult<Vec<Item>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {ITEM_COLS} FROM items ORDER BY created_at ASC, rid ASC"
-        ))?;
-        let rows = stmt.query_map([], row_to_item)?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        fn read(conn: &Connection) -> DbResult<Vec<Item>> {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {ITEM_COLS} FROM items ORDER BY created_at ASC, rid ASC"
+            ))?;
+            let rows = stmt.query_map([], row_to_item)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        }
+        match self.reader()? {
+            Some(conn) => read(&conn),
+            None => read(&self.conn()),
+        }
     }
 
     /// Write a compact, consistent copy of the whole database to `dest`, which must not exist
-    /// yet. Safe while the app is running: it reads one snapshot, and changes made meanwhile
-    /// wait for it.
+    /// yet. Safe while the app is running: it reads one snapshot on a connection of its own, and
+    /// notes keep being saved and searched meanwhile (they are not in the copy if made after it
+    /// started).
     pub fn backup_to(&self, dest: &Path) -> DbResult<()> {
         let dest = dest.to_string_lossy().into_owned();
-        self.conn().execute("VACUUM INTO ?1", [dest])?;
+        match self.reader()? {
+            // VACUUM INTO only writes the new file, so a read-only connection may run it.
+            Some(conn) => conn.execute("VACUUM INTO ?1", [dest])?,
+            None => self.conn().execute("VACUUM INTO ?1", [dest])?,
+        };
         Ok(())
     }
 
@@ -649,6 +692,63 @@ mod tests {
         }
     }
 
+    /// What the search index holds, as bytes: it changes whenever anything is (re)indexed.
+    fn index_state(db: &Db) -> Vec<(i64, Vec<u8>)> {
+        let conn = db.conn();
+        let mut stmt = conn.prepare("SELECT id, block FROM items_fts_data ORDER BY id").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect()
+    }
+
+    #[test]
+    fn a_change_that_is_not_to_the_text_does_not_reindex_it() {
+        let db = Db::open_in_memory().unwrap();
+        let first = db.upsert(note("Groceries", "milk and eggs")).unwrap();
+        let before = index_state(&db);
+
+        // Pinning, archiving and moving change no text.
+        let id = Some(first.id.clone());
+        db.upsert(ItemUpsertInput { id: id.clone(), pinned: Some(true), ..Default::default() }).unwrap();
+        db.upsert(ItemUpsertInput { id: id.clone(), archived: Some(true), position: Some(9.0), ..Default::default() })
+            .unwrap();
+        // A whole item passed back as it was is no change either.
+        db.upsert(ItemUpsertInput { id: id.clone(), ..note("Groceries", "milk and eggs") }).unwrap();
+        assert_eq!(index_state(&db), before, "the text was indexed again though it did not change");
+
+        // Changed text is indexed: the new words are found and the old ones are gone.
+        db.upsert(ItemUpsertInput { id, body: Some("bread and jam".into()), archived: Some(false), ..Default::default() })
+            .unwrap();
+        assert_ne!(index_state(&db), before);
+        assert_eq!(db.search("bread").unwrap().len(), 1);
+        assert!(db.search("milk").unwrap().is_empty());
+        assert_eq!(db.search("groceries").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_database_from_before_the_fix_gets_the_new_trigger() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        let id = {
+            let db = Db::open(&path).unwrap();
+            let id = db.upsert(note("Groceries", "milk and eggs")).unwrap().id;
+            // Put the trigger back the way earlier versions made it.
+            let conn = db.conn();
+            conn.execute_batch(
+                "DROP TRIGGER items_au;
+                 CREATE TRIGGER items_au AFTER UPDATE OF title, body ON items BEGIN
+                     INSERT INTO items_fts(items_fts, rowid, title, body) VALUES ('delete', old.rid, old.title, old.body);
+                     INSERT INTO items_fts(rowid, title, body) VALUES (new.rid, new.title, new.body);
+                 END;",
+            )
+            .unwrap();
+            id
+        };
+        let db = Db::open(&path).unwrap();
+        let before = index_state(&db);
+        db.upsert(ItemUpsertInput { id: Some(id), pinned: Some(true), ..Default::default() }).unwrap();
+        assert_eq!(index_state(&db), before);
+        assert_eq!(db.search("milk").unwrap().len(), 1);
+    }
+
     #[test]
     fn crud_and_partial_update() {
         let db = Db::open_in_memory().unwrap();
@@ -786,6 +886,32 @@ mod tests {
         assert_eq!(shape["samples"][0]["meta"]["priority"], "<number>");
         let hidden = db.inspect_shape(false).unwrap();
         assert!(hidden["meta_keys"]["status"].get("values").is_none());
+    }
+
+    #[test]
+    fn a_backup_and_an_export_do_not_wait_for_the_notes_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Db::open(&dir.path().join("n.db")).unwrap());
+        db.upsert(note("kept", "text")).unwrap(); // still in the write-ahead log, not the main file
+        let copy = dir.path().join("copy.db");
+
+        // The notes connection is busy, as it is during any other long operation.
+        let busy = db.conn();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = db.clone();
+        let target = copy.clone();
+        std::thread::spawn(move || {
+            let made = worker.backup_to(&target).and_then(|()| worker.all_items().map(|items| items.len()));
+            let _ = tx.send(made.map_err(|e| e.to_string()));
+        });
+        let exported = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the backup and export waited for the notes connection")
+            .expect("the backup and export failed");
+        drop(busy);
+
+        assert_eq!(exported, 1);
+        assert_eq!(Db::open(&copy).unwrap().count().unwrap(), 1, "the copy has the note");
     }
 
     #[test]

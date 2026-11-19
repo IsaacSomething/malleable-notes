@@ -9,6 +9,7 @@ test.describe('Window, menus and UI history', () => {
   test('Help, About opens the About screen, and Back returns to the notes', async ({ app, ui }) => {
     test.skip(!windows, 'the in-window title bar is Windows only');
     await ui.keyboard.press('Alt+h'); // Help, with "Welcome Tour…" focused
+    await ui.keyboard.press('ArrowDown'); // "App Size and Usage…"
     await ui.keyboard.press('ArrowDown'); // "About Malleable Notes"
     await ui.keyboard.press('Enter');
     await expect(ui).toHaveURL(/onboarding\.html/);
@@ -31,17 +32,54 @@ test.describe('Window, menus and UI history', () => {
 
   test('a theme can be picked from the UI menu with the keyboard', async ({ ui }) => {
     test.skip(!windows, 'the in-window title bar is Windows only');
-    test.fail(
-      true,
-      'Known bug (titlebar.js): the rows of the Theme and Restore Version submenus have no tabIndex, so focus never ' +
-        'enters them, and ArrowDown inside a submenu jumps back to the top-level items. Remove this line once fixed.',
-    );
     // UI menu, down to Theme, into it: "Light" is the first theme that can be picked.
     await ui.keyboard.press('Alt+u');
     for (let i = 0; i < 4; i++) await ui.keyboard.press('ArrowDown');
     await ui.keyboard.press('ArrowRight');
     await ui.keyboard.press('Enter');
     await expect(ui.locator('html')).toHaveAttribute('data-appearance', 'light', { timeout: 3_000 });
+  });
+
+  test('inside a submenu the arrow keys stay in it, and Left and Escape go back one level', async ({ ui }) => {
+    test.skip(!windows, 'the in-window title bar is Windows only');
+    const html = ui.locator('html');
+    /** Open the UI menu and go down to its Theme row. */
+    const toTheme = async () => {
+      await ui.keyboard.press('Alt+u');
+      for (let i = 0; i < 4; i++) await ui.keyboard.press('ArrowDown');
+    };
+
+    // Down moves to the next theme (it used to jump back to the top of the menu).
+    await toTheme();
+    await ui.keyboard.press('ArrowRight'); // Light
+    await ui.keyboard.press('ArrowDown'); // Dark
+    await ui.keyboard.press('Enter');
+    await expect(html).toHaveAttribute('data-appearance', 'dark', { timeout: 3_000 });
+
+    // Left goes back to the Theme row, and Right goes in again at the first theme that can be picked.
+    await toTheme();
+    await ui.keyboard.press('ArrowRight');
+    await ui.keyboard.press('ArrowDown'); // Reading (Dark is the one in use, so it is skipped)
+    await ui.keyboard.press('ArrowLeft');
+    await ui.keyboard.press('ArrowRight'); // Light again
+    await ui.keyboard.press('Enter');
+    await expect(html).toHaveAttribute('data-appearance', 'light', { timeout: 3_000 });
+
+    // Escape closes the submenu first and leaves the menu open: Right still goes in.
+    await toTheme();
+    await ui.keyboard.press('ArrowRight');
+    await ui.keyboard.press('Escape');
+    await ui.keyboard.press('ArrowRight'); // Dark (Light is the one in use)
+    await ui.keyboard.press('Enter');
+    await expect(html).toHaveAttribute('data-appearance', 'dark', { timeout: 3_000 });
+
+    // Escape on the menu itself closes it, so Enter picks nothing.
+    await toTheme();
+    await ui.keyboard.press('Escape');
+    await ui.keyboard.press('ArrowRight');
+    await ui.keyboard.press('Enter');
+    await new Promise((r) => setTimeout(r, 500));
+    await expect(html).toHaveAttribute('data-appearance', 'dark');
   });
 
   test('a UI file changed on disk reloads the app, and Ctrl+Shift+Z undoes it', async ({ app, ui }) => {

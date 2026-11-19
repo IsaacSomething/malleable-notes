@@ -189,7 +189,14 @@ features/<name>/        one folder per feature: its script and its stylesheet
   It shows the AI's state (a dot plus "Claude Code · ready / working… / error", or "No AI connected";
   click it to open the AI panel), the last change an AI made to the UI with an **Undo** link, and the
   note count. It reads `window.appStatus`, a read-only SDK the core injects next to `notesApi`; it exposes
-  only the AI's display name and state and the app's name, never an address or key.
+  only the AI's display name and state, the app's name, and (`appStatus.usage()`) the app's sizes and
+  counts, never an address, path or key.
+* **App size and usage.** **Help, App Size and Usage…** opens a screen with how much memory and processor
+  the app is using (the app, its web views and the AI helper program) and how much space it takes on disk
+  (interface files and their history, the notes database, backups, exports, the web view's cache, the
+  program files). It measures again every 2 seconds while open, and Refresh measures the disk again.
+  Memory is read on Windows only; sizes are of the files themselves, so they read lower than Explorer's
+  "Size on disk".
 * **Map file.** Agents are told (server instructions, guidelines and the first prompt) to read
   `FEATURES.md` first and update it with every change.
 * **Housekeeping nudges.** Every `ui_write_file` / `ui_patch_file` / `ui_delete_file` result may end with
@@ -234,7 +241,8 @@ these:
 - **Daily backup.** At startup, and then hourly while the app is open, the core makes sure today's
   copy of the database exists in `<data folder>/backups/notes-YYYY-MM-DD.db` and keeps the newest 7.
   A database with no notes is never backed up, so an empty copy cannot push out good ones. The
-  copy is made with SQLite's `VACUUM INTO`, which is consistent while the app is running.
+  copy is made with SQLite's `VACUUM INTO` on a read-only connection of its own, so it is
+  consistent while the app is running and never holds up saving or searching notes.
   **To restore one:** quit the app, delete `notes.db` (and `notes.db-wal` / `notes.db-shm` if present)
   in the data folder, and copy the backup there as `notes.db`.
 - **File → Export Notes** writes `<data folder>/exports/notes-<date-time>/` and opens it: `items.json`

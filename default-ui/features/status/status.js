@@ -2,7 +2,7 @@
 // change an AI made to this interface (with Undo), and what the notes feature
 // reports (the open note's word count and last-edited time, and the note count). The
 // AI and UI facts come from window.appStatus (the core); the notes facts come from
-// the `notes:status` event. See FEATURES.md.
+// the `notes:status` event. Undo asks first (a confirm dialog). See FEATURES.md.
 
 (() => {
   // The notes feature may announce before this one starts, so listen right away.
@@ -23,7 +23,7 @@
           <span class="sb-item sb-change" :title="change.summary">
             <span class="sb-clip" x-text="change.summary"></span>
             <span x-text="ago(change.time)"></span>
-            <button class="sb-link" title="Undo this change (Ctrl+Shift+Z)" @click="undo()">Undo</button>
+            <button class="sb-link" title="Undo this change (Ctrl+Shift+Z)" @click="askUndo()">Undo</button>
           </span>
         </template>
         <span class="sb-spacer"></span>
@@ -36,6 +36,17 @@
         <template x-if="notes">
           <span class="sb-item" x-text="notesLabel"></span>
         </template>
+        <dialog class="sb-confirm" x-ref="confirm" aria-labelledby="sb-confirm-title" @click="$event.target === $refs.confirm && closeUndo()" @close="asked = null">
+          <div class="sb-confirm-body">
+            <h2 id="sb-confirm-title">Undo this change?</h2>
+            <p class="sb-confirm-what" x-text="asked"></p>
+            <p class="sb-confirm-note">The interface goes back to how it was before this change. Your notes are not touched.</p>
+            <div class="sb-confirm-actions">
+              <button class="sb-btn" autofocus @click="closeUndo()">Cancel</button>
+              <button class="sb-btn primary" @click="undo()">Undo</button>
+            </div>
+          </div>
+        </dialog>
       </div>`,
   });
 
@@ -45,6 +56,7 @@
       change: null,
       notes: latestNotes,
       now: Date.now(),
+      asked: null, // the change the confirm dialog is about, while it is open
 
       init() {
         const stop = window.appStatus?.onChange((s) => {
@@ -52,6 +64,8 @@
           this.change = s.last_ui_change;
         });
         window.addEventListener('notes:status', (e) => (this.notes = e.detail));
+        // A newer change replaced the one being asked about: don't let a click undo something else.
+        this.$watch('change', (c) => this.asked !== null && c?.summary !== this.asked && this.closeUndo());
         const timer = setInterval(() => (this.now = Date.now()), 30000); // keeps "3 min ago" fresh
         window.addEventListener('pagehide', () => {
           stop?.();
@@ -91,7 +105,20 @@
         return hours < 24 ? `${hours} h ago` : `${Math.round(hours / 24)} d ago`;
       },
 
+      // The Undo link only asks: going back to the version before cannot itself be undone from here.
+      askUndo() {
+        if (!this.change) return;
+        this.asked = this.change.summary;
+        this.$refs.confirm.showModal();
+      },
+
+      closeUndo() {
+        if (this.$refs.confirm.open) this.$refs.confirm.close();
+        this.asked = null;
+      },
+
       async undo() {
+        this.closeUndo();
         try {
           await notesApi.revert(1); // the page reloads on its own
         } catch (err) {

@@ -9,11 +9,14 @@ export interface Options {
   firstRun: boolean;
   /** `mock-vision` (can see images), `mock-text` (can't), or null for no AI. */
   aiModel: string | null;
+  /** Connect the mock command-line AI (support/mock-agent.js) instead: it ignores Stop, or obeys it. */
+  cliAgent: 'stubborn' | 'polite' | null;
 }
 
 export const test = base.extend<Options & { mock: MockOllama; app: App; ui: Page }>({
   firstRun: [false, { option: true }],
   aiModel: [null, { option: true }],
+  cliAgent: [null, { option: true }],
 
   mock: async ({}, use) => {
     const mock = new MockOllama([{ name: 'mock-vision', vision: true }, { name: 'mock-text' }]);
@@ -22,15 +25,24 @@ export const test = base.extend<Options & { mock: MockOllama; app: App; ui: Page
     await mock.stop();
   },
 
-  app: async ({ firstRun, aiModel, mock }, use, testInfo) => {
-    const app = await App.launch({ firstRun, ai: aiModel ? { baseUrl: mock.baseUrl, model: aiModel } : undefined });
+  app: async ({ firstRun, aiModel, cliAgent, mock }, use, testInfo) => {
+    const app = await App.launch({
+      firstRun,
+      ai: aiModel ? { baseUrl: mock.baseUrl, model: aiModel } : undefined,
+      cliAgent: cliAgent ? { mode: cliAgent } : undefined,
+    });
     try {
       await use(app);
     } finally {
       // What the window looked like at the end: in the HTML report and in UI mode's Attachments.
-      const shot = await app.main().screenshot({ timeout: 5_000 }).catch(() => null);
+      // (A test may have quit the app, so there may be no window left to look at.)
+      const shot = await Promise.resolve()
+        .then(() => app.main().screenshot({ timeout: 5_000 }))
+        .catch(() => null);
       if (shot) await testInfo.attach('main window', { body: shot, contentType: 'image/png' });
-      const panelOpen = await app.dockWidth().then((w) => w > 0, () => false);
+      const panelOpen = await Promise.resolve()
+        .then(() => app.dockWidth())
+        .then((w) => w > 0, () => false);
       const panel = app.context.pages().find((p) => p.url().includes('command-bar'));
       if (panel && panelOpen) {
         const shot = await panel.screenshot({ timeout: 5_000 }).catch(() => null);

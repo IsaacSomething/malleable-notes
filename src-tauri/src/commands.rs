@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, State, Webview, Window};
+use tauri::{AppHandle, Manager, State, Webview, Window};
 
 use crate::acp::{AgentHub, Status};
 use crate::db::{Item, ItemUpsertInput, ListFilter};
 use crate::snapshot::CommitInfo;
 use crate::state::AppState;
+use crate::usage::{self, DiskCache, Usage};
 
 type S<'a> = State<'a, Arc<AppState>>;
 
@@ -18,29 +19,38 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Run database, git and file work on the blocking pool instead of on an async worker (see
+/// `AppState::blocking`).
+async fn blocking<T: Send + 'static>(
+    state: S<'_>,
+    work: impl FnOnce(&AppState) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    state.inner().blocking(work).await.map_err(err)
+}
+
 #[tauri::command]
 pub async fn items_list(state: S<'_>, filter: Option<ListFilter>) -> Result<Vec<Item>, String> {
-    state.db.list(&filter.unwrap_or_default()).map_err(err)
+    blocking(state, move |s| Ok(s.db.list(&filter.unwrap_or_default())?)).await
 }
 
 #[tauri::command]
 pub async fn items_get(state: S<'_>, id: String) -> Result<Option<Item>, String> {
-    state.db.get(&id).map_err(err)
+    blocking(state, move |s| Ok(s.db.get(&id)?)).await
 }
 
 #[tauri::command]
 pub async fn items_upsert(state: S<'_>, item: ItemUpsertInput) -> Result<Item, String> {
-    state.db.upsert(item).map_err(err)
+    blocking(state, move |s| Ok(s.db.upsert(item)?)).await
 }
 
 #[tauri::command]
 pub async fn items_delete(state: S<'_>, id: String) -> Result<bool, String> {
-    state.db.delete(&id).map_err(err)
+    blocking(state, move |s| Ok(s.db.delete(&id)?)).await
 }
 
 #[tauri::command]
 pub async fn items_search(state: S<'_>, query: String) -> Result<Vec<Item>, String> {
-    state.db.search(&query).map_err(err)
+    blocking(state, move |s| Ok(s.db.search(&query)?)).await
 }
 
 #[tauri::command]
@@ -48,12 +58,12 @@ pub async fn ui_revert(state: S<'_>, steps: Option<usize>) -> Result<Option<Comm
     if !state.throttle("revert", Duration::from_millis(400)) {
         return Ok(None);
     }
-    state.revert(steps.unwrap_or(1)).map(Some).map_err(err)
+    blocking(state, move |s| s.revert(steps.unwrap_or(1)).map(Some)).await
 }
 
 #[tauri::command]
 pub async fn ui_reset_default(state: S<'_>) -> Result<(), String> {
-    state.reset_to_default().map_err(err)
+    blocking(state, |s| s.reset_to_default()).await
 }
 
 #[tauri::command]
@@ -105,14 +115,34 @@ pub struct AppStatus {
 }
 
 fn last_ui_change(state: &AppState) -> Option<UiChange> {
-    let newest = state.snapshots.history(1).ok()?.into_iter().next()?;
+    // Remembered by `Snapshots` until the history changes, so this poll (the status bar asks every
+    // second or two) does not open the repository each time.
+    let newest = state.snapshots.newest().ok()??;
     let summary = newest.summary.strip_prefix("[agent] ")?.trim().to_string();
     (!summary.is_empty()).then_some(UiChange { summary, time: newest.time })
 }
 
 #[tauri::command]
 pub async fn app_status(state: S<'_>, hub: State<'_, Arc<AgentHub>>) -> Result<AppStatus, String> {
-    Ok(AppStatus { ai: hub.status(), last_ui_change: last_ui_change(&state), app_name: state.ai.app_name() })
+    let ai = hub.status();
+    blocking(state, move |s| Ok(AppStatus { ai, last_ui_change: last_ui_change(s), app_name: s.ai.app_name() })).await
+}
+
+/// How big the app has become and what it takes to run, for an interface that wants to show it
+/// (`appStatus.usage()`; the app's own screen is Help, App Size and Usage…). Read-only, and nothing secret or private to the machine: sizes, counts and
+/// the memory of the app's own processes, never a path. The disk part is kept for 30 seconds (the
+/// history folder is the slow part to add up); `refresh` works it out again.
+#[tauri::command]
+pub async fn app_usage(
+    app: AppHandle,
+    state: S<'_>,
+    cache: State<'_, Arc<DiskCache>>,
+    refresh: Option<bool>,
+) -> Result<Usage, String> {
+    let dir = app.path().app_local_data_dir().ok();
+    let cache = Arc::clone(cache.inner());
+    let refresh = refresh.unwrap_or(false);
+    blocking(state, move |s| Ok(usage::collect(s, &cache, dir, refresh))).await
 }
 
 // The in-window title bar (see `titlebar.js`) lives inside the page, so the page's own
@@ -133,7 +163,7 @@ pub async fn menu_action(app: AppHandle, id: String) -> Result<(), String> {
 /// few that menu shows; the "All changes" screen reads the full list through `setup_call`.
 #[tauri::command]
 pub async fn ui_history(state: S<'_>) -> Result<Vec<CommitInfo>, String> {
-    state.snapshots.history(crate::menu::MENU_VERSIONS).map_err(err)
+    blocking(state, |s| s.snapshots.history(crate::menu::MENU_VERSIONS)).await
 }
 
 /// What the title bar's buttons and drag area ask of the window. Returns whether the

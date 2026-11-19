@@ -90,13 +90,13 @@ impl NotesMcp {
 
     #[tool(description = "List the files of the app's UI (paths relative to the UI folder, sizes and modification times).")]
     async fn ui_list_files(&self) -> Result<String, String> {
-        let files = jail::list_files(self.state.ui_dir()).map_err(e)?;
+        let files = self.state.blocking(|s| Ok(jail::list_files(s.ui_dir())?)).await.map_err(alt)?;
         serde_json::to_string_pretty(&files).map_err(e)
     }
 
     #[tool(description = "Read a UTF-8 text file from the UI folder.")]
     async fn ui_read_file(&self, Parameters(args): Parameters<PathArgs>) -> Result<String, String> {
-        self.state.read_file(&args.path).map_err(alt)
+        self.state.blocking(move |s| s.read_file(&args.path)).await.map_err(alt)
     }
 
     #[tool(description = "Create or overwrite a UI file with the given content. The change is committed to git with `summary`, the app hot-reloads, and the result reports any runtime errors from the reloaded page, which you must fix.")]
@@ -123,7 +123,7 @@ impl NotesMcp {
     #[tool(description = "List recent versions of the UI (newest first) with their commit ids and summaries.")]
     async fn ui_history(&self, Parameters(args): Parameters<HistoryArgs>) -> Result<String, String> {
         let limit = args.limit.unwrap_or(20).clamp(1, 200) as usize;
-        let history = self.state.snapshots.history(limit).map_err(alt)?;
+        let history = self.state.blocking(move |s| s.snapshots.history(limit)).await.map_err(alt)?;
         serde_json::to_string_pretty(&history).map_err(e)
     }
 
@@ -147,9 +147,9 @@ impl NotesMcp {
     async fn data_inspect_shape(&self) -> Result<String, String> {
         let shape = self
             .state
-            .db
-            .inspect_shape(self.state.config.mcp.share_enum_values)
-            .map_err(e)?;
+            .blocking(|s| Ok(s.db.inspect_shape(s.config.mcp.share_enum_values)?))
+            .await
+            .map_err(alt)?;
         serde_json::to_string_pretty(&shape).map_err(e)
     }
 }

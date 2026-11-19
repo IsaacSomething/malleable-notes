@@ -20,6 +20,7 @@
     "allow-report-ui-error",
     "allow-command-bar-toggle",    "allow-dock-width",
     "allow-app-status",
+    "allow-app-usage",
     "allow-menu-action",
     "allow-ui-history",
     "allow-window-control",

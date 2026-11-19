@@ -65,6 +65,11 @@ themes (light, dark and reading) that the user switches between, so every reques
 three (follow the styling rules). After each write, \
 fix any errors the tool result reports. Keep your replies short.";
 
+/// How long a command-line agent gets, after the user pressed Stop, to end its request. Claude
+/// and the other agents do so within a moment; one that is stuck would otherwise keep the panel
+/// waiting forever, so after this the agent is disconnected and started afresh by the next message.
+const CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// Ends the preamble (after the app's name, if the user gave it one).
 const PREAMBLE_END: &str = " The user's request follows.";
 
@@ -702,7 +707,10 @@ impl AgentHub {
             let request = PromptRequest::new(sid.clone(), blocks);
             let fut = cx.send_request(request).block_task();
             tokio::pin!(fut);
+            // Set by the first Stop: when the agent has to be done by. A second Stop gives it no more time.
+            let mut give_up_at: Option<tokio::time::Instant> = None;
             loop {
+                let deadline = give_up_at; // a copy, so the branch below doesn't borrow `give_up_at`
                 tokio::select! {
                     res = &mut fut => {
                         match res {
@@ -711,10 +719,24 @@ impl AgentHub {
                         }
                         break;
                     }
+                    // Stop was pressed and the agent still has not answered: it is not going to.
+                    // Without this the panel would wait for it forever.
+                    _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
+                        tracing::warn!("{name} did not stop within {CANCEL_GRACE:?} of being asked to; disconnecting it");
+                        self.emit("done", serde_json::json!({ "stopReason": "cancelled" }));
+                        self.emit(
+                            "notice",
+                            format!("{name} did not stop when asked, so it was disconnected. Your next message starts it again."),
+                        );
+                        // What it changed before it stopped is still one undo step.
+                        self.group_turn(base, &title).await;
+                        return Ok(());
+                    }
                     cmd = rx.recv() => match cmd {
                         Some(Cmd::Cancel) => {
                             let _ = cx.send_notification(CancelNotification::new(sid.clone()));
                             self.resolve_all_permissions(None);
+                            give_up_at.get_or_insert_with(|| tokio::time::Instant::now() + CANCEL_GRACE);
                         }
                         Some(Cmd::Prompt(_)) => self.emit("notice", "The agent is still working. Press Esc to stop it first."),
                         Some(Cmd::SetOption { .. }) => self.emit("notice", "Wait for the agent to finish before changing that setting."),

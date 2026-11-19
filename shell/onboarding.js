@@ -61,18 +61,24 @@ function setStep(step) {
 }
 
 // The step to show for a name sent by the core: the numbered ones, or the
-// separate "Start over" and "About" screens.
-const stepFrom = (name) => (['ai', 'reset', 'about', 'history', 'http'].includes(name) ? name : 'welcome');
+// separate "Start over", "About", "All changes", HTTP and "App size and usage" screens.
+const stepFrom = (name) => (['ai', 'reset', 'about', 'history', 'http', 'usage'].includes(name) ? name : 'welcome');
+
+// Set by a screen that keeps working while it is showing (the usage screen measures every couple of
+// seconds): called when another screen takes its place, so it stops.
+let stopView = null;
 
 function render() {
-  const n = STEPS.indexOf(state.step) + 1; // 0 for the "Start over", "About", "All changes" and HTTP screens
+  stopView?.();
+  stopView = null;
+  const n = STEPS.indexOf(state.step) + 1; // 0 for the "Start over", "About", "All changes", HTTP and usage screens
   document.getElementById('step-label').textContent = n ? `Step ${n} of ${STEPS.length}` : '';
   const progress = document.getElementById('progress');
   progress.style.width = `${(n / STEPS.length) * 100}%`;
   progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
   onLookChange = null;
-  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, about: aboutView, history: historyView, http: httpView }[state.step]();
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, about: aboutView, history: historyView, http: httpView, usage: usageView }[state.step]();
   view.replaceChildren(page);
   document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }
@@ -536,6 +542,129 @@ function httpView() {
   );
 
   return h('div', { class: 'page' }, h('h1', {}, 'HTTP endpoint and token'), body, status, actions);
+}
+
+// ---------------------------------------------------------------- app size and usage
+
+// Help, App Size and Usage…: how much memory and processor the app is using, by part, and how much
+// space it takes on disk (the core works them out).
+// Memory is measured again every 2 seconds while the page is visible. Processor time comes as a
+// running total, so the share is worked out here from the last two samples.
+
+const USAGE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
+
+function formatBytes(n) {
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < USAGE_UNITS.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(i >= 2 && v < 100 ? 1 : 0)} ${USAGE_UNITS[i]}`;
+}
+
+function formatShare(value) {
+  if (value == null) return '';
+  return value > 0 && value < 1 ? '<1%' : `${Math.round(value)}%`;
+}
+
+function usageTable(rows, total) {
+  const line = (cells, cls) => h('tr', cls ? { class: cls } : {}, ...cells.map((c, i) => h('td', i ? { class: 'num' } : {}, c)));
+  return h('table', { class: 'usage' }, h('tbody', {}, ...rows.map((r) => line(r)), total ? line(total, 'total') : null));
+}
+
+function usageView() {
+  const status = h('div');
+  const body = h('div', {}, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
+  const back = () => call('close').catch((e) => toast(String(e)));
+  const refreshButton = linkBtn('Refresh', () => sample(true));
+  const actions = h('div', { class: 'actions' }, refreshButton, h('span', { class: 'spacer' }), btn('Back to my notes', back, 'primary'));
+
+  let previous = null;
+  let shares = {};
+  let timer;
+  let stopped = false;
+  stopView = () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+
+  function draw(u) {
+    const sections = [];
+    if (u.memory) {
+      const cpu = (id) => formatShare(shares[id]);
+      const known = Object.values(shares);
+      sections.push(
+        h('h2', {}, 'Memory and processor, now'),
+        usageTable(
+          u.memory.groups.map((g) => [g.label, formatBytes(g.bytes), cpu(g.id)]),
+          ['Total', formatBytes(u.memory.total_bytes), known.length ? formatShare(known.reduce((a, b) => a + b, 0)) : ''],
+        ),
+        h(
+          'div',
+          { class: 'note' },
+          'Memory is what each program keeps to itself, which is what Task Manager shows. The web views are Microsoft’s WebView2, which this app starts to show the notes and the AI panel. The AI helper program is listed only while one is running. Processor is a share of the whole computer.',
+        ),
+      );
+    } else {
+      sections.push(h('div', { class: 'note' }, 'Memory use can only be read on Windows.'));
+    }
+    const notes = `${u.disk.notes} ${u.disk.notes === 1 ? 'note' : 'notes'}`;
+    sections.push(
+      h('h2', {}, 'On disk'),
+      usageTable(
+        u.disk.rows.map((r) => [r.temporary ? [r.label, h('span', { class: 'muted' }, ' (temporary)')] : r.label, formatBytes(r.bytes)]),
+        ['Total', formatBytes(u.disk.total_bytes)],
+      ),
+      h(
+        'div',
+        { class: 'note' },
+        `These are the sizes of the files themselves, so they read lower than Explorer’s “Size on disk”. ${notes}. Interface history only grows: every change to the interface is kept so it can be undone. The database log is space the database gives back by itself.`,
+      ),
+    );
+    body.replaceChildren(...sections);
+  }
+
+  async function sample(refresh = false) {
+    if (stopped) return;
+    refreshButton.disabled = true;
+    try {
+      const next = await call('usage', { refresh });
+      if (stopped) return;
+      if (previous?.memory && next.memory && next.taken_at_ms - previous.taken_at_ms >= 500) {
+        const available = (next.taken_at_ms - previous.taken_at_ms) * 10000 * Math.max(1, next.cores); // in 100 ns
+        shares = {};
+        for (const g of next.memory.groups) {
+          const was = previous.memory.groups.find((p) => p.id === g.id);
+          if (was) shares[g.id] = (Math.max(0, g.cpu_100ns - was.cpu_100ns) / available) * 100;
+        }
+      }
+      previous = next;
+      status.replaceChildren();
+      draw(next);
+    } catch (e) {
+      if (!stopped) setStatus(status, 'bad', `Couldn’t measure it: ${e}`);
+    }
+    refreshButton.disabled = false;
+  }
+
+  // Measure now, then every 2 s while the page is visible.
+  const loop = async () => {
+    if (stopped) return;
+    if (document.visibilityState === 'visible') await sample();
+    timer = setTimeout(loop, 2000);
+  };
+  loop();
+
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'App size and usage'),
+    h('p', { class: 'lead' }, 'How much memory and processor this app is using, and how much space it takes on disk. It grows as you ask the AI to build more.'),
+    status,
+    body,
+    actions,
+  );
 }
 
 // ---------------------------------------------------------------- start

@@ -18,6 +18,7 @@ fn main() {
             "report_ui_error",
             "command_bar_toggle",
             "app_status",
+            "app_usage",
             "menu_action",
             "ui_history",
             "window_control",

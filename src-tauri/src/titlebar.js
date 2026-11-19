@@ -79,6 +79,7 @@
       key: 'h',
       items: [
         { id: 'help.welcome', label: 'Welcome Tour…' },
+        { id: 'help.usage', label: 'App Size and Usage…' },
         '-',
         { id: 'help.about', get label() { return `About ${appName || DEFAULT_NAME}`; } },
       ],
@@ -271,6 +272,7 @@
     for (const [id, label] of THEMES) {
       const current = id === now;
       const row = el('div', current ? 'item off' : 'item');
+      row.tabIndex = -1;
       row.setAttribute('role', 'menuitem');
       row.append(text('span', 'label', label));
       if (current) row.append(text('span', 'key', 'current'));
@@ -293,6 +295,7 @@
     if (!versions.length) sub.append(text('div', 'empty', 'No versions yet'));
     versions.forEach((v, n) => {
       const row = el('div', n === 0 ? 'item off' : 'item');
+      row.tabIndex = -1;
       row.setAttribute('role', 'menuitem');
       row.append(text('span', 'label', ''));
       const label = row.firstChild;
@@ -304,6 +307,7 @@
     // (the core's menu_action 'ui.history_all', see menu::ALL_CHANGES_ID).
     sub.append(el('div', 'sep'));
     const all = el('div', 'item');
+    all.tabIndex = -1;
     all.setAttribute('role', 'menuitem');
     all.append(text('span', 'label', 'View All Changes…'));
     all.addEventListener('click', (e) => (e.stopPropagation(), run('ui.history_all')));
@@ -338,19 +342,31 @@
     }
     altAlone = false;
     if (openIndex < 0) return;
-    const items = [...panel.querySelectorAll(':scope > .item:not(.off)')];
-    const at = items.indexOf(root.activeElement);
+    // The arrow keys move within the list the focus is in: a submenu, or the menu itself.
+    const active = root.activeElement;
+    const sub = active?.closest('.sub');
+    const items = [...(sub || panel).querySelectorAll(':scope > .item:not(.off)')];
+    const at = items.indexOf(active);
     const go = (n) => items[(n + items.length) % items.length]?.focus();
     const stop = () => (e.preventDefault(), e.stopImmediatePropagation());
-    if (e.key === 'Escape') (stop(), close());
-    else if (e.key === 'ArrowDown') (stop(), go(at + 1));
-    else if (e.key === 'ArrowUp') (stop(), go(at < 0 ? -1 : at - 1));
-    else if (e.key === 'ArrowRight' && root.activeElement?.classList.contains('has-sub')) {
+    // Back from a submenu to the row that opened it (which is then the only one open).
+    const leaveSub = () => {
+      const parent = sub.closest('.has-sub');
+      parent.classList.remove('open');
+      parent.focus();
+    };
+    if (e.key === 'Escape') (stop(), sub ? leaveSub() : close());
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       stop();
-      root.activeElement.classList.add('open');
-      root.activeElement.querySelector('.item:not(.off)')?.focus();
-    } else if (e.key === 'ArrowRight') (stop(), openMenu((openIndex + 1) % MENUS.length, true));
-    else if (e.key === 'ArrowLeft' && root.activeElement?.closest('.sub')) (stop(), root.activeElement.closest('.has-sub')?.focus());
+      go(e.key === 'ArrowDown' ? at + 1 : at < 0 ? -1 : at - 1);
+      // Moving on in the menu itself puts away a submenu that was opened with the keyboard.
+      if (!sub) panel.querySelectorAll('.has-sub.open').forEach((row) => row !== root.activeElement && row.classList.remove('open'));
+    } else if (e.key === 'ArrowRight' && !sub && active?.classList.contains('has-sub')) {
+      stop();
+      active.classList.add('open');
+      active.querySelector('.item:not(.off)')?.focus();
+    } else if (e.key === 'ArrowRight' && !sub) (stop(), openMenu((openIndex + 1) % MENUS.length, true));
+    else if (e.key === 'ArrowLeft' && sub) (stop(), leaveSub());
     else if (e.key === 'ArrowLeft') (stop(), openMenu((openIndex + MENUS.length - 1) % MENUS.length, true));
     else if (e.key === 'Enter' || e.key === ' ') {
       stop();

@@ -90,6 +90,7 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
     let about = MenuItemBuilder::with_id("help.about", about_label(&state.ai.app_name())).build(app)?;
     let help = SubmenuBuilder::new(app, "&Help")
         .item(&MenuItemBuilder::with_id("help.welcome", "&Welcome Tour…").build(app)?)
+        .item(&MenuItemBuilder::with_id("help.usage", "App &Size and Usage…").build(app)?)
         .separator()
         .item(&about)
         .build()?;

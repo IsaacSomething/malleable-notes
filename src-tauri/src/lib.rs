@@ -19,6 +19,7 @@ pub mod protocol;
 pub mod reload;
 pub mod snapshot;
 pub mod state;
+pub mod usage;
 pub mod watcher;
 pub mod welcome_note;
 
@@ -143,6 +144,7 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
             "ai.setup" => onboarding::open(app, onboarding::Step::Ai)?,
             "help.welcome" => onboarding::open(app, onboarding::Step::Welcome)?,
             "help.about" => onboarding::open(app, onboarding::Step::About)?,
+            "help.usage" => onboarding::open(app, onboarding::Step::Usage)?,
             menu::ALL_CHANGES_ID => onboarding::open(app, onboarding::Step::History)?,
             "ui.tidy" => {
                 // Older UIs lack the feature registry the request relies on.
@@ -273,6 +275,7 @@ fn try_run() -> anyhow::Result<()> {
             commands::report_ui_error,
             commands::command_bar_toggle,
             commands::app_status,
+            commands::app_usage,
             commands::menu_action,
             commands::ui_history,
             commands::window_control,
@@ -335,6 +338,7 @@ fn try_run() -> anyhow::Result<()> {
                 on_change.clone(),
             ));
             app.manage(state.clone());
+            app.manage(Arc::new(usage::DiskCache::default())); // the size readout's kept disk figures
             backup::start(state.clone()); // a daily copy of the notes database
             app.manage(acp::AgentHub::new(handle.clone(), state.clone()));
             app.manage(look.clone());
@@ -412,7 +416,8 @@ fn try_run() -> anyhow::Result<()> {
         .context("building the Tauri application")?
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                // Close the agent's stdin so it shuts down with the app.
+                // Tell the agent to shut down. Nothing is waited for: a command-line agent is
+                // ended by Windows with the app (see acp/process.rs), however the app ends.
                 if let Some(hub) = app.try_state::<Arc<acp::AgentHub>>() {
                     hub.new_session();
                 }

@@ -70,6 +70,8 @@ pub enum Step {
     History,
     /// The HTTP endpoint and its token, for connecting another AI tool (AI menu).
     Http,
+    /// How big the app is and what it takes to run (Help menu, App Size and Usage…).
+    Usage,
 }
 
 /// How many versions the "All changes" screen lists at most.
@@ -305,6 +307,7 @@ pub async fn setup_call(
     hub: State<'_, Arc<AgentHub>>,
     mode: State<'_, SetupMode>,
     intent: State<'_, Intent>,
+    disk_cache: State<'_, Arc<crate::usage::DiskCache>>,
     op: String,
     args: Option<Value>,
 ) -> Result<Value, String> {
@@ -334,17 +337,30 @@ pub async fn setup_call(
             // The only irreversible step goes last, so a failure before it
             // leaves the notes alone. The old interface stays in the history.
             if o.reset_ui {
-                state.snapshots.reset_to_default().map_err(err)?;
-                (state.on_ui_change)();
+                state
+                    .inner()
+                    .blocking(|s| {
+                        s.snapshots.reset_to_default()?;
+                        (s.on_ui_change)();
+                        Ok(())
+                    })
+                    .await
+                    .map_err(err)?;
             }
             state.ai.start_over(o.forget_ai).map_err(err)?;
             hub.new_session(); // drop the old agent session and its settings
             appearance::apply(&app, Appearance::System);
             apply_app_name(&app, &state.ai.app_name()); // `start_over` took the user's name away
             if o.erase_notes {
-                state.db.erase_all().map_err(err)?;
-                // The automatic backups hold the same notes: they must not outlive them.
-                crate::backup::remove_all(&state.paths.home).map_err(err)?;
+                state
+                    .inner()
+                    .blocking(|s| {
+                        s.db.erase_all()?;
+                        // The automatic backups hold the same notes: they must not outlive them.
+                        crate::backup::remove_all(&s.paths.home)
+                    })
+                    .await
+                    .map_err(err)?;
             }
             open(&app, Step::Welcome).map_err(err)?;
             Ok(Value::Null)
@@ -364,7 +380,11 @@ pub async fn setup_call(
         }
         // The "All changes" screen: every version, newest first (the first is the current one).
         "history" => {
-            let mut versions = state.snapshots.history(HISTORY_PAGE + 1).map_err(err)?;
+            let mut versions = state
+                .inner()
+                .blocking(|s| s.snapshots.history(HISTORY_PAGE + 1))
+                .await
+                .map_err(err)?;
             let more = versions.len() > HISTORY_PAGE;
             versions.truncate(HISTORY_PAGE);
             out(json!({ "versions": versions, "more": more }))
@@ -374,8 +394,21 @@ pub async fn setup_call(
         // loads it fresh.
         "restore_version" => {
             let v: VersionId = parse_args(a)?;
-            state.restore(&v.id).map_err(err)?;
+            state.inner().blocking(move |s| s.restore(&v.id)).await.map_err(err)?;
             Ok(Value::Null)
+        }
+        // The "App size and usage" screen (Help menu). `refresh` measures the disk again instead of
+        // reusing the figures kept for 30 seconds.
+        "usage" => {
+            let refresh = a.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+            let dir = app.path().app_local_data_dir().ok();
+            let cache = Arc::clone(disk_cache.inner());
+            let usage = state
+                .inner()
+                .blocking(move |s| Ok(crate::usage::collect(s, &cache, dir, refresh)))
+                .await
+                .map_err(err)?;
+            out(usage)
         }
         // The "HTTP endpoint and token" screen. The token itself never comes to a page: the
         // screen shows where it is kept, and Copy has the core put it on the clipboard.
@@ -523,7 +556,7 @@ mod tests {
         // Not the welcome flow, the look, Start Over, or leaving the screen.
         for op in [
             "context", "set_appearance", "set_app_name", "history", "restore_version", "reset_info", "start_over", "close", "finish",
-            "http_info", "copy_http", "nope",
+            "http_info", "copy_http", "usage", "nope",
         ] {
             assert!(!PANEL_OPS.contains(&op), "{op} must stay on the setup page");
             assert!(!caller_allowed(BAR, Some(&panel), true, op), "{op}");
@@ -558,6 +591,7 @@ mod tests {
         assert_eq!(serde_json::to_value(Step::History).unwrap(), json!("history"));
         assert_eq!(serde_json::to_value(Step::About).unwrap(), json!("about"));
         assert_eq!(serde_json::to_value(Step::Http).unwrap(), json!("http"));
+        assert_eq!(serde_json::to_value(Step::Usage).unwrap(), json!("usage"));
     }
 
     #[test]

@@ -23,6 +23,8 @@ export interface AppOptions {
   firstRun?: boolean;
   /** Connect an Ollama-style API at `baseUrl` (the tests' mock) using `model`. */
   ai?: { baseUrl: string; model: string; label?: string };
+  /** Connect a command-line AI instead: `support/mock-agent.js`, run by node. */
+  cliAgent?: { mode: 'stubborn' | 'polite' };
 }
 
 export function freePort(): Promise<number> {
@@ -39,9 +41,28 @@ export function freePort(): Promise<number> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function configToml(options: AppOptions, httpPort: number): string {
+function configToml(options: AppOptions, httpPort: number, pidFile: string): string {
   const lines = [`welcome_done = ${!options.firstRun}`, '', '[mcp]', 'http_enabled = true', `http_port = ${httpPort}`, ''];
-  if (options.ai) {
+  if (options.cliAgent) {
+    // JSON strings are valid TOML strings, and keep the backslashes of Windows paths intact.
+    const q = JSON.stringify;
+    const script = path.join(__dirname, 'mock-agent.js');
+    lines.push(
+      '[agent]',
+      'preset = "mock-cli"',
+      '',
+      '[agent.presets.mock-cli]',
+      // On Windows the way `npx` does it: through cmd.exe, which does not end what it started
+      // when it is ended. (Node does, so a node program starting another would hide the problem.)
+      `command = ${q(process.platform === 'win32' ? 'cmd' : 'node')}`,
+      `args = [${(process.platform === 'win32' ? ['/c', 'node', script] : [script]).map((a) => q(a)).join(', ')}]`,
+      '',
+      '[agent.presets.mock-cli.env]',
+      `MOCK_AGENT_MODE = ${q(options.cliAgent.mode)}`,
+      `MOCK_AGENT_PIDS = ${q(pidFile)}`,
+      '',
+    );
+  } else if (options.ai) {
     lines.push(
       '[agent]',
       'preset = "mock"',
@@ -77,7 +98,7 @@ export class App {
     fs.mkdirSync(home);
     const httpPort = await freePort();
     const cdpPort = await freePort();
-    fs.writeFileSync(path.join(home, 'config.toml'), configToml(options, httpPort));
+    fs.writeFileSync(path.join(home, 'config.toml'), configToml(options, httpPort, path.join(dir, 'agent-pids.txt')));
     const logPath = path.join(dir, 'app.log');
     const log = fs.openSync(logPath, 'w');
     const proc = spawn(APP_EXE, [], {
@@ -205,6 +226,16 @@ export class App {
     return fs.readFileSync(path.join(this.home, 'mcp-token'), 'utf8').trim();
   }
 
+  /** The process ids of every start of the mock command-line AI: `[agent, helper]` for each. */
+  agentPids(): number[][] {
+    try {
+      const text = fs.readFileSync(path.join(this.dir, 'agent-pids.txt'), 'utf8');
+      return text.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    } catch {
+      return [];
+    }
+  }
+
   uiFile(rel: string): string {
     return path.join(this.home, 'ui', rel);
   }
@@ -212,6 +243,8 @@ export class App {
   async close(): Promise<void> {
     await this.browser.close().catch(() => {});
     killTree(this.proc);
+    // A mock AI the app failed to stop must not outlive the test.
+    for (const pid of this.agentPids().flat()) if (isRunning(pid)) killPid(pid);
     if (this.proc.exitCode === null) await new Promise((r) => this.proc.once('exit', r));
     // WebView2 lets go of its profile a moment after the app has gone.
     for (let i = 0; i < 20; i++) {
@@ -223,6 +256,22 @@ export class App {
       }
     }
   }
+}
+
+/** Whether a process with this id is still running. */
+export function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function killPid(pid: number) {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {}
 }
 
 /** End the app and its WebView2 processes (only this process tree, by its id). */

@@ -84,6 +84,7 @@ test.describe('Security boundaries', () => {
       await expect(app.invoke(cmd, args), cmd).rejects.toThrow(/not allowed/i);
     }
     await expect(app.invoke('setup_call', { op: 'overview', args: {} })).rejects.toThrow(/only available on the setup screen/);
+    await expect(app.invoke('setup_call', { op: 'usage', args: {} })).rejects.toThrow(/only available on the setup screen/);
   });
 
   test('the HTTP endpoint screen shows the address, never the token', async ({ app, ui }) => {

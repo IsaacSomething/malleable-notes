@@ -37,8 +37,16 @@
   //   onChange(cb) calls cb now and whenever the status changes; returns a stop function.
   //   openCommandBar() opens the AI panel, or closes it if it is open (the status bar's AI item).
   // ai.state is one of: unconfigured | idle | starting | ready | busy | error.
+  //   usage(refresh = false) -> how big the app is and what it takes to run (Help, App Size and Usage… shows the same; an interface can too):
+  //     { taken_at_ms, cores, memory: { groups: [{ id, label, bytes, cpu_100ns, processes }], total_bytes } | null,
+  //       disk: { rows: [{ id, label, bytes, files, temporary? }], total_bytes, notes } }
+  //     memory is the app, its web views and the AI helper program ("app" | "webviews" | "ai"), null where it
+  //     can't be read. cpu_100ns is the processor time used so far: take two samples and divide the difference
+  //     by (time between them x cores) for a share. The disk part is kept for 30 s unless refresh is true.
+  //     Sizes and counts only, never a path. Ask every few seconds at most, and only while the page is visible.
   const appStatus = Object.freeze({
     get: () => invoke('app_status'),
+    usage: (refresh = false) => invoke('app_usage', { refresh: !!refresh }),
     onChange(cb) {
       let last = '';
       let stopped = false;

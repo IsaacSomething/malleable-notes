@@ -25,7 +25,8 @@ header-injected CSP (`protocol.rs`), the navigation guard (`lib.rs:51`), paramet
 ## P0 — Critical
 
 ### [x] 1. `acp:*` agent events leak to — and can be forged by — the AI-written UI `[v]` · **L**
-**Done 2026-11-18, written but not yet built or run.** Names are `acp:<32 hex>:update` etc. (`#` is not a legal
+**Done 2026-11-18; built and checked 2026-11-19** (e2e `security.spec.ts`: the notes page can neither emit nor
+overhear agent events; the panel still streams, against a mock Ollama; not yet tried with a real `claude`). Names are `acp:<32 hex>:update` etc. (`#` is not a legal
 Tauri event name, `:` is); the prefix comes from the new panel-only `acp_subscribe`. Both capability files are now
 listen-only. `command-bar:shown` keeps its fixed name: it only says the panel opened, and nothing can forge it now.
 
@@ -53,7 +54,12 @@ works end-to-end. Update the README that currently documents this as a known lim
 
 ## P1 — High
 
-### [ ] 2. Daily backup `VACUUM INTO` freezes all note ops `[v]` · **M**
+### [x] 2. Daily backup `VACUUM INTO` freezes all note ops `[v]` · **M**
+**Done 2026-11-19, tested** (`db.rs`: `a_backup_and_an_export_do_not_wait_for_the_notes_connection` holds the notes
+connection and shows the backup and the export still finish; it times out if they go back to using it). `Db` now
+remembers its file and `reader()` opens a read-only connection of its own for `backup_to` and `all_items` (the
+export had the same problem). An in-memory database, which only the tests use, still uses the one connection. Not
+measured on a large database: the test proves the two no longer share a lock, not how long a big copy takes.
 **Where:** single `Connection` behind one `Mutex` (`src-tauri/src/db.rs:164`); `backup_to` runs `VACUUM INTO`
 under it (`db.rs:427`), called from the hourly backup thread (`src-tauri/src/backup.rs:74`).
 **Why:** `VACUUM INTO` reads the whole DB; on a large `notes.db` every `items_list`/`search`/`upsert` blocks on
@@ -62,7 +68,16 @@ the lock until the copy finishes. WAL doesn't help with one connection.
 writers aren't blocked. The backup already runs on its own thread.
 **Verify:** drive the app while a backup runs on a large DB — the note list/search stay responsive.
 
-### [ ] 3. Agent subprocess orphaned on app exit `[v]` · **L** (Windows job-object part)
+### [x] 3. Agent subprocess orphaned on app exit `[v]` · **L** (Windows job-object part)
+**Done 2026-11-19, tested** (e2e `agent-process.spec.ts`, which failed before the fix: after File, Quit the mock
+agent and its helper were still running). Windows: each agent gets its own job object set to kill everything in it
+when its last handle closes (`acp/process.rs`, `job`). The app holds the handle, so the agent, the `npx`/`node`
+chain under it and anything they started end with the app however it ends (quit, crash, killed), and also when a
+session is replaced or dropped. The exit handler no longer needs to kill anything itself. Not done: Unix, where an
+agent still only loses its own process (it would need a process group and `killpg`; the app is only run on Windows
+so far). Small gap: a program the agent starts in the first microseconds, before it is put in the job, is outside it.
+The e2e mock goes through `cmd /c`, because node's own children die with it and would hide the bug.
+
 **Where:** `src-tauri/src/lib.rs:401-408` (`RunEvent::Exit` → `hub.new_session()`), `acp/mod.rs:167-176`,
 `acp/process.rs:77` (`kill_on_drop`).
 **Why:** exit only *sends* `Cmd::Shutdown` on a channel and returns; the real kill lives on the detached
@@ -75,7 +90,8 @@ dies with the app.
 (`Get-CimInstance Win32_Process | ? CommandLine -match 'claude-agent-acp'`).
 
 ### [x] 4. MCP local socket is unauthenticated `[v]` · **M**
-**Done 2026-11-18, written but not yet built or run.** First line on the socket must be
+**Done 2026-11-18; built and checked 2026-11-19** (unit test over a duplex, plus e2e `security.spec.ts`: a program
+without the token is turned away and the bridge gets in). First line on the socket must be
 `malleable-notes-auth <token>`; the app answers `ok`/`denied` before MCP starts (`mcp/socket.rs`, unit-tested over
 a duplex, including that nothing after the line is consumed). The bridge reads `mcp-token` and sends it; the token
 is now loaded once at startup for both transports (it used to be HTTP-only). `token_matches` moved to `mcp/mod.rs`.
@@ -95,7 +111,13 @@ too), or set a restrictive pipe DACL / verify the peer's owning PID.
 
 ## P2 — Medium
 
-### [ ] 5. FTS re-indexes the full note body on every metadata-only update `[v]` · **M**
+### [x] 5. FTS re-indexes the full note body on every metadata-only update `[v]` · **M**
+**Done 2026-11-19, tested** (`db.rs`: `a_change_that_is_not_to_the_text_does_not_reindex_it` compares the bytes of the
+search index before and after pinning, archiving, moving and passing a whole item back unchanged; it failed before).
+Done in the trigger instead of the SQL: `items_au` now has `WHEN old.title IS NOT new.title OR old.body IS NOT
+new.body`, so it holds for every update path, including a client that sends the whole item back. A database made
+before this gets the old trigger replaced once at open (`a_database_from_before_the_fix_gets_the_new_trigger`).
+The row itself is still rewritten by an update; only the tokenizing is saved.
 **Where:** `db.rs:346` (UPDATE always lists `title=?3, body=?4`), trigger `AFTER UPDATE OF title, body`
 (`db.rs:61`).
 **Why:** SQLite fires `UPDATE OF` on columns *present in SET*, not on value change — so pin/archive/reorder
@@ -104,7 +126,14 @@ re-tokenizes title+body each time (reordering 30 Kanban cards = 30 re-index ops;
 **Fix:** build the UPDATE dynamically from only the supplied fields (omit `title`/`body` when unchanged).
 **Verify:** unit test — only `pinned` changes ⇒ FTS row untouched (search still works, no re-tokenize).
 
-### [ ] 6. Blocking rusqlite/git2/fs calls run on the shared async runtime `[v]` · **M**
+### [x] 6. Blocking rusqlite/git2/fs calls run on the shared async runtime `[v]` · **M**
+**Done 2026-11-19; builds, and the unit and e2e suites pass** (no test of its own: it changes where work runs, not
+what it does). `AppState::blocking` runs a closure on Tauri's blocking pool; every item command, `ui_revert`,
+`ui_reset_default`, `ui_history`, `app_status`, the MCP tools (read, write, patch, delete, history, revert, list,
+inspect shape, and the nudge check after a write) and the setup screens' history, restore, reset and erase use it.
+Correction to the fix below: a plain `fn` command is **not** run on a thread pool, Tauri runs it on the main
+thread, which would be worse. Still inline: `report_ui_error` (see #15), `menu::refresh_history`, which the
+menu code calls from its own thread.
 **Where:** `src-tauri/src/commands.rs:22-44` (item commands), `ui_history`, `app_status`; MCP tool handlers in
 `mcp/tools.rs`. Contrast the correct `spawn_blocking` in `lib.rs:251` and `watcher.rs:69`.
 **Why:** `async fn` commands calling blocking rusqlite/git2 stall tokio workers they share with streaming, reload,
@@ -112,7 +141,13 @@ and the MCP HTTP server — compounds #2.
 **Fix:** wrap DB/git/fs work in `tauri::async_runtime::spawn_blocking`, or make the DB commands synchronous
 `#[tauri::command] fn` (Tauri runs those on its own thread pool).
 
-### [ ] 7. Status-bar poll opens the git repo + revwalk every 1.5 s `[v]` · **S–M**
+### [x] 7. Status-bar poll opens the git repo + revwalk every 1.5 s `[v]` · **S–M**
+**Done 2026-11-19, tested** (`snapshot.rs`: `the_newest_version_is_remembered_and_follows_every_kind_of_change`,
+which also shows the answer comes from memory: a commit made behind `Snapshots`' back is not seen). `Snapshots::newest()`
+keeps the newest version until something changes the history; every method that moves the head forgets it when it
+ends, however it ends (a drop guard), and an answer worked out before a change is not kept after it (a generation
+counter). `app_status` uses it. A change made to the repo by something other than the app would not be seen until
+the app next changes the history. The title bar's own 2 s timer (the line quoted below) is only a colour sync now.
 **Where:** `src/bootstrap.js:56` (poll `app_status` @1500 ms) and `src/titlebar.js:401` (@2 s); each →
 `last_ui_change → history(1)` (`commands.rs:107`) → fresh `Repository::open` + revwalk (`snapshot.rs:99`).
 **Why:** a git repo opened ~40×/min forever, on the async runtime.
@@ -120,7 +155,8 @@ and the MCP HTTP server — compounds #2.
 `Repository`. Pairs with #6.
 
 ### [x] 8. Stale agent session clobbers the current session's status line `[v]` · **S**
-**Done 2026-11-18, written but not yet built or run.** `set_session_status(epoch, …)` for every status a session
+**Done 2026-11-18; built 2026-11-19, unit and e2e suites pass** (the race itself has no test of its own).
+`set_session_status(epoch, …)` for every status a session
 sets itself (connected/busy/ready, and its idle/error when it ends); the epoch is checked and the event sent under the
 status lock, so the check can't race `new_session`. Also keeps the "Model & level" ghost from vanishing early.
 
@@ -130,7 +166,11 @@ contrast the guarded `publish_options` (`:208`). *(Introduced with the model-pic
 "Connected to A", masking B's state (incl. a B error).
 **Fix:** add an `is_current(epoch)`-checked `set_status` and use it for the per-connection/per-turn updates.
 
-### [ ] 9. CLI agent cancel can hang the panel forever `[v]` · **S–M**
+### [x] 9. CLI agent cancel can hang the panel forever `[v]` · **S–M**
+**Done 2026-11-19, tested** (e2e `agent-process.spec.ts`: an agent that ignores Stop is dropped after 8 s, the panel
+says "Stopped." plus why, and the next message starts a new one; an agent that obeys Stop is kept). The first Stop
+starts the clock (`CANCEL_GRACE` in `acp/mod.rs`); a second Esc does not extend it. The turn's UI changes are still
+folded into one undo step. After a drop the Model & level button is empty until the next message starts the AI again.
 **Where:** the `Cmd::Cancel` arm in `acp/mod.rs` (~`:626`) sends `CancelNotification` and keeps awaiting the
 prompt future.
 **Why:** if the agent ignores cancel, `acp:done` never fires and the panel spinner spins forever (Esc only
@@ -139,7 +179,8 @@ re-sends cancel). The API path breaks immediately for comparison.
 session down.
 
 ### [x] 10. `menu_action` lets the AI UI put the MCP token on the clipboard `[v]` · **S–M**
-**Done 2026-11-18, written but not yet built or run.** The item is now "HTTP Endpoint and Token…" (id `ai.http`,
+**Done 2026-11-18; built and checked 2026-11-19** (e2e `security.spec.ts`: the screen shows the address, never the
+token). The item is now "HTTP Endpoint and Token…" (id `ai.http`,
 both menus): it opens a setup screen (`Step::Http`) showing the address and the token file, with a Copy button that
 calls the setup-page-only op `copy_http`, so the token never reaches any page's JS. No id allow-list: the title bar
 legitimately sends every id `run_menu_action` handles, and unknown ids already do nothing; the remaining
@@ -157,7 +198,8 @@ user copies manually), and/or allow-list the ids the title bar actually needs.
 ## P3 — Low / hardening (quick; do alongside)
 
 ### [x] 11. `mcp-token` written world-readable `[v]` · **S**
-**Done 2026-11-18, written but not yet built or run.** New `config::write_private` (temp file created with mode 0600
+**Done 2026-11-18; built 2026-11-19, the unit test for the write passes** (the 0600 mode itself is Unix only and was
+not checked on this Windows machine). New `config::write_private` (temp file created with mode 0600
 via `OpenOptionsExt`, then renamed, so it is never briefly readable; the old `secrets.toml` path chmod-ed after
 writing). Used for the token and for `secrets.toml`; an existing token file readable by others is tightened when
 read. Windows: no ACL code (would need a new crate); files in the default home inherit the profile's owner-only ACL.

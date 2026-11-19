@@ -16,6 +16,10 @@ const STDERR_LINES: usize = 40;
 pub struct AgentProcess {
     pub child: Child,
     stderr: Arc<Mutex<VecDeque<String>>>,
+    /// Windows: the job that holds the agent and everything it starts. Dropping it, or the
+    /// app ending for any reason, ends them all. See [`job`].
+    #[cfg(windows)]
+    _job: Option<job::Job>,
 }
 
 impl AgentProcess {
@@ -28,6 +32,79 @@ impl AgentProcess {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n")
+    }
+}
+
+/// Ending a program on Windows ends only that program, not what it started. An agent started
+/// the way `npx` does (`cmd.exe`, then node, then more node) would be left running, with the
+/// app gone, for as long as it likes: it does not quit when its input closes. So each agent
+/// gets a job object set to end everything in it when its last handle closes. The app holds
+/// the handle, and Windows closes it when the app ends, whatever way it ends.
+///
+/// The agent is put in the job just after it starts, so a program it started within that
+/// first moment (microseconds; a `.cmd` shim takes milliseconds to start its node) would be
+/// outside it. In practice that does not happen.
+#[cfg(windows)]
+mod job {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::os::windows::io::RawHandle;
+    use std::ptr::null;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    pub struct Job(HANDLE);
+
+    // A job handle is just a number the system keeps; any thread may use or close it.
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    impl Job {
+        /// A new job that holds `process`. `None` (the agent then runs as before, only its
+        /// own process is ended with it) when Windows refuses.
+        pub fn holding(process: RawHandle) -> Option<Job> {
+            // SAFETY: plain calls into the Windows API with a handle that lives as long as the
+            // call and a correctly sized, initialised struct.
+            unsafe {
+                let handle = CreateJobObjectW(null(), null());
+                if handle.is_null() {
+                    tracing::warn!("could not create a job object for the agent: {}", std::io::Error::last_os_error());
+                    return None;
+                }
+                let job = Job(handle); // closes the handle again if one of the steps below fails
+                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let set = SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if set == 0 {
+                    tracing::warn!("could not set up the agent's job object: {}", std::io::Error::last_os_error());
+                    return None;
+                }
+                if AssignProcessToJobObject(handle, process as HANDLE) == 0 {
+                    tracing::warn!("could not put the agent in its job object: {}", std::io::Error::last_os_error());
+                    return None;
+                }
+                Some(job)
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle was made in `holding` and is closed only here. Closing the
+            // last handle is what ends the processes in the job.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
     }
 }
 
@@ -88,6 +165,8 @@ pub fn spawn(preset: &AgentPreset, cwd: &Path) -> Result<AgentProcess> {
             preset.args.join(" ")
         )
     })?;
+    #[cfg(windows)]
+    let job = child.raw_handle().and_then(job::Job::holding);
     let stderr = Arc::new(Mutex::new(VecDeque::new()));
     if let Some(err) = child.stderr.take() {
         let buf = stderr.clone();
@@ -103,7 +182,12 @@ pub fn spawn(preset: &AgentPreset, cwd: &Path) -> Result<AgentProcess> {
             }
         });
     }
-    Ok(AgentProcess { child, stderr })
+    Ok(AgentProcess {
+        child,
+        stderr,
+        #[cfg(windows)]
+        _job: job,
+    })
 }
 
 #[cfg(test)]

@@ -648,9 +648,18 @@ async function send(text) {
   }
 }
 
+// The text box is as tall as its text, up to this (the same as `max-height` in the stylesheet).
+const INPUT_MAX_HEIGHT = 200;
+
 function autosize() {
   input.style.height = 'auto';
-  input.style.height = Math.min(input.scrollHeight, 200) + 'px';
+  // `scrollHeight` leaves the border out, but the box's height (border-box) includes it: without
+  // this the box is 2px too short and shows a scroll bar as soon as two lines fill it.
+  const border = input.offsetHeight - input.clientHeight;
+  const wanted = input.scrollHeight + border;
+  input.style.height = Math.min(wanted, INPUT_MAX_HEIGHT) + 'px';
+  // A scroll bar only once it has stopped growing.
+  input.style.overflowY = wanted > INPUT_MAX_HEIGHT ? 'auto' : 'hidden';
 }
 
 input.addEventListener('input', autosize);

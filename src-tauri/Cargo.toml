@@ -54,5 +54,10 @@ schemars = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[target.'cfg(windows)'.dependencies]
+# A job object ends a command-line AI's whole process tree together with it (acp/process.rs); the process
+# list and memory counters are for the size readout (usage.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
 [dev-dependencies]
 tempfile = "3"

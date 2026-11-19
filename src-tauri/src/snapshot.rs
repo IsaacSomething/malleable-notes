@@ -14,6 +14,28 @@ use crate::paths::{self, ERRORS_LOG};
 pub struct Snapshots {
     ui_dir: PathBuf,
     lock: Mutex<()>,
+    /// The newest version, remembered by [`Snapshots::newest`].
+    newest: Mutex<Newest>,
+}
+
+#[derive(Default)]
+struct Newest {
+    /// Counts the changes made to the history, so an answer worked out before one is not kept after it.
+    generation: u64,
+    /// `Some` once known (the inner `None` is a history with no version in it).
+    known: Option<Option<CommitInfo>>,
+}
+
+/// Held while a method that moves the history's head runs: when it ends, however it ends, the
+/// remembered newest version is forgotten.
+struct Moved<'a>(&'a Snapshots);
+
+impl Drop for Moved<'_> {
+    fn drop(&mut self) {
+        let mut n = self.0.newest.lock().unwrap_or_else(|e| e.into_inner());
+        n.generation += 1;
+        n.known = None;
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -72,6 +94,7 @@ impl Snapshots {
         let s = Self {
             ui_dir: ui_dir.to_path_buf(),
             lock: Mutex::new(()),
+            newest: Mutex::new(Newest::default()),
         };
         let fresh = !ui_dir.join(".git").exists();
         if fresh {
@@ -116,6 +139,7 @@ impl Snapshots {
 
     /// Like [`commit_all`] but for callers already holding the lock.
     pub fn commit_locked(&self, message: &str) -> Result<Option<Oid>> {
+        let _moved = Moved(self);
         let repo = self.repo()?;
         let mut index = repo.index()?;
         index.add_all(["*"].iter(), IndexAddOption::DEFAULT, None)?;
@@ -148,6 +172,7 @@ impl Snapshots {
     /// "revert" undoes the whole multi-file change instead of leaving it
     /// half-applied. Callers must hold the lock (see [`with_lock`]).
     pub fn commit_agent_locked(&self, summary: &str, session: &str) -> Result<Option<Oid>> {
+        let _moved = Moved(self);
         let summary = one_line(summary, "UI change");
         let repo = self.repo()?;
         let mut index = repo.index()?;
@@ -192,6 +217,7 @@ impl Snapshots {
     /// (used to make one command-bar request one undo step).
     pub fn squash_since(&self, base: Oid, title: &str) -> Result<Option<Oid>> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _moved = Moved(self);
         let repo = self.repo()?;
         let head = repo.head()?.peel_to_commit()?;
         if head.id() == base || !repo.graph_descendant_of(head.id(), base)? {
@@ -217,6 +243,25 @@ impl Snapshots {
         let msg = format!("[agent] {}\n\n{body}", one_line(title, "UI change"));
         let tree = head.tree()?;
         Ok(Some(repo.commit(Some("HEAD"), &sig, &sig, &msg, &tree, &[&base_commit])?))
+    }
+
+    /// The newest version (the first of [`Snapshots::history`]). It is asked for all the time,
+    /// by the status bar's poll every second or two, so the answer is kept until something changes
+    /// the history instead of opening the repository and walking it each time.
+    pub fn newest(&self) -> Result<Option<CommitInfo>> {
+        let generation = {
+            let n = self.newest.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(known) = &n.known {
+                return Ok(known.clone());
+            }
+            n.generation
+        };
+        let found = self.history(1)?.into_iter().next();
+        let mut n = self.newest.lock().unwrap_or_else(|e| e.into_inner());
+        if n.generation == generation {
+            n.known = Some(found.clone());
+        }
+        Ok(found)
     }
 
     pub fn history(&self, limit: usize) -> Result<Vec<CommitInfo>> {
@@ -246,6 +291,7 @@ impl Snapshots {
     pub fn revert(&self, steps: usize) -> Result<CommitInfo> {
         let steps = steps.max(1);
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _moved = Moved(self);
         self.commit_locked("[auto] snapshot before revert")?;
         let repo = self.repo()?;
         let mut commit = repo.head()?.peel_to_commit()?;
@@ -338,6 +384,56 @@ mod tests {
         assert_eq!(h.len(), 1);
         assert_eq!(h[0].summary, "Initial baseline UI");
         assert!(s.commit_all("nothing").unwrap().is_none());
+    }
+
+    #[test]
+    fn the_newest_version_is_remembered_and_follows_every_kind_of_change() {
+        let (d, s) = setup();
+        let real = |s: &Snapshots| s.history(1).unwrap().into_iter().next();
+        let edit = |text: &str| std::fs::write(d.path().join("index.html"), text).unwrap();
+
+        assert_eq!(s.newest().unwrap(), real(&s));
+        assert_eq!(s.newest().unwrap().unwrap().summary, "Initial baseline UI");
+
+        // A change made behind its back is not seen: the answer comes from memory.
+        edit("behind its back");
+        let repo = Repository::open(d.path()).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("index.html")).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let sig = signature().unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "outside", &tree, &[&parent]).unwrap();
+        assert_eq!(s.newest().unwrap().unwrap().summary, "Initial baseline UI");
+
+        // Every change made through Snapshots is seen at once.
+        edit("v2");
+        s.commit_all("[manual] v2").unwrap().unwrap();
+        assert_eq!(s.newest().unwrap().unwrap().summary, "[manual] v2");
+        assert_eq!(s.newest().unwrap(), real(&s));
+
+        let base = s.head_id().unwrap();
+        edit("v3");
+        s.with_lock(|s| s.commit_agent_locked("Add logic", "A")).unwrap().unwrap();
+        assert_eq!(s.newest().unwrap().unwrap().summary, "[agent] Add logic");
+        edit("v4");
+        s.with_lock(|s| s.commit_agent_locked("More logic", "A")).unwrap().unwrap(); // folded into the one before
+        assert_eq!(s.newest().unwrap(), real(&s));
+        edit("v5");
+        s.commit_all("[agent] one more").unwrap().unwrap();
+        s.squash_since(base, "The whole request").unwrap().unwrap();
+        assert_eq!(s.newest().unwrap().unwrap().summary, "[agent] The whole request");
+        assert_eq!(s.newest().unwrap(), real(&s));
+
+        s.revert(1).unwrap();
+        assert_eq!(s.newest().unwrap(), real(&s));
+        let old = s.history(5).unwrap().last().unwrap().id.clone();
+        s.restore(&old).unwrap().unwrap();
+        assert!(s.newest().unwrap().unwrap().summary.starts_with("[restore]"));
+        assert_eq!(s.newest().unwrap(), real(&s));
+        s.reset_to_default().unwrap();
+        assert_eq!(s.newest().unwrap(), real(&s));
     }
 
     #[test]

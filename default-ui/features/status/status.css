@@ -49,3 +49,35 @@ button.sb-item:hover { background: var(--bg-hover); color: var(--text-primary); 
 .sb-dot.error { background: var(--danger); }
 @keyframes sb-pulse { 50% { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .sb-dot { animation: none; } }
+
+/* The confirm dialog for Undo. A native <dialog>, so Esc closes it and focus stays inside. */
+.sb-confirm {
+  width: min(380px, 90vw);
+  padding: 0;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.sb-confirm::backdrop { background: rgba(0, 0, 0, 0.4); }
+.sb-confirm-body { padding: 18px 20px 16px; }
+.sb-confirm h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.sb-confirm p { margin: 0 0 10px; }
+.sb-confirm-what { padding: 8px 10px; background: var(--bg-surface); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.sb-confirm-note { color: var(--text-muted); }
+.sb-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.sb-btn {
+  height: 30px;
+  padding: 0 14px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.sb-btn:hover { background: var(--bg-hover); }
+.sb-btn.primary { background: var(--accent); color: var(--accent-contrast); border-color: var(--accent); }
+.sb-btn.primary:hover { opacity: 0.9; }
+.sb-btn:focus-visible { outline: 2px solid var(--text-muted); outline-offset: 2px; }
