@@ -48,6 +48,10 @@ p { margin: 0; }
 .btn.small.primary, .btn.small.primary:hover:not(:disabled) { background: none; border: 0; color: var(--text); font-weight: 600; text-decoration-color: var(--text); opacity: 1; }
 .btn.erase { background: var(--bad); border-color: var(--bad); color: var(--bg); }
 .btn.erase:hover:not(:disabled) { background: var(--bad); opacity: 0.86; }
+/* The reset screen: space for two lines of its note (message after the first click, or an error). */
+.reset-note { min-height: 62px; }
+/* Clicked once already and waiting for the second click (the reset screen): a ring round the button. */
+.btn.erase.armed { box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 35%, transparent); }
 .btn:disabled { opacity: 0.45; cursor: default; }
 /* The step's buttons stay in view however long the page is. */
 .actions { position: sticky; bottom: 0; background: linear-gradient(to top, var(--bg) 70%, transparent); display: flex; align-items: center; justify-content: flex-end; gap: 18px; margin-top: 40px; padding: 40px 0 28px; }

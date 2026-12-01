@@ -12,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 
+use super::tools::Caller;
 use super::{token_matches, NotesMcp};
 use crate::state::AppState;
 
@@ -34,7 +35,7 @@ async fn require_token(State(token): State<Arc<String>>, req: Request, next: Nex
 
 pub fn router(state: Arc<AppState>, token: String) -> axum::Router {
     let service: StreamableHttpService<NotesMcp, LocalSessionManager> = StreamableHttpService::new(
-        move || Ok(NotesMcp::new(state.clone())),
+        move || Ok(NotesMcp::new(state.clone(), Caller::External)),
         Default::default(),
         StreamableHttpServerConfig::default(),
     );

@@ -113,7 +113,7 @@ async fn openai_agent_edits_the_ui_through_the_real_tools() {
     let system = first["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("Malleable Notes") && system.contains("FEATURES.md"));
     let tools = first["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 12);
     for t in tools {
         let schema = t["function"]["parameters"].to_string();
         assert!(!schema.contains("$schema") && !schema.contains("\"format\""), "schema not simplified: {schema}");

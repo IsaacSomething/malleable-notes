@@ -77,6 +77,7 @@ test.describe('Security boundaries', () => {
       ['acp_subscribe', {}],
       ['acp_prompt', { text: 'hi' }],
       ['acp_status', {}],
+      ['acp_startup', {}], // the start report carries the agent's own output and the app's paths
       ['acp_permission_respond', { id: 1, optionId: null }],
       ['command_bar_take_prefill', {}],
     ];
@@ -85,6 +86,12 @@ test.describe('Security boundaries', () => {
     }
     await expect(app.invoke('setup_call', { op: 'overview', args: {} })).rejects.toThrow(/only available on the setup screen/);
     await expect(app.invoke('setup_call', { op: 'usage', args: {} })).rejects.toThrow(/only available on the setup screen/);
+    // The reset can only be run from its own confirmation screen, not by the notes page, and there is
+    // no longer a command that does it in one call (the recovery page opens the confirmation too).
+    await expect(app.invoke('setup_call', { op: 'reset_ui', args: { confirm: 'RESET' } })).rejects.toThrow(/only available on the setup screen/);
+    await expect(app.invoke('ui_reset_default', {})).rejects.toThrow();
+    // Nor can the notes page decide for itself that an AI may read the notes.
+    await expect(app.invoke('setup_call', { op: 'set_notes_access', args: { mode: 'allow' } })).rejects.toThrow(/only available on the setup screen/);
   });
 
   test('the HTTP endpoint screen shows the address, never the token', async ({ app, ui }) => {

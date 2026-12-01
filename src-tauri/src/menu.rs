@@ -62,7 +62,7 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
                 .build(app)?,
         )
         .item(&history)
-        .item(&MenuItemBuilder::with_id("ui.reset", "Reset to &Default UI").build(app)?)
+        .item(&MenuItemBuilder::with_id("ui.reset", "Reset to &Default UI…").build(app)?)
         .item(&MenuItemBuilder::with_id("ui.tidy", "Tidy &Up UI…").build(app)?)
         .separator()
         .item(&theme)

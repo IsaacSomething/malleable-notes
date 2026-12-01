@@ -56,7 +56,14 @@ function append(node) {
 const lastContent = () => (working.parentNode === log ? working.previousElementSibling : log.lastElementChild);
 
 function showWorkingText() {
-  const text = agentState === 'starting' && startMessage ? startMessage : WORKING_WORDS[workingIndex % WORKING_WORDS.length];
+  // While the AI starts, say which step of the start it is at (a message sent during the start
+  // hides the start screen, so this is where its progress shows).
+  const step = agentState === 'starting' ? runningStep() : null;
+  const text = step
+    ? `${step.label}…`
+    : agentState === 'starting' && startMessage
+      ? startMessage
+      : WORKING_WORDS[workingIndex % WORKING_WORDS.length];
   const current = working.querySelector('.working-word');
   if (current?.textContent === text) return;
   current?.remove();
@@ -91,6 +98,9 @@ function setBusy(value) {
   $('stop-hint').hidden = !value;
   // The model and level can only change between requests: the open pane follows.
   if (changed && modalPane === 'model') showModelPane();
+  // A message sent while the AI starts swaps the start screen for the conversation (and a request
+  // that ends brings it back if the AI is still starting). Every change of `requestActive` comes here.
+  renderStartup(false);
 }
 
 let agentState = 'idle';
@@ -111,7 +121,7 @@ function openModal(pane) {
   modal.hidden = false;
   $('settings').hidden = pane !== 'settings';
   $('model-pane').hidden = pane !== 'model';
-  log.inert = composer.inert = true;
+  log.inert = composer.inert = startupEl.inert = true;
 }
 
 function closeModal() {
@@ -119,7 +129,7 @@ function closeModal() {
   modal.hidden = true;
   $('settings').hidden = true;
   $('model-pane').hidden = true;
-  log.inert = composer.inert = false;
+  log.inert = composer.inert = startupEl.inert = false;
 }
 
 // ---- Model and level
@@ -271,6 +281,325 @@ function setupCard() {
   b.onclick = openSettings;
   card.append(b);
   return card;
+}
+
+// ---- The AI starting
+//
+// Until the AI has started the panel can't do anything with a message, and a command-line agent can
+// take a while (its first `npx` start downloads it). So while it starts, the place where the
+// conversation goes shows the start instead: each step, how long it is taking, and under Details what
+// was run and the last lines the agent printed. A start that fails stays on screen with its error, so
+// it can be read, copied and tried again. The core sends the whole report whenever it changes
+// (startup.rs); between reports the time of the step still running is counted on here. Once the AI
+// is ready, the header's status opens the report of that start.
+//
+// The text box stays usable throughout: a message sent during the start waits in the core until the
+// AI is ready, and the conversation (with the step in the working line) takes the screen's place.
+const startupEl = $('startup');
+const statusBtn = $('status');
+const SLOW_STEP_MS = 15000;
+// A start quicker than this (an API provider usually takes a few dozen ms) never shows the screen,
+// which would only flash.
+const SHOW_AFTER_MS = 300;
+// Said under a step that has been running for a while, by the core's step ids.
+const SLOW_HINTS = {
+  prepare: 'The agent is being installed or updated. That is only needed the first time and when a new version is out, and it needs the network.',
+  launch: 'The program is slow to start.',
+  handshake: 'The agent is slow to answer. If it was started with npx, it may be downloading first.',
+  session: 'The agent is starting the app’s tools for its session.',
+  restore: 'The agent is slow to switch to your model and level.',
+  tools: 'The app’s tools are slow to start.',
+  models: 'The service is slow to answer. If it runs on this computer, check that it is running.',
+};
+// Said above the error when a start fails, by the step it failed at. The error itself is often a
+// protocol message; the agent's own lines under Details usually say what really went wrong.
+const FAILED_HINTS = {
+  prepare: 'The agent could not be set up.',
+  launch: 'The program could not be started.',
+  handshake: 'The agent stopped before it answered. What it printed, under Details, usually says why.',
+  session: 'The agent could not open a session with the app’s tools.',
+  restore: 'The agent stopped while switching to your model and level.',
+  tools: 'The app’s tools could not be started.',
+  models: 'The service could not be reached.',
+};
+let startup = null; // the latest report from the core, or null
+let startupAt = 0; // when it arrived (performance.now())
+let startupPinned = false; // opened from the header: stays until closed
+let startupClosed = false; // a failed start's report was closed
+let startupDetails = null; // Details open or closed, once the user has toggled it (else: open on failure)
+let startupGaveWay = false; // a message was sent during this start: the conversation stays until it ends
+let startupTicker = null;
+let startupClearing = 0;
+let startupShowing = 0; // the timer that shows the screen once a start has gone on for SHOW_AFTER_MS
+
+function formatMs(ms) {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 10000) return `${(ms / 1000).toFixed(1)} s`;
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+/** How long ago the report came, which the times of a start still running are counted on by. */
+const sinceReport = () => (startup?.state === 'running' ? performance.now() - startupAt : 0);
+const runningStep = () => startup?.steps.find((s) => s.state === 'running');
+
+function startupShown() {
+  if (!startup) return false;
+  if (startupPinned) return true;
+  // Once a message is sent the conversation is shown, with the start in its working line, and it
+  // stays (also when sending failed: its error is in the conversation).
+  if (startup.state === 'running') {
+    // Already on screen (Try again, or another start straight after): it stays, without the wait.
+    const longEnough = !startupEl.hidden || startup.elapsedMs + sinceReport() >= SHOW_AFTER_MS;
+    return !requestActive && !startupGaveWay && longEnough;
+  }
+  if (startup.state === 'failed') return !startupClosed;
+  return false; // ready
+}
+
+function setStartup(report) {
+  clearTimeout(startupClearing);
+  if (!report && startupShown()) {
+    // New session and Start again clear the report and start the AI straight after: wait a moment
+    // for the new one, so the conversation doesn't flash up in between.
+    startupClearing = setTimeout(() => applyStartup(null), 150);
+    return;
+  }
+  applyStartup(report);
+}
+
+function applyStartup(report) {
+  startup = report || null;
+  startupAt = performance.now();
+  if (!startup) startupPinned = false;
+  if (startup?.state === 'running') startupClosed = false;
+  else startupGaveWay = false; // that start is over; the next one shows its screen again
+  renderStartup();
+  showStatusTitle();
+  if (workingTimer) showWorkingText();
+}
+
+/** Show or hide the start screen (in place of the conversation). `redraw` false: only when that changes. */
+function renderStartup(redraw = true) {
+  const shown = startupShown();
+  const wasShown = !startupEl.hidden;
+  clearTimeout(startupShowing);
+  if (!shown && startup?.state === 'running') {
+    const wait = SHOW_AFTER_MS - (startup.elapsedMs + sinceReport());
+    if (wait > 0) startupShowing = setTimeout(() => renderStartup(false), wait + 10);
+  }
+  if (shown === wasShown && !redraw) return;
+  startupEl.hidden = !shown;
+  log.hidden = shown;
+  clearInterval(startupTicker);
+  startupTicker = null;
+  if (!shown) {
+    startupEl.replaceChildren();
+    if (wasShown) log.scrollTop = log.scrollHeight; // back at the end of the conversation
+    return;
+  }
+  drawStartup();
+  if (startup.state === 'running') startupTicker = setInterval(tickStartup, 250);
+}
+
+function drawStartup() {
+  const r = startup;
+  const since = sinceReport();
+  const running = r.state === 'running';
+  const step = runningStep();
+  const slow = running && step && (step.ms ?? 0) + since >= SLOW_STEP_MS;
+  // A time that is still going carries where it stood in the report, for the ticker.
+  const clock = (ms, live) => h('span', { class: 'time', 'data-base': live ? ms : null }, formatMs(ms + (live ? since : 0)));
+  const title = { running: `Starting ${r.agent}`, ready: `${r.agent} started`, failed: `${r.agent} couldn’t start` }[r.state];
+
+  const steps = h(
+    'ol',
+    { class: 'steps' },
+    r.steps
+      .filter((s) => s.state !== 'skipped')
+      .map((s) =>
+        h(
+          'li',
+          { class: `step ${s.state}` },
+          h('span', { class: 'mark' }),
+          h('span', { class: 'label' }, s.label, s.state === 'failed' ? ' (failed)' : ''),
+          s.ms != null ? clock(s.ms, s.state === 'running') : h('span'),
+          s.detail && h('div', { class: 'detail' }, s.detail),
+        ),
+      ),
+  );
+
+  const actions = [];
+  if (r.state === 'failed') {
+    actions.push(h('button', { class: 'send', type: 'button', onclick: restartAgent }, 'Try again'), linkBtn('AI settings', openSettings));
+  } else if (slow) {
+    actions.push(linkBtn('Start again', restartAgent));
+  }
+  if (!running) {
+    const copy = linkBtn('Copy details', async () => {
+      copy.textContent = (await copyText(startupText(r))) ? 'Copied' : 'Couldn’t copy';
+      setTimeout(() => (copy.textContent = 'Copy details'), 1600);
+    });
+    actions.push(copy, linkBtn('Close', closeStartup));
+  } else if (startupPinned) {
+    actions.push(linkBtn('Close', closeStartup));
+  }
+
+  const details = h(
+    'details',
+    { open: startupDetails ?? r.state === 'failed' },
+    // A click flips it; the `toggle` event would also fire for the opening above.
+    h('summary', { onclick: () => (startupDetails = !details.open) }, 'Details'),
+    r.facts.length > 0 && h('dl', { class: 'facts' }, r.facts.map((f) => [h('dt', {}, f.label), h('dd', {}, f.value)])),
+    r.program && [
+      h('div', { class: 'output-head' }, 'What the agent printed'),
+      r.output.length
+        ? h('pre', { class: 'output' }, r.output.join('\n'))
+        : h('div', { class: 'empty' }, running ? 'Nothing yet.' : 'Nothing.'),
+    ],
+  );
+
+  const scroll = startupEl.scrollTop;
+  startupEl.replaceChildren(
+    ...[
+      h('div', { class: 'startup-head' }, h('h1', {}, title), clock(r.elapsedMs, running)),
+      running && h('p', { class: 'lead' }, 'You can already write your message. It is sent as soon as the AI is ready.'),
+      r.state === 'failed' && h('p', { class: 'lead' }, FAILED_HINTS[r.steps.find((s) => s.state === 'failed')?.id] || 'The AI stopped before it was ready.'),
+      steps,
+      slow && h('div', { class: 'note' }, `This is taking longer than usual. ${SLOW_HINTS[step.id] || ''}`.trim()),
+      r.error && h('div', { class: 'error' }, r.error),
+      actions.length > 0 && h('div', { class: 'actions' }, actions),
+      details,
+    ].filter(Boolean), // replaceChildren would print a false as the word "false"
+  );
+  startupEl.scrollTop = scroll;
+  const output = startupEl.querySelector('.output');
+  if (output) output.scrollTop = output.scrollHeight; // the newest lines
+}
+
+/** Count on the times still going, and redraw once the running step gets slow (for its note). */
+function tickStartup() {
+  if (startupEl.hidden || startup?.state !== 'running') return;
+  const since = sinceReport();
+  for (const t of startupEl.querySelectorAll('[data-base]')) t.textContent = formatMs(Number(t.dataset.base) + since);
+  const step = runningStep();
+  if (step && !startupEl.querySelector('.note') && (step.ms ?? 0) + since >= SLOW_STEP_MS) drawStartup();
+}
+
+function closeStartup() {
+  startupPinned = false;
+  if (startup?.state === 'failed') startupClosed = true;
+  renderStartup(false);
+  input.focus();
+}
+
+/** Drop the AI that is starting (or failed to) and start it afresh. */
+async function restartAgent() {
+  startupPinned = false;
+  startupDetails = null;
+  try {
+    await invoke('acp_new_session');
+  } catch (e) {
+    append(el('div', 'msg error', String(e)));
+  }
+}
+
+// The header's status opens the report of the latest start, and closes it again.
+function showStatusTitle() {
+  const r = startup;
+  statusBtn.classList.toggle('has-report', !!r);
+  statusBtn.title = !r
+    ? ''
+    : r.state === 'running'
+      ? 'Starting. Click to see how it is going.'
+      : r.state === 'failed'
+        ? 'It couldn’t start. Click for the details.'
+        : `Started in ${formatMs(r.elapsedMs)}. Click for the details of the start.`;
+}
+
+statusBtn.addEventListener('click', () => {
+  if (!startup || modalPane) return;
+  if (startupEl.hidden) {
+    startupPinned = true;
+    renderStartup();
+  } else if (startupPinned || startup.state === 'failed') {
+    closeStartup();
+  }
+});
+
+/** The report as plain text, to paste into a bug report or a message. */
+function startupText(r) {
+  const outcome = { running: 'still starting', ready: 'started', failed: 'could not start' }[r.state];
+  const lines = [`${r.agent}: ${outcome} (${formatMs(r.elapsedMs)})`];
+  if (r.error) lines.push('', r.error);
+  lines.push('', 'Steps:');
+  for (const s of r.steps) {
+    if (s.state === 'skipped') continue;
+    const time = s.ms != null ? `, ${formatMs(s.ms)}` : '';
+    lines.push(`  ${s.label}: ${s.state}${time}${s.detail ? ` (${s.detail})` : ''}`);
+  }
+  if (r.facts.length) lines.push('', ...r.facts.map((f) => `${f.label}: ${f.value}`));
+  if (r.program) lines.push('', 'What the agent printed:', ...(r.output.length ? r.output : ['(nothing)']));
+  return lines.join('\n');
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    // The older way: select it in a text box nobody sees and copy that.
+    const back = document.activeElement;
+    const area = h('textarea', { 'aria-hidden': 'true', style: 'position: fixed; left: -9999px; opacity: 0' });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (_) {}
+    area.remove();
+    back?.focus?.();
+    return ok;
+  }
+}
+
+// ---- Asking before an AI reads the notes
+//
+// An AI that asks about the notes (and is not one running on this computer) is refused until the
+// user has allowed it: the core tells the AI to wait and sends this panel a `consent` event. The card
+// says what Allow means (the text of the notes the AI looks at goes to it). Allow saves the choice (the
+// same one as AI settings, "Your notes") and has the AI carry on; Not now only closes the card.
+// If the AI is still finishing the request it was refused in, the follow-up goes as soon as that ends.
+let afterDone = null; // a message to send when the running request ends
+
+function showConsent({ ai }) {
+  if (log.querySelector('.consent-card')) return; // one question at a time
+  const who = ai || 'The AI';
+  const card = el('div', 'permission consent-card');
+  card.append(
+    el('div', 'title', `Let ${who} read your notes?`),
+    el('div', 'detail', `To answer, ${who} needs to look at what your notes say. The text of the notes it looks at is sent to ${who}. You can change this any time under AI settings.`),
+  );
+  const allow = el('button', '', 'Allow');
+  const notNow = el('button', 'reject', 'Not now');
+  allow.onclick = async () => {
+    card.classList.add('answered');
+    try {
+      await invoke('setup_call', { op: 'set_notes_access', args: { mode: 'allow' } });
+    } catch (e) {
+      card.classList.remove('answered');
+      card.append(el('div', 'msg error', String(e)));
+      return;
+    }
+    card.replaceChildren(el('div', 'msg notice', `${who} can read your notes now.`));
+    const message = 'You can read my notes now. Please carry on with my last question.';
+    if (busy) afterDone = message;
+    else send(message);
+  };
+  notNow.onclick = () => card.remove();
+  card.append(allow, notNow);
+  append(card);
 }
 
 // ---- AI settings, inside the panel
@@ -625,6 +954,10 @@ async function send(text) {
   thoughtEl = null;
   if (log.querySelector('.msg')) append(el('hr', 'divider'));
   append(userMessage(text, images));
+  // The message goes to the conversation, so any start report gives way to it (see setBusy).
+  startupPinned = false;
+  if (startup?.state === 'failed') startupClosed = true;
+  if (startup?.state === 'running') startupGaveWay = true;
   requestActive = true;
   setBusy(true);
   startWorking();
@@ -716,6 +1049,9 @@ window.addEventListener('keydown', (e) => {
       e.preventDefault();
       if (modalPane === 'settings') closeSettings();
       else closeModelPane();
+    } else if (!startupEl.hidden && (startupPinned || startup?.state === 'failed')) {
+      e.preventDefault();
+      closeStartup(); // a report that can be closed (not a start still going on its own)
     } else if (busy) {
       e.preventDefault();
       invoke('acp_cancel');
@@ -792,15 +1128,25 @@ async function listenToAgent() {
         else if (p.stopReason === 'cancelled') append(el('div', 'msg notice', 'Stopped.'));
         requestActive = false;
         setBusy(false);
+        if (afterDone) {
+          const message = afterDone;
+          afterDone = null;
+          send(message);
+        }
       }),
       on('options', renderOptions),
+      on('startup', setStartup),
+      on('consent', showConsent),
     ]);
   } catch (e) {
     append(el('div', 'msg error', `The AI panel couldn’t connect to the app: ${e}`));
   }
   invoke('acp_status').then(setStatus).catch(() => {});
   loadOptions();
+  loadStartup(); // the AI starts as the panel opens, often before this page is listening
 }
+
+const loadStartup = () => invoke('acp_startup').then(setStartup).catch(() => {});
 
 listen('command-bar:shown', () => {
   input.focus();
@@ -808,6 +1154,7 @@ listen('command-bar:shown', () => {
   // The AI may have been connected on the setup screen since last time.
   invoke('acp_status').then(setStatus).catch(() => {});
   loadOptions(); // the panel may have missed the event while it was closed
+  loadStartup();
 });
 
 listenToAgent();

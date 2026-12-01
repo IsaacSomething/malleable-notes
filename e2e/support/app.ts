@@ -24,7 +24,7 @@ export interface AppOptions {
   /** Connect an Ollama-style API at `baseUrl` (the tests' mock) using `model`. */
   ai?: { baseUrl: string; model: string; label?: string };
   /** Connect a command-line AI instead: `support/mock-agent.js`, run by node. */
-  cliAgent?: { mode: 'stubborn' | 'polite' };
+  cliAgent?: { mode: 'stubborn' | 'polite' | 'hang' | 'broken' };
 }
 
 export function freePort(): Promise<number> {

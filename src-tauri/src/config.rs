@@ -47,6 +47,42 @@ impl<'de> Deserialize<'de> for Appearance {
     }
 }
 
+/// Whether an AI may read what the user's notes say (the `data_search_notes`, `data_list_notes`
+/// and `data_read_note` tools). The text of the notes it looks at goes to that AI, so for an AI
+/// that is not on this computer the user is asked first.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NotesAccess {
+    /// An AI running on this computer (an Ollama model, say) may; any other AI (a cloud service,
+    /// a command-line agent, an external tool) has to be allowed by the user first.
+    #[default]
+    Ask,
+    /// Any AI the user has connected.
+    Allow,
+    /// No AI.
+    Deny,
+}
+
+impl NotesAccess {
+    /// Strict: only the three known names.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "ask" => Some(Self::Ask),
+            "allow" => Some(Self::Allow),
+            "deny" => Some(Self::Deny),
+            _ => None,
+        }
+    }
+}
+
+/// Lenient, and safe: an unknown value in a hand-edited `config.toml` means "ask".
+impl<'de> Deserialize<'de> for NotesAccess {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        Ok(Self::parse(name.trim().to_ascii_lowercase().as_str()).unwrap_or_default())
+    }
+}
+
 /// What the app is called until its owner gives it a name of their own.
 pub const DEFAULT_APP_NAME: &str = "Malleable Notes";
 
@@ -80,6 +116,8 @@ pub struct Config {
     /// The name the user gave the app on the second setup step. Empty means the
     /// default, [`DEFAULT_APP_NAME`].
     pub app_name: String,
+    /// Whether an AI may read the text of the user's notes (`ask`, `allow` or `deny`).
+    pub notes_access: NotesAccess,
     pub hotkeys: Hotkeys,
     pub mcp: McpConfig,
     pub agent: AgentConfig,
@@ -114,8 +152,9 @@ pub struct AgentConfig {
     /// command-line agent) or of `apis` (an HTTP chat API). Empty until the
     /// user has picked one in the setup window.
     pub preset: String,
-    /// Approve calls to this app's own (sandboxed, snapshotted) MCP tools
-    /// without asking. Other tool calls always ask.
+    /// Approve calls to this app's own MCP tools without asking: the tools that change the
+    /// interface (sandboxed and snapshotted, so every change can be undone) and the ones that
+    /// read notes (which `notes_access` decides, not this). Other tool calls always ask.
     pub auto_approve_app_tools: bool,
     /// Command-line agents that speak the Agent Client Protocol.
     pub presets: BTreeMap<String, AgentPreset>,
@@ -200,6 +239,7 @@ impl Default for Config {
             welcome_done: false,
             appearance: Appearance::default(),
             app_name: String::new(),
+            notes_access: NotesAccess::default(),
             hotkeys: Hotkeys::default(),
             mcp: McpConfig::default(),
             agent: AgentConfig::default(),

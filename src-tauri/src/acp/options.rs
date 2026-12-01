@@ -121,10 +121,28 @@ pub fn restore_step(
         .then(|| (option.id.clone(), want.clone()))
 }
 
+/// One choice in words, as the panel names it: "Model: Opus 5.5", "Level: High" (the AI's own
+/// names; the value itself when the option or the value is not on offer).
+pub fn describe_choice(views: &[OptionView], id: &str, value: &str) -> String {
+    let Some(view) = views.iter().find(|v| v.id == id) else { return format!("{id}: {value}") };
+    let label = if view.category == THOUGHT_LEVEL { "Level" } else { view.name.as_str() };
+    let name = view.choices.iter().find(|c| c.value == value).map_or(value, |c| c.name.as_str());
+    format!("{label}: {name}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn choices_are_described_in_the_panels_words() {
+        let views = views_from_json(&claude());
+        assert_eq!(describe_choice(&views, "model", "opus"), "Model: Opus 5.5");
+        assert_eq!(describe_choice(&views, "effort", "max"), "Level: Max");
+        assert_eq!(describe_choice(&views, "effort", "weird"), "Level: weird");
+        assert_eq!(describe_choice(&views, "nope", "x"), "nope: x");
+    }
 
     /// What the Claude adapter really sent (trimmed), including options we ignore.
     fn claude() -> Value {

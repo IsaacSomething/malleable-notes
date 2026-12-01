@@ -24,6 +24,7 @@ use tauri::{
 };
 
 use crate::acp::options::OptionView;
+use crate::acp::startup::Report as StartupReport;
 use crate::acp::{AgentHub, Status, BAR};
 use crate::ai::chat::Image;
 
@@ -398,10 +399,18 @@ pub async fn acp_status(hub: Hub<'_>) -> Result<Status, String> {
     Ok(hub.status())
 }
 
+/// How the AI's latest start went or is going: its steps, their times, and what the agent printed
+/// (`None` before anything was started). The panel shows it in place of the conversation while
+/// the AI starts. It asks when it loads and when it is shown; changes arrive as its `startup` event.
+#[tauri::command]
+pub async fn acp_startup(hub: Hub<'_>) -> Result<Option<StartupReport>, String> {
+    Ok(hub.startup())
+}
+
 /// The start of the agent's event names (`acp:<key>:`), which change every time the app
 /// starts. The panel listens for it followed by `update`, `status`, `permission`, `notice`,
-/// `done` and `options`. Only the panel's capability grants this command: the notes page
-/// shares the window, and Tauri would hand it any event it knows the name of.
+/// `done`, `options` and `startup`. Only the panel's capability grants this command: the notes
+/// page shares the window, and Tauri would hand it any event it knows the name of.
 #[tauri::command]
 pub async fn acp_subscribe(hub: Hub<'_>) -> Result<String, String> {
     Ok(hub.event_prefix().to_string())

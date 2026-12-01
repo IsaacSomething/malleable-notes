@@ -101,7 +101,7 @@ completes it on Unix. A bridge from before the token sends an MCP request as its
 a JSON-RPC error ("older than the app…") that the MCP client shows, instead of a bare `denied`.
 
 **Where:** `src-tauri/src/mcp/socket.rs:31`; pipe name in `src-tauri/src/paths.rs` (username + FNV hash of home).
-**Why:** accepts every connection and serves the full tool set (read/write/delete UI files, `data_inspect_shape`)
+**Why:** accepts every connection and serves the full tool set (read/write/delete UI files, `data_inspect_shape`, and since the note tools, read access to note text when `notes_access` allows it)
 with no token/peer check — unlike the token-gated HTTP transport. Any local program running as the user (e.g. a
 compromised npm dep) can rewrite `index.html` with JS that then runs in-app with full note IPC.
 **Fix:** require the same bearer token on the socket handshake (the `malleable-notes-mcp` stdio bridge passes it
@@ -233,6 +233,14 @@ synchronous writes. Throttle or offload the write.
   while settings is open), but add it to mirror `openSettings`. · **S**
 - `data_inspect_shape` shares meta enum values by default (`mcp.share_enum_values=true`) — consider default-off.
 - HTTP MCP has no explicit request body-size limit (`mcp/http.rs`) — add one.
+- **The "AI can't read notes" boundary is a tool-design property, not an enforced one.** With `notes_access` off
+  (or before the user allows a cloud AI) the AI is not *given a tool* to read notes, but an AI that may write
+  interface code can write a page that reads them through `notesApi` and logs them with `console.error`; the page's
+  console errors come back to the AI in `ui_write_file`/`ui_patch_file` results (`state.rs`, `reload.rs`). The README
+  words the promise accordingly. A real fix would redact or withhold console output while notes access is off, or run
+  AI-written code without the data API until the user allows it. · **M–L**
+- Note tools: the request guard (`AppState::begin_request`) holds only requests run by the app's own panel; an
+  external MCP client mixing `data_*_notes` with `ui_*` writes is not held to it (it has its own permission prompts).
 
 ---
 

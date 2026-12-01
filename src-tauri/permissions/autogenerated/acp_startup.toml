@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-acp-startup"
+description = "Enables the acp_startup command without any pre-configured scope."
+commands.allow = ["acp_startup"]
+
+[[permission]]
+identifier = "deny-acp-startup"
+description = "Denies the acp_startup command without any pre-configured scope."
+commands.deny = ["acp_startup"]

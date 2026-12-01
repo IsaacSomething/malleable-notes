@@ -62,11 +62,6 @@ pub async fn ui_revert(state: S<'_>, steps: Option<usize>) -> Result<Option<Comm
 }
 
 #[tauri::command]
-pub async fn ui_reset_default(state: S<'_>) -> Result<(), String> {
-    blocking(state, |s| s.reset_to_default()).await
-}
-
-#[tauri::command]
 pub async fn ui_reload(state: S<'_>) -> Result<(), String> {
     if state.throttle("reload", Duration::from_millis(300)) {
         state.reload.request();

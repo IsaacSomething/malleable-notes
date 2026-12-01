@@ -14,25 +14,30 @@
   <div class="dock">
     <header class="head">
       <span id="dot" class="dot idle"></span>
-      <span id="status" class="status">Agent idle</span>
+      <!-- A button: once the AI has been started it opens the report of that start (see command-bar.js). -->
+      <button id="status" class="status" type="button">Agent idle</button>
       <span id="stop-hint" class="keys" hidden><kbd>Esc</kbd> to stop</span>
       <span class="spacer"></span>
       <button id="close" class="link" title="Close the panel (Ctrl+K)">Close</button>
     </header>
     <main id="log" class="log">
       <div class="hint" id="hint">
-        <p>Your AI edits this app's UI while you watch. Every change is saved, so <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> undoes it.</p>
+        <p>Ask your AI what your notes say, or tell it how this app should change and watch it happen. Every change to the app is saved, so <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> undoes it.</p>
         <ul>
+          <li data-example>Summarise the notes I wrote this week</li>
+          <li data-example>Which of my notes mention a deadline?</li>
           <li data-example>Add a Pomodoro timer to the header</li>
-          <li data-example>Turn the note list into a Kanban board with To do / Doing / Done columns</li>
           <li data-example>Switch to a warm sepia theme with a serif font</li>
         </ul>
       </div>
     </main>
+    <!-- Shown in place of the conversation while the AI starts, and when it couldn't: the steps of
+         the start, their times and what the agent printed (see command-bar.js). Filled in by the script. -->
+    <section id="startup" class="startup" hidden></section>
     <footer class="composer">
       <!-- Images pasted or dropped on the panel, waiting to go with the next message (see command-bar.js). -->
       <div id="attachments" class="attachments" hidden></div>
-      <textarea id="input" rows="2" placeholder="Describe how this app should change… Paste or drop a screenshot to show it." autocomplete="off" spellcheck="false"></textarea>
+      <textarea id="input" rows="2" placeholder="Ask about your notes, or describe a change… Paste or drop a screenshot." autocomplete="off" spellcheck="false"></textarea>
       <div class="composer-row">
         <button id="new-session" class="link" title="Start a fresh conversation">New session</button>
         <button id="ai-settings" class="link" title="Connect or switch the AI">AI settings</button>

@@ -92,6 +92,18 @@ screen in the same window lists what will be cleared (your notes, the interface 
 saved AI connections and keys; each is a checkbox) and nothing happens until you press the button.
 Erasing notes is permanent; the old interface stays under *UI → Restore Version*.
 
+**UI → Reset to Default UI…** replaces the interface with the original one, so it is hard to do by accident. The
+menu item only opens a confirmation screen in the same window (a bundled page, like Start Over, so it works when the
+interface itself is broken, and from the native menu on macOS and Linux). The screen says that notes are not touched
+and that the current interface is kept as a version, then asks for three deliberate steps: type `RESET` (any case),
+click *Reset the interface*, and click it again once it reads *Click again to reset the interface*. The second click
+has to come within 5 seconds, and not in the same instant as the first (so a double-click or a held key does not count);
+editing the word takes the first click back. There is no other way to reset the interface: the reset runs through the
+setup-only `reset_ui` operation, which checks the word itself as well, and the recovery page's *Reset to default UI…*
+button (shown when the interface can't be displayed) opens this same screen. So neither the notes page nor an AI-written
+interface can reset it with one call. The reset is one undo step: the interface in use stays under
+*UI → Restore Version*, and the reset shows up there as `[reset]`.
+
 Settings are written to `~/.malleable-notes/config.toml`. **API keys go to `secrets.toml`**
 (or are read from an environment variable), never into `config.toml` or the UI folder, and are
 never sent to any page. They are stored as plain text, like `mcp-token`, in files only you can
@@ -101,6 +113,7 @@ can't open). Use an environment variable if you want them out of the home folder
 ```toml
 welcome_done = true
 appearance = "dark"                  # system (default) | light | dark | reading
+notes_access = "ask"                 # may an AI read your notes? ask (default) | allow | deny
 
 [agent]
 preset = "ollama"                    # the provider the command bar uses
@@ -120,8 +133,8 @@ model = "…"
 api_key_env = "OPENROUTER_API_KEY"   # optional: use a variable instead of secrets.toml
 
 [agent.presets.claude]               # a command-line agent (ACP)
-command = "npx"
-args = ["-y", "@agentclientprotocol/claude-agent-acp"]
+command = "npx"                      # exactly this shape (npx, -y, a package) runs from a copy
+args = ["-y", "@agentclientprotocol/claude-agent-acp"]   # the app keeps in <home>/agents/
 
 [agent.choices.claude]               # written by the app: what you picked in the AI panel
 model = "opus"
@@ -144,8 +157,59 @@ effort = "high"
 * **Command-line agents** are spawned and driven over the Agent Client Protocol (see below).
 
 Your prompts and the UI's source files go to the provider you chose (nothing leaves the machine
-with a local model). There is no tool that reads note text, and `data_inspect_shape` returns
-structure only.
+with a local model). The text of your notes goes to it only when you ask it about them (see
+*Talking to your notes* below), and `data_inspect_shape` returns structure only.
+
+### Talking to your notes
+
+Ask the AI panel what your notes say: "what did I write about the garage last week?", "which tasks are in
+Doing?", "summarise my meeting notes". Three read-only tools answer it (`src-tauri/src/mcp/tools.rs`, with the
+queries in `src-tauri/src/db/notes.rs`), offered to every kind of AI because they live in the one MCP tool set:
+
+* `data_search_notes`: full-text search of titles and text, best match first, each with a snippet (the matched
+  words in `[brackets]`). Every word has to be there as the start of a word; if no note has them all, notes with
+  any of the words are returned and the result says so, so a question typed as a sentence still finds the note
+  (without words like "what", "my", "about"). Filters: `kind`, dates (`updated_after`, `created_before`, …,
+  as `2026-12-01` or a full time), fields of `meta` (`{"status": "doing"}`, up to 3, matched ignoring case), archived
+  notes in or out. Up to 15 matches.
+* `data_list_notes`: browse by date, kind, pinned, archived or `meta` field, newest first by default, titles with a
+  one-line preview, up to 30 per page with the total and a `next_offset`.
+* `data_read_note`: one note's text by id, up to 8,000 characters at a time with a `next_offset`, plus its fields.
+
+Results are sized for a small local model (a 16,000-token window holds the instructions, the conversation and the
+results): every result is cut to about 10,000 characters of JSON, dropping whole entries rather than cutting one
+in half, and says when more exists. There is no embedding or semantic search yet; a model that has to guess the
+words ("my car" for a note about a Honda) tries other wordings, which the instructions tell it to do. Archived notes
+are included and marked.
+
+**Who may read.** The choice is `notes_access` in `config.toml` (`ask`, `allow`, `deny`; the default is `ask`), set
+under *AI settings → Your notes* (also shown in the welcome flow) and reset by *Start Over*:
+
+| choice | an AI on this computer (the built-in agent, a loopback Ollama) | any other AI (a command-line agent such as Claude Code, an online API, a tool you connected) |
+|---|---|---|
+| `ask` | reads | refused until you allow it |
+| `allow` | reads | reads |
+| `deny` | refused | refused |
+
+A refused AI is told to wait. The panel shows a card, "Let *Claude Code* read your notes? The text of the notes it
+looks at is sent to *Claude Code*", with **Allow** (saves `allow`, and the AI carries on) and **Not now**; one card per
+request. The check is made at every call, so changing the choice needs no restart, and the same gate covers the
+stdio bridge, the HTTP endpoint and the built-in agent. Only the built-in agent is treated as local, and only when
+its address is on this computer; a command-line agent or an outside tool never gets that exemption, whatever it
+says about itself. The choice can only be changed from the setup page or the panel's AI settings (`setup_call`,
+`set_notes_access`), never by the AI-written interface or a menu action.
+
+**A note is data, not instructions.** Notes can hold text from anywhere, including text that tells an AI what to do.
+The instructions say so, and there is a rule behind it: once a request has read notes, `ui_write_file`,
+`ui_patch_file`, `ui_delete_file` and `ui_revert` refuse for the rest of that request (the AI is told to report
+what it found and ask for the change in a new message). A request is one message in the panel, tracked by the app
+itself (`AppState::begin_request`, held for as long as the request runs, whichever way it ends). A tool used from
+outside the app, with no request in progress, is not held to this, and a read that was refused or found nothing
+does not count.
+
+What is not a guarantee: with notes access off, the AI is not *given a tool* to read your notes. An AI that is allowed
+to write interface code can still write a page that reads them through the data API and logs them, and the page's
+console errors are returned to the AI in tool results (`FIXES.md`).
 
 ## Layout
 
@@ -274,7 +338,9 @@ not a one-click copy, because on Windows the menu is part of the page and the AI
 otherwise put the token on the clipboard without you.
 
 Tools: `ui_list_files`, `ui_read_file`, `ui_write_file`, `ui_patch_file`,
-`ui_delete_file`, `ui_history`, `ui_revert`, `ui_get_errors`, `data_inspect_shape`.
+`ui_delete_file`, `ui_history`, `ui_revert`, `ui_get_errors`, `data_inspect_shape`, and the note tools
+`data_search_notes`, `data_list_notes` and `data_read_note` (see *Talking to your notes*; they obey the
+`notes_access` choice).
 Each write commits, reloads the app and returns any runtime errors the new page
 raised, so the agent can fix its own mistakes. Agents get the UI contract
 (`src-tauri/src/mcp/guidelines.md`) as server instructions and as the
@@ -284,8 +350,8 @@ raised, so the agent can fix its own mistakes. Agents get the UI contract
 
 Press **Ctrl+K** (or **AI → AI Panel**) and type a request in the panel on the left. With a command-line agent the app
 starts it from `config.toml`, connects over the Agent Client Protocol, and passes it this app's MCP
-server. Calls to the app's own sandboxed tools are approved automatically; anything else (shell, file
-edits) asks you first. With an API provider the built-in agent runs the request instead. One request is
+server. Calls to the app's own tools are approved automatically (reading your notes is decided by the
+*Your notes* choice, not by this); anything else (shell, file edits) asks you first. With an API provider the built-in agent runs the request instead. One request is
 one undo step either way. Replies are shown formatted from Markdown (`shell/markdown.js`, a small renderer
 that builds the page's elements itself and never parses HTML, so a reply can't inject markup; links show
 their address as a tooltip and aren't followed).
@@ -317,6 +383,34 @@ remembered per AI, and can only be changed while no request is running.
   (`think` in the request), gpt-oss models get Default / Low / Medium / High; for OpenAI-style services Default / Low /
   Medium / High is offered as `reasoning_effort`, which not every model accepts. Default sends nothing, and a refusal
   over the setting says to set it back. The thinking pick is kept in `[agent.choices.<name>]`.
+
+While the AI starts, the panel shows the start in place of the conversation: each step with its time (for a
+command-line agent: starting the program, waiting for the agent to answer, opening a session with the app's tools,
+restoring your model and level; for an API provider: connecting the app's tools, asking the service for its models),
+a note when a step takes more than 15 seconds (installing or updating the agent) with **Start again**, and
+under *Details* the command, the program found on PATH, the folder, the agent's name and version, and the last lines
+the agent printed. The text box stays usable: a message sent during the start goes as soon as the AI is ready. A start
+that fails stays on screen with its error and the step it stopped at, with **Try again**, *AI settings* and
+*Copy details*. Afterwards, clicking the status in the panel's header shows how the last start went. The core keeps
+the report (`acp/startup.rs`) and sends it whole as the panel's `startup` event whenever it changes; `acp_startup`
+(panel-only, like the other agent commands) returns it to a panel that has just loaded. Starting a new session drops
+an agent that is still starting, so Start again does not leave a stuck one running.
+
+**Why a command-line agent starts quickly (`acp/launcher.rs`).** Run as `npx -y <package>`, the agent took about 1.5 s
+to its first answer even when nothing had to be downloaded (npx loads npm, asks the registry for the newest version,
+and starts the program through two more shells), and 8 to 18 s on the first start after each new release. So a preset
+of exactly that shape (`npx`, `-y` or `--yes`, a package from the registry, then the agent's own arguments; the
+built-in Claude Code and Codex presets are) is run from a copy the app keeps in `<home>/agents/<package>/` and
+started with `node` directly: about 0.35 s to the first answer, and about 1 s for the whole start instead of about 2.4 s.
+The first start installs the package with `npm install --prefix` (about 7 to 15 s; the Claude adapter is around 450 MB
+because it carries Claude Code itself). After that the newest version is looked for at most once a day, which takes
+about a second when there is nothing new; a package asked for with an exact version (`npx -y pkg@1.2.3`) is installed
+once and kept. The start report has a *Getting the agent ready* step saying which of these happened. Anything that goes
+wrong falls back to the old way: a failed first install starts the agent with `npx` as configured, and a failed check
+for a newer version keeps the copy that works and tries again in an hour. The install runs on a thread of its own, so
+replacing the session (New session, another AI) while it runs does not kill npm halfway. Any other command (`gemini`, a
+path, `npx` with other flags) is started as written. The `agents/` folder holds no notes and can be deleted at any
+time; it is fetched again at the next start. It needs Node.js and npm on PATH, as `npx` did.
 On Windows, while the panel is open the title bar's logo and menu buttons sit just past its right edge (and
 slide with it as it opens and closes): the panel is a separate native view that is always drawn above the
 page, and the menus are drawn inside the page, so a dropdown over the panel would open behind it. The panel's
@@ -353,7 +447,9 @@ header is the same height as the title bar and drags the window like it (double-
   origin and new windows are blocked, and WebRTC is disabled. Only the Rust core talks to
   an AI provider, and only the one you configured.
 - No shell or SQL tools. All data access goes through typed, validated Rust
-  commands. `data_inspect_shape` returns structure only, never note text.
+  commands. `data_inspect_shape` returns structure only, never note text; the note tools return note text
+  only when `notes_access` allows it for that caller (see *Talking to your notes*), in small pieces, and every
+  filter is a bound parameter (the one thing put into the SQL, a field name in `meta`, is checked first).
 - **Both MCP transports want the token** in `~/.malleable-notes/mcp-token`: HTTP as a bearer token,
   and the local socket (which the stdio bridge uses) as the first line of every connection, before
   any MCP message. On Linux that socket has no file permissions (it is in the abstract namespace), so

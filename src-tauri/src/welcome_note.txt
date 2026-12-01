@@ -2,7 +2,7 @@ This note explains what {app_name} can do. It is an ordinary note: edit it, pin 
 
 The short version
 
-{app_name} is a note app that you reshape by asking. Your notes live in a database on this computer; there is no account and nothing is uploaded. An AI that you connect changes the app’s look and features for you, while you watch, and every change can be undone.
+{app_name} is a note app that you reshape by asking. Your notes live in a database on this computer; there is no account, and nothing leaves the computer unless you ask an online AI about your notes. An AI that you connect changes the app’s look and features for you, while you watch, and every change can be undone.
 
 Writing notes
 
@@ -18,7 +18,7 @@ Changing the app with AI
 - This note describes the interface the app starts with. Once your AI has changed things, some parts will look different from what is described here.
 - Connect an AI with Set Up AI… in the AI menu, or the AI settings link in the panel. You can use Ollama or LM Studio running on your own computer; Claude Code, Gemini CLI or Codex if they are installed; OpenAI, Anthropic, Google Gemini, OpenRouter or Groq with your own API key; or any other service that speaks the OpenAI chat format. You can add several and switch between them.
 - API keys are kept in a file in the data folder (secrets.toml), never in the interface files, and they are never sent to the interface.
-- Your requests, and the interface’s source files, go to the AI you chose. With a model on your own computer nothing leaves it. Your AI is given tools to change the interface and to look at the shape of your data (which kinds of items exist and which fields they have). It is not given a way to read your notes through this app.
+- Your requests, and the interface’s source files, go to the AI you chose. With a model on your own computer nothing leaves it. Your AI is given tools to change the interface, to look at the shape of your data (which kinds of items exist and which fields they have), and to read your notes so that you can ask it about them: what did I write about the garage last week, which tasks are open. To answer, it reads the notes it needs, and their text goes to that AI. An AI on your own computer can do this straight away; any other AI asks you first, and AI settings in the panel lets you allow every AI or none. A request that has read your notes can’t also change the app: ask for the change in a new message.
 - The status bar shows which AI is connected and whether it is working. Click it to open the panel. Esc stops a running request.
 - After many changes, choose Tidy Up UI… from the UI menu. It puts a request in the AI panel, for you to read and send, that asks your AI to reorganise the interface’s files without changing how it behaves.
 

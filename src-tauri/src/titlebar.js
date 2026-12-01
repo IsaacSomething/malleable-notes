@@ -54,7 +54,7 @@
       items: [
         { id: 'ui.revert', label: 'Revert Last UI Change', hotkey: hk.revert },
         { label: 'Restore Version', versions: true },
-        { id: 'ui.reset', label: 'Reset to Default UI' },
+        { id: 'ui.reset', label: 'Reset to Default UI…' },
         { id: 'ui.tidy', label: 'Tidy Up UI…' },
         '-',
         { label: 'Theme', themes: true },

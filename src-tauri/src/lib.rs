@@ -125,7 +125,9 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
                     state.revert(1)?;
                 }
             }
-            "ui.reset" => state.reset_to_default()?,
+            // Only asks: the reset itself happens on that screen, after a word is typed and a
+            // button is clicked twice (onboarding.rs, `reset_ui`).
+            "ui.reset" => onboarding::open(app, onboarding::Step::ResetUi)?,
             "ui.reload" => {
                 if state.throttle("reload", std::time::Duration::from_millis(300)) {
                     state.reload.request();
@@ -269,7 +271,6 @@ fn try_run() -> anyhow::Result<()> {
             commands::items_delete,
             commands::items_search,
             commands::ui_revert,
-            commands::ui_reset_default,
             commands::ui_reload,
             commands::ui_ready,
             commands::report_ui_error,
@@ -289,6 +290,7 @@ fn try_run() -> anyhow::Result<()> {
             command_bar::acp_subscribe,
             command_bar::acp_options,
             command_bar::acp_set_option,
+            command_bar::acp_startup,
             command_bar::command_bar_take_prefill,
             onboarding::setup_call,
         ])
@@ -340,7 +342,16 @@ fn try_run() -> anyhow::Result<()> {
             app.manage(state.clone());
             app.manage(Arc::new(usage::DiskCache::default())); // the size readout's kept disk figures
             backup::start(state.clone()); // a daily copy of the notes database
-            app.manage(acp::AgentHub::new(handle.clone(), state.clone()));
+            let hub = acp::AgentHub::new(handle.clone(), state.clone());
+            // When an AI asks for notes it may not read yet, the panel asks the user. (A weak
+            // reference: the hub holds the state, and the state holds this hook.)
+            let asker = Arc::downgrade(&hub);
+            let _ = state.on_notes_refused.set(Arc::new(move || {
+                if let Some(hub) = asker.upgrade() {
+                    hub.notes_consent_needed();
+                }
+            }));
+            app.manage(hub);
             app.manage(look.clone());
             app.manage(onboarding::Intent::new());
             app.manage(command_bar::PendingPrefill::default());

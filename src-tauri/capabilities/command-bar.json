@@ -16,6 +16,7 @@
     "allow-acp-subscribe",
     "allow-acp-options",
     "allow-acp-set-option",
+    "allow-acp-startup",
     "allow-setup-call",
     "allow-window-control",
     "allow-command-bar-take-prefill"

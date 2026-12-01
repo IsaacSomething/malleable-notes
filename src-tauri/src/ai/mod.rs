@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     clean_app_name, valid_provider_name, AgentConfig, AgentPreset, Appearance, ApiProvider, Config,
-    Protocol, BUILTIN_PRESETS, DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT,
+    NotesAccess, Protocol, BUILTIN_PRESETS, DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT,
 };
 use crate::paths::Paths;
 
@@ -208,6 +208,8 @@ pub struct ProviderView {
 #[derive(Debug, Serialize)]
 pub struct Overview {
     pub welcome_done: bool,
+    /// Whether an AI may read the user's notes: "ask", "allow" or "deny" (see [`NotesAccess`]).
+    pub notes_access: NotesAccess,
     pub active: Option<String>,
     pub providers: Vec<ProviderView>,
     pub templates: &'static [Template],
@@ -245,6 +247,7 @@ struct Inner {
     appearance: Appearance,
     /// The user's name for the app; empty means [`DEFAULT_APP_NAME`].
     app_name: String,
+    notes_access: NotesAccess,
     agent: AgentConfig,
     keys: BTreeMap<String, String>,
 }
@@ -304,6 +307,7 @@ impl AiSettings {
                 appearance: config.appearance,
                 // A hand-edited file may hold anything: keep only a name we would have accepted.
                 app_name: clean_app_name(&config.app_name).unwrap_or_default(),
+                notes_access: config.notes_access,
                 agent: config.agent.clone(),
                 keys,
             }),
@@ -326,6 +330,21 @@ impl AiSettings {
             return Ok(());
         }
         inner.appearance = appearance;
+        self.persist(&inner)
+    }
+
+    /// Whether an AI may read the text of the user's notes. Like the look, it lives here and not in
+    /// `AppState::config`, because this store is the one writer of `config.toml` while the app runs.
+    pub fn notes_access(&self) -> NotesAccess {
+        self.inner.read().unwrap().notes_access
+    }
+
+    pub fn set_notes_access(&self, access: NotesAccess) -> Result<()> {
+        let mut inner = self.inner.write().unwrap();
+        if inner.notes_access == access {
+            return Ok(());
+        }
+        inner.notes_access = access;
         self.persist(&inner)
     }
 
@@ -377,6 +396,8 @@ impl AiSettings {
         inner.welcome_done = false;
         inner.appearance = Appearance::System;
         inner.app_name.clear();
+        // A first launch asks again, whatever was allowed before.
+        inner.notes_access = NotesAccess::default();
         if forget_ai {
             let keep = inner.agent.auto_approve_app_tools;
             inner.agent = AgentConfig::default();
@@ -533,6 +554,7 @@ impl AiSettings {
         }
         Overview {
             welcome_done: inner.welcome_done,
+            notes_access: inner.notes_access,
             active: (!active.is_empty()).then_some(active),
             providers,
             templates: TEMPLATES,
@@ -650,6 +672,7 @@ impl AiSettings {
         cfg.welcome_done = inner.welcome_done;
         cfg.appearance = inner.appearance;
         cfg.app_name = inner.app_name.clone();
+        cfg.notes_access = inner.notes_access;
         cfg.agent = inner.agent.clone();
         write_atomic(&self.config_path, &cfg.to_toml()?)?;
         let secrets = SecretsFile { keys: inner.keys.clone() };
@@ -736,6 +759,49 @@ mod tests {
         assert_eq!(ai.app_name(), "My Notes");
         assert_eq!(ai.set_app_name("   ").unwrap(), DEFAULT_APP_NAME);
         assert_eq!(ai.custom_app_name(), "");
+    }
+
+    #[test]
+    fn reading_notes_is_asked_about_until_the_user_decides_and_the_choice_is_saved() {
+        let (ai, dir) = settings();
+        assert_eq!(ai.notes_access(), NotesAccess::Ask, "nothing is allowed until the user says so");
+        assert_eq!(ai.overview().notes_access, NotesAccess::Ask);
+
+        ai.set_notes_access(NotesAccess::Allow).unwrap();
+        assert_eq!(ai.notes_access(), NotesAccess::Allow);
+        assert_eq!(ai.overview().notes_access, NotesAccess::Allow);
+
+        // Another settings write must not lose it, and a new process reads it back.
+        ai.save(api("ollama", None, true)).unwrap();
+        let paths = Paths::at(dir.path());
+        let cfg = Config::load_or_create(&paths.config_path).unwrap();
+        assert_eq!(cfg.notes_access, NotesAccess::Allow);
+        assert_eq!(AiSettings::new(&cfg, &paths).notes_access(), NotesAccess::Allow);
+        assert!(std::fs::read_to_string(&paths.config_path).unwrap().contains("notes_access = \"allow\""));
+
+        ai.set_notes_access(NotesAccess::Deny).unwrap();
+        assert_eq!(Config::load_or_create(&paths.config_path).unwrap().notes_access, NotesAccess::Deny);
+
+        // A first launch asks again, with or without forgetting the AI.
+        ai.start_over(false).unwrap();
+        assert_eq!(ai.notes_access(), NotesAccess::Ask);
+        assert_eq!(Config::load_or_create(&paths.config_path).unwrap().notes_access, NotesAccess::Ask);
+    }
+
+    #[test]
+    fn only_the_three_known_names_set_the_notes_choice_and_anything_else_means_ask() {
+        for (name, want) in [("ask", NotesAccess::Ask), ("allow", NotesAccess::Allow), ("deny", NotesAccess::Deny)] {
+            assert_eq!(NotesAccess::parse(name), Some(want));
+        }
+        for bad in ["", "Allow", "yes", "true", "always", "allow "] {
+            assert_eq!(NotesAccess::parse(bad), None, "{bad:?}");
+        }
+        // In a hand-edited file an unknown word is no permission: it means "ask".
+        let hand_edited = |value: &str| toml::from_str::<Config>(&format!("notes_access = \"{value}\"")).unwrap().notes_access;
+        assert_eq!(hand_edited("allow"), NotesAccess::Allow);
+        assert_eq!(hand_edited(" DENY "), NotesAccess::Deny);
+        assert_eq!(hand_edited("whatever"), NotesAccess::Ask);
+        assert_eq!(toml::from_str::<Config>("").unwrap().notes_access, NotesAccess::Ask);
     }
 
     #[test]

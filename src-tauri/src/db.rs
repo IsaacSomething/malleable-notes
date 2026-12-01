@@ -12,6 +12,12 @@ use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtensio
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+mod notes;
+pub use notes::{
+    fit, NoteBrief, NoteFilter, NoteHit, NoteList, NoteSlice, NoteSort, SearchOutcome, DEFAULT_READ_CHARS,
+    MAX_READ_CHARS,
+};
+
 pub const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_META_BYTES: usize = 256 * 1024;
 pub const MAX_TITLE_CHARS: usize = 2_000;

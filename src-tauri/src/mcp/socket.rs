@@ -24,6 +24,7 @@ use interprocess::local_socket::{
 use rmcp::ServiceExt;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+use super::tools::Caller;
 use super::{token_matches, NotesMcp};
 use crate::paths::{socket_name, Paths};
 use crate::state::AppState;
@@ -143,7 +144,9 @@ pub async fn serve(state: Arc<AppState>, token: String) -> Result<()> {
                     return;
                 }
             }
-            match NotesMcp::new(state).serve((read, write)).await {
+            // A command-line agent started by the AI panel comes in this way too, so "external"
+            // means "not the app's own agent": it is asked about the notes like any other.
+            match NotesMcp::new(state, Caller::External).serve((read, write)).await {
                 Ok(running) => {
                     let _ = running.waiting().await;
                 }

@@ -106,7 +106,7 @@
       const page = h('div', { class: 'page' }, heading ? heading() : null);
       const mine = h('div');
       const found = h('div', { class: 'cards' }, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
-      page.append(mine, h('h2', {}, 'Found on this computer'), found, h('h2', {}, 'Add another'), addGrid());
+      page.append(mine, notesView(), h('h2', {}, 'Found on this computer'), found, h('h2', {}, 'Add another'), addGrid());
       const actions = footer ? footer(active()) : null;
       if (actions) page.append(h('div', { class: 'actions' }, actions));
       fillMine(mine);
@@ -115,6 +115,55 @@
         if (!state.form && found.isConnected) fillFound(found);
       });
       return page;
+    }
+
+    // ---- whether an AI may read the notes
+    //
+    // Asking the AI about what is in the notes means it is given their text. With a model on this
+    // computer that goes nowhere; with an online AI it goes to that service. The user decides, here
+    // and in the card the AI panel shows the first time an AI needs it (command-bar.js). The core
+    // checks the choice every time a note is read (mcp/tools.rs), so nothing has to restart.
+    const NOTES_CHOICES = [
+      ['ask', 'An AI on this computer can; any other asks me first'],
+      ['allow', 'Any AI I connect'],
+      ['deny', 'No AI'],
+    ];
+    const NOTES_HINTS = {
+      ask: 'An AI running on this computer (an Ollama model, say) can read your notes to answer questions, and nothing leaves the computer. Any other AI asks you first, in the AI panel, the first time it needs to.',
+      allow: 'Any AI you connect can read your notes to answer questions. The text of the notes it looks at is sent to that AI.',
+      deny: 'No AI can read your notes. You can still ask your AI to change the app.',
+    };
+
+    function notesView() {
+      const current = () => (NOTES_HINTS[state.overview?.notes_access] ? state.overview.notes_access : 'ask');
+      const select = h(
+        'select',
+        { id: 'notes-access', 'aria-label': 'Let the AI read my notes', 'aria-describedby': 'notes-access-hint', value: current() },
+        NOTES_CHOICES.map(([value, label]) => h('option', { value }, label)),
+      );
+      const hint = h('div', { class: 'hint', id: 'notes-access-hint' }, NOTES_HINTS[current()]);
+      select.addEventListener('change', async () => {
+        const wanted = select.value;
+        select.disabled = true;
+        try {
+          const saved = await call('set_notes_access', { mode: wanted });
+          state.overview.notes_access = saved.notes_access;
+          hint.textContent = NOTES_HINTS[current()];
+          toast('Saved');
+        } catch (e) {
+          select.value = current(); // back to what is really in force
+          toast(String(e));
+        } finally {
+          select.disabled = false;
+        }
+      });
+      return h(
+        'div',
+        {},
+        h('h2', {}, 'Your notes'),
+        h('p', { class: 'lead muted small' }, 'Ask your AI what your notes say, for example what you wrote last week or which tasks are open.'),
+        h('div', { class: 'field' }, h('label', { for: 'notes-access' }, 'Let the AI read my notes'), select, hint),
+      );
     }
 
     function fillMine(box) {
@@ -304,7 +353,7 @@
       return foundCard(
         cli.label,
         h('span', { class: 'badge ok' }, 'installed'),
-        h('div', { class: 'extra' }, h('div', { class: 'row' }, h('div', { class: 'grow muted small' }, 'Uses your existing login. The app only auto-approves its own tools and asks before anything else.'), use), status),
+        h('div', { class: 'extra' }, h('div', { class: 'row' }, h('div', { class: 'grow muted small' }, 'Uses your existing login. The app only auto-approves its own tools and asks before anything else. Whether it may read your notes is your choice under Your notes.'), use), status),
       );
     }
 
@@ -497,7 +546,7 @@
           { class: 'note' },
           local
             ? 'This runs on your computer. Nothing leaves it.'
-            : `Your requests go to ${hostOf(f.base_url || t?.base_url || '')}. Your notes don’t: the AI has no tool that reads them. It only sees your requests and the app’s interface files.`,
+            : `Your requests and the app’s interface files go to ${hostOf(f.base_url || t?.base_url || '')}. Your notes don’t, unless you ask it about them: you are asked first, and the text of the notes it looks at goes there too.`,
         ),
         status,
         h('div', { class: 'actions' }, btn('Cancel', showList), connectBtn),
@@ -548,7 +597,7 @@
         field('Name', h('input', { type: 'text', value: f.name, oninput: bind('name') }), 'Lowercase letters, digits, - and _.'),
         field('Command', h('input', { type: 'text', value: f.command, oninput: bind('command'), placeholder: 'for example: my-agent' })),
         field('Arguments', h('input', { type: 'text', value: f.args, oninput: bind('args'), placeholder: 'for example: --acp' }), 'Separate with spaces; use "quotes" around anything that contains a space.'),
-        h('div', { class: 'note' }, 'The agent runs with your user permissions. The app auto-approves only its own interface tools and asks before anything else.'),
+        h('div', { class: 'note' }, 'The agent runs with your user permissions. The app auto-approves only its own tools and asks before anything else. Whether it may read your notes is your choice under Your notes.'),
         status,
         h('div', { class: 'actions' }, btn('Cancel', showList), saveBtn),
       );

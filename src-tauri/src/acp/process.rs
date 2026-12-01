@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -16,6 +17,8 @@ const STDERR_LINES: usize = 40;
 pub struct AgentProcess {
     pub child: Child,
     stderr: Arc<Mutex<VecDeque<String>>>,
+    /// The task reading stderr. It ends when the agent, and whatever it started, have closed it.
+    stderr_reader: Option<tokio::task::JoinHandle<()>>,
     /// Windows: the job that holds the agent and everything it starts. Dropping it, or the
     /// app ending for any reason, ends them all. See [`job`].
     #[cfg(windows)]
@@ -32,6 +35,14 @@ impl AgentProcess {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Wait up to `limit` for the rest of the agent's stderr. An agent that quits usually says why
+    /// just before, and the closed connection can be noticed before that line has been read.
+    pub async fn settle_stderr(&mut self, limit: Duration) {
+        if let Some(reader) = self.stderr_reader.take() {
+            let _ = tokio::time::timeout(limit, reader).await;
+        }
     }
 }
 
@@ -142,7 +153,13 @@ pub fn resolve_command(cmd: &str) -> PathBuf {
     p.to_path_buf()
 }
 
-pub fn spawn(preset: &AgentPreset, cwd: &Path) -> Result<AgentProcess> {
+/// Start the agent. `on_line` is handed every line it writes to its error output (the AI panel
+/// shows them while the agent starts, see `startup.rs`); they are also kept for error messages.
+pub fn spawn(
+    preset: &AgentPreset,
+    cwd: &Path,
+    on_line: impl Fn(&str) + Send + 'static,
+) -> Result<AgentProcess> {
     let program = resolve_command(&preset.command);
     let mut cmd = Command::new(&program);
     cmd.args(&preset.args)
@@ -168,23 +185,25 @@ pub fn spawn(preset: &AgentPreset, cwd: &Path) -> Result<AgentProcess> {
     #[cfg(windows)]
     let job = child.raw_handle().and_then(job::Job::holding);
     let stderr = Arc::new(Mutex::new(VecDeque::new()));
-    if let Some(err) = child.stderr.take() {
+    let stderr_reader = child.stderr.take().map(|err| {
         let buf = stderr.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(err).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 tracing::debug!(target: "acp_agent_stderr", "{line}");
+                on_line(&line);
                 let mut b = buf.lock().unwrap();
                 if b.len() == STDERR_LINES {
                     b.pop_front();
                 }
                 b.push_back(line);
             }
-        });
-    }
+        })
+    });
     Ok(AgentProcess {
         child,
         stderr,
+        stderr_reader,
         #[cfg(windows)]
         _job: job,
     })

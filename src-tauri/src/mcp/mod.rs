@@ -1,12 +1,12 @@
-//! MCP server: sandboxed UI file tools plus privacy-preserving data
-//! inspection, served over a local socket (for the stdio bridge) and
-//! Streamable HTTP on loopback.
+//! MCP server: sandboxed UI file tools, structure-only data inspection, and read-only note
+//! tools that answer questions about what the notes say (only when the user allows it), served
+//! over a local socket (for the stdio bridge) and Streamable HTTP on loopback.
 
 pub mod http;
 pub mod socket;
 pub mod tools;
 
-pub use tools::NotesMcp;
+pub use tools::{today_note, Caller, NotesMcp};
 
 /// Teaches connected agents the app's contract. Sent as the server
 /// `instructions` and exposed as the `ui://guidelines` resource.

@@ -11,6 +11,7 @@ const call = (op, args) => invoke('setup_call', { op, args: args ?? {} });
 const view = document.getElementById('view');
 const STEPS = ['welcome', 'name', 'appearance', 'ai', 'try'];
 const EXAMPLES = [
+  'Summarise the notes I wrote this week',
   'Add a Kanban board for my tasks',
   'Put a Pomodoro timer in the header',
   'Switch to a warm sepia theme with a serif font',
@@ -61,8 +62,9 @@ function setStep(step) {
 }
 
 // The step to show for a name sent by the core: the numbered ones, or the
-// separate "Start over", "About", "All changes", HTTP and "App size and usage" screens.
-const stepFrom = (name) => (['ai', 'reset', 'about', 'history', 'http', 'usage'].includes(name) ? name : 'welcome');
+// separate "Start over", "Reset to the default interface", "About", "All changes", HTTP and
+// "App size and usage" screens.
+const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage'].includes(name) ? name : 'welcome');
 
 // Set by a screen that keeps working while it is showing (the usage screen measures every couple of
 // seconds): called when another screen takes its place, so it stops.
@@ -78,7 +80,7 @@ function render() {
   progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
   onLookChange = null;
-  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, about: aboutView, history: historyView, http: httpView, usage: usageView }[state.step]();
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView }[state.step]();
   view.replaceChildren(page);
   document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }
@@ -146,7 +148,7 @@ function welcomeView() {
     h(
       'div',
       { class: 'facts' },
-      fact('Your notes stay on your computer', 'They live in a database on this machine. There is no account and nothing is uploaded.'),
+      fact('Your notes stay on your computer', 'They live in a database on this machine. There is no account, and nothing leaves the computer unless you ask an online AI about your notes (you are asked first).'),
       fact('Describe changes, don’t code them', 'Press Ctrl+K and say what you want. Your AI edits the app’s interface in plain files and the app reloads in a blink.'),
       fact('Every change can be undone', 'Each change is saved as a version. Ctrl+Shift+Z undoes the last one, and your notes are never touched.'),
     ),
@@ -315,15 +317,15 @@ function tryView() {
   const aName = a ? (a.model ? `${a.label} · ${a.model}` : a.label) : '';
   page.append(
     a
-      ? h('div', { class: 'connected' }, h('div', {}, h('div', { class: 'title' }, `Connected to ${aName}`), h('div', { class: 'muted' }, 'You’re ready to reshape your notes app.')))
+      ? h('div', { class: 'connected' }, h('div', {}, h('div', { class: 'title' }, `Connected to ${aName}`), h('div', { class: 'muted' }, 'You’re ready to ask about your notes or reshape your app.')))
       : h('div', { class: 'connected none' }, h('div', {}, h('div', { class: 'title' }, 'No AI connected yet'), h('div', { class: 'muted' }, 'The notes app works fine without one, but you need an AI to change it.'), linkBtn('Connect one now', () => setStep('ai')))),
     h('h1', { style: 'margin-top:36px' }, 'How to change your app'),
     h(
       'ol',
       { class: 'how' },
       h('li', {}, 'Press ', h('kbd', {}, 'Ctrl'), ' ', h('kbd', {}, 'K'), ' anywhere in the app (or use the AI menu).'),
-      h('li', {}, 'Describe what you want in plain words.'),
-      h('li', {}, 'Watch the app rebuild itself. Undo with ', h('kbd', {}, 'Ctrl'), ' ', h('kbd', {}, 'Shift'), ' ', h('kbd', {}, 'Z'), ' or choose Restore Version in the UI menu.'),
+      h('li', {}, 'Ask about your notes, or describe what you want to change, in plain words.'),
+      h('li', {}, 'For a change, watch the app rebuild itself. Undo with ', h('kbd', {}, 'Ctrl'), ' ', h('kbd', {}, 'Shift'), ' ', h('kbd', {}, 'Z'), ' or choose Restore Version in the UI menu.'),
     ),
   );
   if (a) {
@@ -390,6 +392,111 @@ function resetView() {
   );
 }
 
+// ---------------------------------------------------------------- reset the interface
+
+// "UI, Reset to Default UI…". Replacing the interface is not something to do by accident, so it
+// takes three deliberate steps: type a word, click the button (which then asks to be clicked
+// again), and click it again. The core checks the word as well (onboarding.rs, `reset_ui`).
+const RESET_WORD = 'RESET';
+const ARMED_FOR_MS = 5000; // the second click has to come within this long...
+const SETTLE_MS = 700; // ...but not in the same moment: a double-click counts as one click
+
+function resetUiView() {
+  const status = h('div');
+  let armedAt = 0; // when the first click came (0: the button has not been clicked)
+  let armedTimer = null;
+  let working = false;
+
+  const typed = () => input.value.trim().toUpperCase() === RESET_WORD;
+
+  // The button follows what has been done so far.
+  function refresh() {
+    go.disabled = working || !typed();
+    go.textContent = working ? 'Resetting…' : armedAt ? 'Click again to reset the interface' : 'Reset the interface';
+    go.classList.toggle('armed', !!armedAt && !working);
+  }
+
+  // Back to "not clicked yet": the time ran out, or the word was changed.
+  function disarm() {
+    clearTimeout(armedTimer);
+    armedAt = 0;
+    status.className = '';
+    status.replaceChildren();
+    refresh();
+  }
+
+  async function onGo() {
+    if (working || !typed()) return;
+    if (!armedAt) {
+      armedAt = performance.now();
+      armedTimer = setTimeout(disarm, ARMED_FOR_MS);
+      setStatus(status, 'warn', 'Click the button again within 5 seconds to replace the interface. Nothing has changed yet.');
+      refresh();
+      return;
+    }
+    // Hardly later than the first click (a double-click, or a held key): not a second, deliberate one.
+    if (performance.now() - armedAt < SETTLE_MS) return;
+    working = true;
+    clearTimeout(armedTimer);
+    input.disabled = true;
+    refresh();
+    setStatus(status, 'busy', 'Resetting the interface…');
+    try {
+      await call('reset_ui', { confirm: input.value });
+      await call('close'); // back to the notes, which now load the default interface
+    } catch (e) {
+      working = false;
+      armedAt = 0;
+      input.disabled = false;
+      setStatus(status, 'bad', String(e));
+      refresh();
+    }
+  }
+
+  const input = h('input', {
+    type: 'text',
+    id: 'reset-word',
+    placeholder: RESET_WORD,
+    autocomplete: 'off',
+    spellcheck: 'false',
+    'aria-describedby': 'reset-word-hint',
+    oninput: disarm,
+    // Enter never resets anything: at most it moves on to the button.
+    onkeydown: (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (typed()) go.focus();
+    },
+  });
+  const go = btn('Reset the interface', onGo, 'erase');
+  refresh();
+  queueMicrotask(() => input.focus()); // the page is attached by the time this runs
+
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'Reset to the default interface'),
+    h('p', { class: 'lead' }, 'This replaces the interface your AI built with the original design. Every feature, layout and style it added will be gone from view.'),
+    h(
+      'div',
+      { class: 'facts' },
+      fact('Your notes are not touched', 'Only the interface changes. The notes, and everything else stored in the app, stay as they are.'),
+      fact('The interface you have now is kept as a version', 'It stays in the list under UI, Restore Version, so it can be brought back. View All Changes…, at the end of that list, shows every version.'),
+    ),
+    h(
+      'div',
+      { class: 'field' },
+      h('label', { for: 'reset-word' }, `Type ${RESET_WORD} to confirm`),
+      input,
+      h('div', { class: 'hint', id: 'reset-word-hint' }, 'Then click the button, and click it once more to confirm.'),
+    ),
+    // Room is kept for the note that appears after the first click, so the button does not move
+    // away from the pointer just before the second click.
+    h('div', { class: 'reset-note' }, status),
+    h('div', { class: 'actions' }, linkBtn('Cancel', () => call('close').catch((e) => toast(String(e)))), h('span', { class: 'spacer' }), go),
+  );
+}
+
 // ---------------------------------------------------------------- about
 
 function aboutView() {
@@ -404,7 +511,7 @@ function aboutView() {
       fact('Version', state.version || 'unknown'),
       // Renamed: still say what it is made from.
       state.customName ? fact('Made with', state.defaultName) : null,
-      fact('Your notes stay on this computer', 'They live in a database on this machine, and File, Open Data Folder shows where. There is no account and nothing is uploaded.'),
+      fact('Your notes stay on this computer', 'They live in a database on this machine, and File, Open Data Folder shows where. There is no account, and nothing leaves the computer unless you ask an online AI about your notes. You are asked first, and AI settings lets you allow every AI or none.'),
       fact('Every change can be undone', 'Each change to the interface is saved as a version. UI, Restore Version brings any of them back, and Ctrl+Shift+Z undoes the last one.'),
       fact('Built with', 'Rust and Tauri for the app, and Alpine.js in the default interface.'),
     ),

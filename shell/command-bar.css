@@ -21,6 +21,10 @@ html, body { background: var(--bg); font-size: 14px; line-height: 1.5; overflow:
   border-bottom: 1px solid color-mix(in srgb, var(--text) 15%, var(--bg)); font-size: 12.5px; color: var(--muted); user-select: none;
 }
 .status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+/* The header's status is a button that opens the report of the latest start, but reads as plain text. */
+#status { border: 0; padding: 0; background: none; font: inherit; text-align: left; cursor: default; }
+#status.has-report { cursor: pointer; }
+#status.has-report:hover { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
 .keys { white-space: nowrap; font-size: 12px; }
 .log { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 16px 14px; }
 .hint { color: var(--muted); font-size: 13px; }
@@ -77,7 +81,7 @@ html, body { background: var(--bg); font-size: 14px; line-height: 1.5; overflow:
 .permission .detail { font: 12px var(--mono); color: var(--muted); max-height: 90px; overflow: auto; white-space: pre-wrap; margin-bottom: 8px; }
 .permission button { border: 0; border-radius: 7px; padding: 5px 12px; margin-right: 6px; cursor: pointer; background: var(--text); color: var(--bg); font-size: 13px; }
 .permission button.reject { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1px var(--panel-border); }
-.setup-card .detail { font: inherit; font-size: 13px; max-height: none; }
+.setup-card .detail, .consent-card .detail { font: inherit; font-size: 13px; max-height: none; }
 .permission.answered { opacity: 0.55; }
 .permission.answered button { display: none; }
 .divider { border: 0; border-top: 1px solid var(--panel-border); margin: 14px 0 6px; }
@@ -89,6 +93,46 @@ html, body { background: var(--bg); font-size: 14px; line-height: 1.5; overflow:
 .working .spinner { margin-top: 0; }
 .working-word { animation: word-in 0.35s ease-out; }
 @keyframes word-in { from { opacity: 0; transform: translateY(2px); } }
+
+/* The AI starting, shown in place of the conversation (command-bar.js): a checklist of the steps
+   with their times, a note when one is slow, the error when the start failed, and under Details
+   what was run and what the agent printed. The markers are drawn like the plan's: a ring still to
+   come, a turning ring while running, a filled dot when done (green) or failed (red). */
+.startup { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 16px 14px; animation: fade-in 0.2s ease-out; }
+.startup[hidden] { display: none; }
+.startup-head { display: flex; align-items: baseline; gap: 10px; }
+.startup h1 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3; }
+.startup .time { margin-left: auto; flex: none; color: var(--muted); font: 12px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.startup .lead { margin: 4px 0 12px; color: var(--muted); font-size: 13px; }
+.steps { list-style: none; margin: 0; padding: 0; }
+.step { display: grid; grid-template-columns: 12px 1fr auto; column-gap: 10px; align-items: center; padding: 5px 0; font-size: 13px; }
+.step .mark { justify-self: center; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--line-strong); }
+.step .label { min-width: 0; }
+.step .time { margin: 0; }
+.step .detail { grid-column: 2 / 4; margin-top: 1px; color: var(--muted); font: 11.5px var(--mono); overflow-wrap: anywhere; }
+.step.pending { color: var(--muted); }
+.step.running .mark { width: 10px; height: 10px; border: 2px solid var(--text); border-right-color: transparent; animation: spin 0.7s linear infinite; }
+.step.done .mark { background: var(--ok); border-color: var(--ok); }
+.step.failed .mark { background: var(--bad); border-color: var(--bad); }
+.step.failed .label { color: var(--bad); }
+.startup .note { margin: 12px 0 0; padding: 1px 0 1px 12px; border-left: 2px solid var(--line-strong); color: var(--muted); font-size: 12.5px; }
+.startup .error {
+  margin: 14px 0 0; padding: 8px 10px; border-radius: 7px; background: var(--row); color: var(--bad);
+  font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto;
+}
+.startup .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 14px; }
+.startup details { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
+.startup summary { cursor: pointer; color: var(--muted); font-size: 12.5px; user-select: none; }
+.startup summary:hover { color: var(--text); }
+.startup .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 10px 0 0; font-size: 12px; }
+.startup .facts dt { color: var(--muted); }
+.startup .facts dd { margin: 0; min-width: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+.startup .output-head { margin: 14px 0 4px; font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.startup .output {
+  margin: 0; padding: 8px 10px; border-radius: 7px; background: var(--row); font: 11.5px/1.45 var(--mono);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto;
+}
+.startup .empty { color: var(--muted); font-size: 12.5px; }
 
 /* The composer sits at the bottom, like a chat box in a side bar. */
 .composer { flex: none; padding: 10px 14px 12px; border-top: 1px solid var(--panel-border); }
@@ -247,6 +291,6 @@ kbd { font-size: 11px; padding: 1px 5px; border: 1px solid var(--panel-border); 
 @keyframes spin { to { transform: rotate(360deg); } }
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 5; max-width: calc(100% - 24px); background: var(--text); color: var(--bg); padding: 7px 14px; border-radius: var(--radius); font-size: 12.5px; }
 @media (prefers-reduced-motion: reduce) {
-  .settings .skeleton, .spinner, .working-word, #model-btn, #model-btn.loading::after { animation: none; }
+  .settings .skeleton, .spinner, .working-word, #model-btn, #model-btn.loading::after, .startup, .step.running .mark { animation: none; }
   .thumb::after { transition: none; }
 }

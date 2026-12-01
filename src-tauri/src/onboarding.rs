@@ -31,7 +31,7 @@ use crate::acp::{AgentHub, BAR};
 use crate::ai::probe::{self, TestOutcome};
 use crate::ai::{self, SaveInput};
 use crate::appearance::{self, Appearance};
-use crate::config::{DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT, MAX_APP_NAME_CHARS};
+use crate::config::{NotesAccess, DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT, MAX_APP_NAME_CHARS};
 use crate::paths::ui_base_url;
 use crate::state::AppState;
 
@@ -52,6 +52,8 @@ const PANEL_OPS: &[&str] = &[
     "remove_provider",
     "set_active",
     "open_external",
+    // Whether an AI may read the notes: asked in the panel (a card) and set in its AI settings.
+    "set_notes_access",
 ];
 
 /// Which part of the screen to show.
@@ -64,6 +66,9 @@ pub enum Step {
     Ai,
     /// The "Start over" confirmation (File menu).
     Reset,
+    /// The "Reset to the default interface" confirmation (UI menu): a word to type, then a button
+    /// that asks to be clicked twice. The menu item opens this; it does not reset anything itself.
+    ResetUi,
     /// The About screen (Help menu).
     About,
     /// Every version of the interface (UI menu, Restore Version, View All Changes…).
@@ -76,6 +81,14 @@ pub enum Step {
 
 /// How many versions the "All changes" screen lists at most.
 const HISTORY_PAGE: usize = 500;
+
+/// The word the "Reset to the default interface" screen asks to have typed. Any case, and the
+/// core checks it as well as the page, so the typing step cannot be left out by skipping the page.
+const RESET_UI_WORD: &str = "RESET";
+
+fn reset_ui_confirmed(typed: &str) -> bool {
+    typed.trim().eq_ignore_ascii_case(RESET_UI_WORD)
+}
 
 /// The step the page should open on (read by the page when it loads).
 pub struct Intent(pub Mutex<Step>);
@@ -266,6 +279,18 @@ struct StartOver {
     forget_ai: bool,
 }
 
+/// What the user chose about AIs reading their notes: "ask", "allow" or "deny".
+#[derive(Debug, Deserialize)]
+struct NotesMode {
+    mode: String,
+}
+
+/// What the "Reset to the default interface" screen sends: the word the user typed.
+#[derive(Debug, Deserialize)]
+struct ResetUi {
+    confirm: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct Finish {
     open_bar: bool,
@@ -365,6 +390,18 @@ pub async fn setup_call(
             open(&app, Step::Welcome).map_err(err)?;
             Ok(Value::Null)
         }
+        // The "Reset to the default interface" screen, after its word was typed and its button
+        // clicked twice. The interface in use is saved as a version first (it stays under UI,
+        // Restore Version), so only the interface is replaced; notes are never touched. The notes
+        // page is not showing, so it is not reloaded here: leaving this screen loads it fresh.
+        "reset_ui" => {
+            let r: ResetUi = parse_args(a)?;
+            if !reset_ui_confirmed(&r.confirm) {
+                return Err(format!("Type {RESET_UI_WORD} to confirm."));
+            }
+            state.inner().blocking(|s| s.reset_to_default()).await.map_err(err)?;
+            Ok(Value::Null)
+        }
         // Leave without changing anything (Cancel on the "Start over" screen).
         "close" => {
             leave(&app).map_err(err)?;
@@ -434,6 +471,15 @@ pub async fn setup_call(
                 hub.new_session(); // the AI's instructions mention the name
             }
             out(json!({ "app_name": shown, "custom_app_name": state.ai.custom_app_name() }))
+        }
+        // Whether an AI may read what the user's notes say. The tools check this at every call, so
+        // nothing needs restarting for it to take effect.
+        "set_notes_access" => {
+            let m: NotesMode = parse_args(a)?;
+            let mode = NotesAccess::parse(&m.mode)
+                .ok_or_else(|| format!("{:?} is not one of ask, allow, deny", m.mode))?;
+            state.ai.set_notes_access(mode).map_err(err)?;
+            out(json!({ "notes_access": state.ai.notes_access() }))
         }
         "overview" => out(state.ai.overview()),
         "detect" => out(probe::detect().await),
@@ -555,7 +601,7 @@ mod tests {
         }
         // Not the welcome flow, the look, Start Over, or leaving the screen.
         for op in [
-            "context", "set_appearance", "set_app_name", "history", "restore_version", "reset_info", "start_over", "close", "finish",
+            "context", "set_appearance", "set_app_name", "history", "restore_version", "reset_info", "start_over", "reset_ui", "close", "finish",
             "http_info", "copy_http", "usage", "nope",
         ] {
             assert!(!PANEL_OPS.contains(&op), "{op} must stay on the setup page");
@@ -574,11 +620,19 @@ mod tests {
         let panel = url("http://tauri.localhost/command-bar.html");
         // The setup page, while setup is active, may run anything.
         assert!(caller_allowed("main", Some(&setup), true, "start_over"));
+        assert!(caller_allowed("main", Some(&setup), true, "reset_ui"));
+        assert!(caller_allowed("main", Some(&setup), true, "set_notes_access"));
         assert!(caller_allowed("main", Some(&setup), true, "save_provider"));
         // Not when setup is off, and not from the UI's own page.
         assert!(!caller_allowed("main", Some(&setup), false, "save_provider"));
         assert!(!caller_allowed("main", Some(&ui), true, "save_provider"));
         assert!(!caller_allowed("main", Some(&ui), false, "save_provider"));
+        // The reset in particular: only the confirmation screen can run it, never the notes page.
+        assert!(!caller_allowed("main", Some(&ui), true, "reset_ui"));
+        assert!(!caller_allowed("main", Some(&ui), false, "reset_ui"));
+        // Nor can it decide for itself whether an AI may read the notes.
+        assert!(!caller_allowed("main", Some(&ui), true, "set_notes_access"));
+        assert!(!caller_allowed("main", Some(&ui), false, "set_notes_access"));
         // The main web view showing the panel's address is still not the panel.
         assert!(!caller_allowed("main", Some(&panel), true, "save_provider"));
         // Any other web view is refused.
@@ -592,6 +646,19 @@ mod tests {
         assert_eq!(serde_json::to_value(Step::About).unwrap(), json!("about"));
         assert_eq!(serde_json::to_value(Step::Http).unwrap(), json!("http"));
         assert_eq!(serde_json::to_value(Step::Usage).unwrap(), json!("usage"));
+        assert_eq!(serde_json::to_value(Step::ResetUi).unwrap(), json!("resetui"));
+    }
+
+    #[test]
+    fn resetting_the_interface_needs_the_word_typed() {
+        // Any case, and stray spaces around it don't matter.
+        for ok in ["RESET", "reset", "Reset", "  reset  ", "rEsEt\n"] {
+            assert!(reset_ui_confirmed(ok), "{ok:?}");
+        }
+        // Nothing else will do: not empty, not part of the word, not with more around it.
+        for bad in ["", "   ", "res", "resets", "reset it", "re set", "yes", "RESET RESET", "reset\u{200b}"] {
+            assert!(!reset_ui_confirmed(bad), "{bad:?}");
+        }
     }
 
     #[test]
