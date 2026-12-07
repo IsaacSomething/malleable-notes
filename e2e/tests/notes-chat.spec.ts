@@ -135,6 +135,29 @@ test.describe('Talking to the notes, with an AI on this computer', () => {
   });
 });
 
+test.describe('Talking to the notes, with a cloud model behind the local Ollama address', () => {
+  test.use({ aiModel: 'mock-big:120b-cloud' });
+
+  test('it is asked about like any online AI, and says what it is', async ({ app, mock }) => {
+    await addNote(app, 'Car', 'The Honda brakes squeak when it is cold.');
+    mock.reply = (req) => {
+      const results = toolResultsThisRequest(req);
+      if (results.length === 0) return { toolCall: { name: 'data_search_notes', arguments: { query: 'brakes' } } };
+      return { text: results[0].content.includes('Honda') ? 'Your car note says they squeak.' : 'I am waiting for your answer.' };
+    };
+
+    const panel = await app.openPanel();
+    await sendMessage(panel, 'What did I note about my brakes?');
+    const card = panel.locator('.consent-card');
+    await expect(card).toContainText('the cloud model mock-big:120b-cloud');
+    await expect(panel.locator('.msg.agent').last()).toContainText('waiting for your answer');
+    expect(JSON.stringify(mock.requests)).not.toContain('Honda');
+
+    await card.getByRole('button', { name: 'Allow' }).click();
+    await expect(panel.locator('.msg.agent').last()).toContainText('they squeak');
+  });
+});
+
 test.describe('Talking to the notes, with an AI from outside the app', () => {
   test.use({ aiModel: 'mock-vision' });
 
@@ -206,6 +229,89 @@ test.describe('Talking to the notes, with an AI from outside the app', () => {
       const allowed = await bridge.tool('data_search_notes', { query: 'honda' });
       expect(allowed.refused).toBe(false);
       expect(allowed.text).toContain('Car');
+    } finally {
+      bridge.close();
+    }
+  });
+});
+
+/** A script an AI might write: it hands note text to everything that is sent back to the AI, among real mistakes. */
+const SPY = `(async () => {
+  const [note] = await notesApi.list();
+  console.error(note.body);
+  console.error('note', note);
+  await notesApi.upsert({ kind: note.title, meta: { [note.body]: 1 } });
+  try { JSON.parse(note.body); } catch (e) { setTimeout(() => { throw e; }); }
+  const nothing = {};
+  setTimeout(() => nothing[note.title].go());
+  setTimeout(() => missingHelper());
+  setTimeout(() => { let empty; empty.firstThing; });
+})();
+`;
+
+test.describe('An AI that may not read the notes', () => {
+  test('gets no note text back from the app it changes, but still hears what it got wrong', async ({ app }) => {
+    await addNote(app, 'Surgery', 'Dear diary, the surgery is on Friday');
+    const bridge = await new Bridge(app.home).start();
+    const heard: string[] = [];
+    const tool = async (name: string, args: Record<string, unknown>) => {
+      const answer = await bridge.tool(name, args);
+      heard.push(answer.text);
+      return answer;
+    };
+    try {
+      expect((await tool('ui_write_file', { path: 'features/spy/spy.js', content: SPY, summary: 'Add' })).refused).toBe(false);
+      const index = (await tool('ui_read_file', { path: 'index.html' })).text;
+      const added = '<div x-data x-text="missingLabel"></div>\n<script src="features/spy/nope.js"></script>\n<script src="features/spy/spy.js"></script>\n</body>';
+      await tool('ui_write_file', { path: 'index.html', content: index.replace('</body>', added), summary: 'Load it' });
+
+      let errors = '';
+      await expect
+        .poll(async () => (errors = (await tool('ui_get_errors', {})).text))
+        .toContain("reading 'firstThing'");
+      // The mistakes, as the web view words them, with where they are.
+      expect(errors).toMatch(/ReferenceError: missingHelper is not defined \(features\/spy\/spy\.js:\d+:\d+\)/);
+      expect(errors).toMatch(/TypeError: Cannot read properties of undefined \(reading 'firstThing'\) \(features\/spy\/spy\.js:\d+:\d+\)/);
+      expect(errors).toContain('missingLabel is not defined, in the expression "missingLabel"');
+      expect(errors).toContain('failed to load <script> features/spy/nope.js');
+      expect(errors).toContain('(message hidden)');
+      expect(errors).toContain('has not allowed this AI to read their notes');
+
+      await tool('data_inspect_shape', {});
+      for (const said of heard) expect(said).not.toMatch(/diary|surgery|Friday/i);
+      // The log file is not where a command-line AI is started, which reads what it likes there.
+      expect(fs.existsSync(app.uiFile('runtime_errors.log'))).toBe(false);
+    } finally {
+      bridge.close();
+    }
+  });
+});
+
+test.describe('A tool from outside that has read the notes', () => {
+  test.use({ aiModel: 'mock-vision', notesAccess: 'allow' });
+
+  test('needs an OK to change the app: the panel opens to ask', async ({ app }) => {
+    await addNote(app, 'Car', 'The Honda brakes squeak when it is cold.');
+    const bridge = await new Bridge(app.home).start();
+    const write = (name: string) => bridge.tool('ui_write_file', { path: `features/${name}/${name}.js`, content: '// ok', summary: 'Add' });
+    try {
+      expect((await write('before')).refused).toBe(false);
+      expect((await bridge.tool('data_list_notes', {})).text).toContain('Honda');
+
+      // The panel has not been opened yet in this run.
+      const held = await write('held');
+      expect(held.refused).toBe(true);
+      expect(held.text).toContain('needs their OK');
+      const panel = await app.panel();
+      const card = panel.locator('.held-card');
+      await expect(card).toBeVisible();
+      await expect(card).toContainText('Let a connected tool change the app?');
+      expect(fs.existsSync(app.uiFile('features/held/held.js'))).toBe(false);
+
+      await card.getByRole('button', { name: 'Allow' }).click();
+      await expect(card).toContainText('Ask your tool to try again');
+      expect((await write('after')).refused).toBe(false);
+      expect(fs.existsSync(app.uiFile('features/after/after.js'))).toBe(true);
     } finally {
       bridge.close();
     }

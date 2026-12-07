@@ -19,12 +19,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    clean_app_name, valid_provider_name, AgentConfig, AgentPreset, Appearance, ApiProvider, Config,
-    NotesAccess, Protocol, BUILTIN_PRESETS, DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT,
+    clean_app_name, read_toml, valid_provider_name, AgentConfig, AgentPreset, Appearance, ApiProvider,
+    Config, NotesAccess, Protocol, BUILTIN_PRESETS, DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT,
 };
 use crate::paths::Paths;
 
@@ -247,6 +247,7 @@ struct SecretsFile {
     keys: BTreeMap<String, String>,
 }
 
+#[derive(Clone)]
 struct Inner {
     welcome_done: bool,
     appearance: Appearance,
@@ -271,6 +272,17 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// Why the saved API keys could not be read, if they couldn't. The app then starts without them,
+/// and leaves the file as it is.
+pub fn secrets_problem(path: &Path) -> Option<String> {
+    read_toml::<SecretsFile>(path).err().map(|e| {
+        format!(
+            "{e}, so your saved API keys were not loaded. The file has not been changed: fix it (File, Open Data \
+             Folder) and restart the app, or delete it and enter your keys again."
+        )
+    })
 }
 
 /// Trim and drop a trailing slash so `base_url + "/chat/completions"` is right.
@@ -334,8 +346,9 @@ impl AiSettings {
         if inner.appearance == appearance {
             return Ok(());
         }
+        let before = inner.clone();
         inner.appearance = appearance;
-        self.persist(&inner)
+        self.commit(&mut inner, before)
     }
 
     /// Whether an AI may read the text of the user's notes. Like the look, it lives here and not in
@@ -349,8 +362,9 @@ impl AiSettings {
         if inner.notes_access == access {
             return Ok(());
         }
+        let before = inner.clone();
         inner.notes_access = access;
-        self.persist(&inner)
+        self.commit(&mut inner, before)
     }
 
     /// The name to show for the app: the user's own, or the default.
@@ -373,8 +387,9 @@ impl AiSettings {
         let name = clean_app_name(raw)?;
         let mut inner = self.inner.write().unwrap();
         if inner.app_name != name {
+            let before = inner.clone();
             inner.app_name = name;
-            self.persist(&inner)?;
+            self.commit(&mut inner, before)?;
         }
         Ok(Self::display_name(&inner))
     }
@@ -398,6 +413,7 @@ impl AiSettings {
     /// setting is kept).
     pub fn start_over(&self, forget_ai: bool) -> Result<()> {
         let mut inner = self.inner.write().unwrap();
+        let before = inner.clone();
         inner.welcome_done = false;
         inner.appearance = Appearance::System;
         inner.app_name.clear();
@@ -409,7 +425,7 @@ impl AiSettings {
             inner.agent.auto_approve_app_tools = keep;
             inner.keys.clear();
         }
-        self.persist(&inner)
+        self.commit(&mut inner, before)
     }
 
     pub fn auto_approve_app_tools(&self) -> bool {
@@ -428,6 +444,7 @@ impl AiSettings {
             bail!("choose a model first");
         }
         let mut inner = self.inner.write().unwrap();
+        let before = inner.clone();
         let Some(api) = inner.agent.apis.get_mut(name) else {
             bail!("there is no API provider called {name:?}");
         };
@@ -435,18 +452,19 @@ impl AiSettings {
             return Ok(());
         }
         api.model = model.to_string();
-        self.persist(&inner)
+        self.commit(&mut inner, before)
     }
 
     /// Remember a pick from the AI panel so the next session starts with it.
     pub fn set_choice(&self, name: &str, id: &str, value: &str) -> Result<()> {
         let mut inner = self.inner.write().unwrap();
+        let before = inner.clone();
         let slot = inner.agent.choices.entry(name.to_string()).or_default();
         if slot.get(id).is_some_and(|v| v == value) {
             return Ok(());
         }
         slot.insert(id.to_string(), value.to_string());
-        self.persist(&inner)
+        self.commit(&mut inner, before)
     }
 
     pub fn set_welcome_done(&self, done: bool) -> Result<()> {
@@ -454,8 +472,9 @@ impl AiSettings {
         if inner.welcome_done == done {
             return Ok(());
         }
+        let before = inner.clone();
         inner.welcome_done = done;
-        self.persist(&inner)
+        self.commit(&mut inner, before)
     }
 
     /// Resolve the stored key for provider `name`, falling back to the
@@ -572,6 +591,7 @@ impl AiSettings {
             bail!("the name {name:?} is not allowed (use lowercase letters, digits, - and _)");
         }
         let mut inner = self.inner.write().unwrap();
+        let before = inner.clone();
         match input.kind.as_str() {
             "api" => {
                 if inner.agent.presets.contains_key(&name) {
@@ -637,11 +657,12 @@ impl AiSettings {
         if input.activate {
             inner.agent.preset = name;
         }
-        self.persist(&inner)
+        self.commit(&mut inner, before)
     }
 
     pub fn remove(&self, name: &str) -> Result<()> {
         let mut inner = self.inner.write().unwrap();
+        let before = inner.clone();
         let had_api = inner.agent.apis.remove(name).is_some();
         inner.keys.remove(name);
         inner.agent.choices.remove(name);
@@ -654,7 +675,7 @@ impl AiSettings {
         if inner.agent.preset == name {
             inner.agent.preset.clear();
         }
-        self.persist(&inner)
+        self.commit(&mut inner, before)
     }
 
     pub fn set_active(&self, name: &str) -> Result<()> {
@@ -662,18 +683,24 @@ impl AiSettings {
         if !inner.agent.apis.contains_key(name) && !inner.agent.presets.contains_key(name) {
             bail!("there is no provider called {name:?}");
         }
+        let before = inner.clone();
         inner.agent.preset = name.to_string();
-        self.persist(&inner)
+        self.commit(&mut inner, before)
+    }
+
+    /// Save a change to the settings. If it can't be saved it is taken back, so the app never goes
+    /// on doing something it has just said it could not do (reading notes, say).
+    fn commit(&self, inner: &mut Inner, before: Inner) -> Result<()> {
+        self.persist(inner).inspect_err(|_| *inner = before)
     }
 
     /// Write `config.toml` (re-reading it first so edits made by hand to other
-    /// sections survive) and `secrets.toml`.
+    /// sections survive) and `secrets.toml`. A file that can't be read is never written
+    /// over: whatever is in it, hotkeys or API keys, would be lost.
     fn persist(&self, inner: &Inner) -> Result<()> {
-        let mut cfg = if self.config_path.exists() {
-            Config::load_or_create(&self.config_path).unwrap_or_default()
-        } else {
-            Config::default()
-        };
+        let unsaved = |e: anyhow::Error| anyhow!("{e}, so nothing was saved. Fix the file (File, Open Data Folder) and try again.");
+        let mut cfg: Config = read_toml(&self.config_path).map_err(unsaved)?.unwrap_or_default();
+        read_toml::<SecretsFile>(&self.secrets_path).map_err(unsaved)?;
         cfg.welcome_done = inner.welcome_done;
         cfg.appearance = inner.appearance;
         cfg.app_name = inner.app_name.clone();
@@ -1015,6 +1042,42 @@ mod tests {
         let mut bad = api("x", None, true);
         bad.protocol = Some("soap".into());
         assert!(ai.save(bad).is_err());
+    }
+
+    #[test]
+    fn a_file_with_a_mistake_in_it_is_never_written_over() {
+        for (file, broken) in [
+            ("config.toml", "welcome_done = true\n[hotkeys]\nreload = \"F6\n"),
+            ("secrets.toml", "[keys]\nollama = \"sk-secret-123\n"),
+        ] {
+            let (ai, dir) = settings();
+            ai.save(api("ollama", Some("sk-secret-123"), true)).unwrap();
+            std::fs::write(dir.path().join(file), broken).unwrap();
+
+            let said = format!("{:#}", ai.set_notes_access(NotesAccess::Allow).unwrap_err());
+            assert!(said.contains(file) && said.contains("nothing was saved"), "{said}");
+            assert!(!said.contains("sk-secret"), "{said}");
+            assert_eq!(std::fs::read_to_string(dir.path().join(file)).unwrap(), broken);
+            // What could not be saved does not happen either.
+            assert_eq!(ai.notes_access(), NotesAccess::Ask, "{file}");
+            assert!(ai.start_over(true).is_err());
+            assert!(ai.active().is_some(), "{file}: nothing was forgotten");
+
+            // Once the file is gone (or fixed), the same change goes through.
+            std::fs::remove_file(dir.path().join(file)).unwrap();
+            ai.set_notes_access(NotesAccess::Allow).unwrap();
+            assert_eq!(ai.notes_access(), NotesAccess::Allow);
+        }
+    }
+
+    #[test]
+    fn unreadable_keys_are_reported_at_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.toml");
+        assert_eq!(secrets_problem(&path), None, "no file is fine");
+        std::fs::write(&path, "[keys]\nopenai = \"sk-secret-123\n").unwrap();
+        let said = secrets_problem(&path).unwrap();
+        assert!(said.contains("line 2") && !said.contains("sk-secret"), "{said}");
     }
 
     #[test]

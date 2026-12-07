@@ -26,6 +26,8 @@ const state = {
   customName: '', // the user's own name, saved ('' while there is none)
   nameDraft: '', // what the name field holds
   maxNameChars: 40,
+  firstRun: false, // the welcome flow has not been finished
+  problem: '', // what the settings problem screen says
 };
 
 // ---------------------------------------------------------------- helpers
@@ -63,8 +65,8 @@ function setStep(step) {
 
 // The step to show for a name sent by the core: the numbered ones, or the
 // separate "Start over", "Reset to the default interface", "About", "All changes", HTTP,
-// "App size and usage", "Ideas to build", "Set up Ollama" and "Libraries" screens.
-const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries'].includes(name) ? name : 'welcome');
+// "App size and usage", "Ideas to build", "Set up Ollama", "Libraries" and settings problem screens.
+const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'problem'].includes(name) ? name : 'welcome');
 
 // Set by a screen that keeps working while it is showing (the usage screen measures every couple of
 // seconds): called when another screen takes its place, so it stops.
@@ -80,7 +82,7 @@ function render() {
   progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
   onLookChange = null;
-  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView }[state.step]();
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, problem: problemView }[state.step]();
   view.replaceChildren(page);
   document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }
@@ -516,6 +518,27 @@ function aboutView() {
       fact('Built with', 'Rust and Tauri for the app, and Alpine.js in the default interface.'),
     ),
     h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),
+  );
+}
+
+// ---------------------------------------------------------------- a settings problem
+
+// A settings file could not be read (at startup) or written (from a menu). The core says what
+// happened; the page only shows it and leads on.
+function problemView() {
+  const onwards = () => (state.firstRun ? setStep('welcome') : call('close').catch((e) => toast(String(e))));
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'There is a problem with your settings'),
+    ...state.problem.split('\n\n').map((text) => h('p', { class: 'lead' }, text)),
+    h(
+      'div',
+      { class: 'actions' },
+      btn('Open data folder', () => invoke('menu_action', { id: 'file.open_data' }).catch((e) => toast(String(e)))),
+      h('span', { class: 'spacer' }),
+      btn(state.firstRun ? 'Continue' : 'Back to my notes', onwards, 'primary'),
+    ),
   );
 }
 
@@ -1149,6 +1172,8 @@ async function init() {
   try {
     const ctx = await call('context');
     state.step = stepFrom(ctx.step);
+    state.firstRun = !!ctx.first_run;
+    state.problem = ctx.problem || '';
     state.version = ctx.version || '';
     // Opened again from the menu: paint in the look the user already chose.
     state.appearance = ctx.appearance || 'system';
@@ -1170,6 +1195,8 @@ listen('setup:goto', async (e) => {
   const ctx = await call('context').catch(() => null);
   if (ctx) {
     state.appearance = ctx.appearance || 'system';
+    state.firstRun = !!ctx.first_run;
+    state.problem = ctx.problem || '';
     state.version = ctx.version || state.version;
     applyAppearance(state.appearance);
     applyName(ctx);

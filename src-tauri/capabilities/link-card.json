@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "link-card",
+  "description": "The card that asks before a web link is opened in the system browser (see links.rs). Matched by web view label: the mutable UI must never get these, or it could answer its own question. The commands check the caller themselves as well.",
+  "webviews": ["link-card"],
+  "permissions": [
+    "allow-link-pending",
+    "allow-link-answer"
+  ]
+}

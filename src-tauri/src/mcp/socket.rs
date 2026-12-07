@@ -31,6 +31,8 @@ use crate::state::AppState;
 
 /// Starts the first line a client sends, before any MCP message; the token follows it.
 pub const AUTH_PREFIX: &str = "malleable-notes-auth ";
+/// May follow the token, then the key the app gave the AI panel's agent for this run.
+pub const AUTH_PANEL: &str = " panel ";
 /// The app's answer to a good first line.
 pub const AUTH_OK: &str = "ok";
 /// The app's answer to a missing or wrong token. The connection is closed after it.
@@ -57,8 +59,8 @@ pub fn name(paths: &Paths) -> std::io::Result<Name<'static>> {
 /// What a new connection's first line was.
 #[derive(Debug, PartialEq)]
 enum Greeting {
-    /// The right token: MCP may start.
-    Token,
+    /// The right token: MCP may start. `panel`: it is the AI panel's own agent.
+    Token { panel: bool },
     /// No token, a wrong one, or nothing in time.
     Refused,
     /// An MCP request straight away: a `malleable-notes-mcp` from before the token, still
@@ -74,7 +76,7 @@ Point your MCP client at the malleable-notes-mcp next to the app you run (or bui
 /// whatever the client sent after it is still there for MCP. The line is at most
 /// [`MAX_AUTH_LINE`] bytes: an older bridge's first MCP request may be longer, and is then
 /// just refused.
-async fn greet<R: AsyncBufRead + Unpin>(reader: &mut R, token: &str) -> Greeting {
+async fn greet<R: AsyncBufRead + Unpin>(reader: &mut R, token: &str, panel_key: &str) -> Greeting {
     let mut line = Vec::new();
     let mut limited = (&mut *reader).take(MAX_AUTH_LINE);
     let read = tokio::time::timeout(AUTH_TIMEOUT, limited.read_until(b'\n', &mut line)).await;
@@ -83,8 +85,15 @@ async fn greet<R: AsyncBufRead + Unpin>(reader: &mut R, token: &str) -> Greeting
     }
     let Ok(line) = std::str::from_utf8(&line) else { return Greeting::Refused };
     let line = line.trim_end_matches(['\n', '\r']);
-    if line.strip_prefix(AUTH_PREFIX).is_some_and(|given| token_matches(given, token)) {
-        return Greeting::Token;
+    if let Some(given) = line.strip_prefix(AUTH_PREFIX) {
+        let (given, key) = match given.split_once(AUTH_PANEL) {
+            Some((given, key)) => (given, Some(key)),
+            None => (given, None),
+        };
+        if token_matches(given, token) {
+            // A wrong key is not refused, only not believed: the stricter rules apply.
+            return Greeting::Token { panel: key.is_some_and(|k| token_matches(k, panel_key)) };
+        }
     }
     match serde_json::from_str::<serde_json::Value>(line) {
         Ok(msg) if msg["jsonrpc"] == "2.0" && !msg["id"].is_null() => Greeting::OlderBridge(msg["id"].clone()),
@@ -95,7 +104,7 @@ async fn greet<R: AsyncBufRead + Unpin>(reader: &mut R, token: &str) -> Greeting
 /// The one line sent back before the connection is closed (or MCP starts).
 fn answer(greeting: &Greeting) -> String {
     match greeting {
-        Greeting::Token => format!("{AUTH_OK}\n"),
+        Greeting::Token { .. } => format!("{AUTH_OK}\n"),
         Greeting::Refused => format!("{AUTH_DENIED}\n"),
         Greeting::OlderBridge(id) => {
             let error = serde_json::json!({
@@ -130,11 +139,12 @@ pub async fn serve(state: Arc<AppState>, token: String) -> Result<()> {
         tokio::spawn(async move {
             let (read, mut write) = tokio::io::split(conn);
             let mut read = BufReader::new(read);
-            let greeting = greet(&mut read, &token).await;
+            let greeting = greet(&mut read, &token, &state.panel_key).await;
             let sent = write.write_all(answer(&greeting).as_bytes()).await;
-            match greeting {
-                Greeting::Token if sent.is_ok() => {}
-                Greeting::Token => return,
+            let caller = match greeting {
+                Greeting::Token { panel: true } if sent.is_ok() => Caller::PanelAgent,
+                Greeting::Token { panel: false } if sent.is_ok() => Caller::External,
+                Greeting::Token { .. } => return,
                 Greeting::Refused => {
                     tracing::warn!("MCP socket: refused a connection that did not send the token");
                     return;
@@ -143,10 +153,10 @@ pub async fn serve(state: Arc<AppState>, token: String) -> Result<()> {
                     tracing::warn!("MCP socket: refused an older malleable-notes-mcp (it sends no token)");
                     return;
                 }
-            }
-            // A command-line agent started by the AI panel comes in this way too, so "external"
-            // means "not the app's own agent": it is asked about the notes like any other.
-            match NotesMcp::new(state, Caller::External).serve((read, write)).await {
+            };
+            // Both are asked about the notes: only the app's own agent knows where its model runs.
+            tracing::debug!("MCP socket: connected as {caller:?}");
+            match NotesMcp::new(state, caller).serve((read, write)).await {
                 Ok(running) => {
                     let _ = running.waiting().await;
                 }
@@ -166,7 +176,7 @@ mod tests {
         client.write_all(sent).await.unwrap();
         drop(client); // the rest of the stream ends here
         let mut reader = BufReader::new(server);
-        let greeting = greet(&mut reader, "secret-token").await;
+        let greeting = greet(&mut reader, "secret-token", "panel-key").await;
         let mut rest = Vec::new();
         reader.read_to_end(&mut rest).await.unwrap();
         (greeting, rest)
@@ -178,11 +188,18 @@ mod tests {
         let mut sent = format!("{AUTH_PREFIX}secret-token\n").into_bytes();
         sent.extend_from_slice(msg);
         let (greeting, rest) = check(&sent).await;
-        assert_eq!(greeting, Greeting::Token);
+        assert_eq!(greeting, Greeting::Token { panel: false });
         assert_eq!(answer(&greeting), "ok\n");
         assert_eq!(rest, msg, "nothing after the first line may be eaten");
         // A Windows line ending is fine too.
-        assert_eq!(check(format!("{AUTH_PREFIX}secret-token\r\n").as_bytes()).await.0, Greeting::Token);
+        assert_eq!(check(format!("{AUTH_PREFIX}secret-token\r\n").as_bytes()).await.0, Greeting::Token { panel: false });
+        // The AI panel's agent adds this run's key. A wrong one is not believed, and the token still counts.
+        for (key, panel) in [("panel-key", true), ("an-old-key", false), ("", false)] {
+            let line = format!("{AUTH_PREFIX}secret-token{AUTH_PANEL}{key}\n");
+            assert_eq!(check(line.as_bytes()).await.0, Greeting::Token { panel }, "{key:?}");
+        }
+        let line = format!("{AUTH_PREFIX}wrong{AUTH_PANEL}panel-key\n");
+        assert_eq!(check(line.as_bytes()).await.0, Greeting::Refused, "the key is not a way in");
     }
 
     #[tokio::test]

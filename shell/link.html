@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open link</title>
+  <link rel="stylesheet" href="appearance.css">
+  <link rel="stylesheet" href="link.css">
+  <script src="link.js" defer></script>
+</head>
+<body>
+  <div class="card" role="dialog" aria-modal="true" aria-labelledby="title">
+    <h1 id="title">Open this link in your browser?</h1>
+    <p class="site" id="site"></p>
+    <div class="address" id="address" tabindex="0"></div>
+    <p class="note" id="note">Everything in the address is sent to that site.</p>
+    <div class="actions">
+      <button id="cancel" type="button">Cancel</button>
+      <!-- Enabled a moment after the card appears (link.js). -->
+      <button id="open" class="primary" type="button" disabled>Open link</button>
+    </div>
+  </div>
+</body>
+</html>

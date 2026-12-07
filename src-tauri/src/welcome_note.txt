@@ -10,7 +10,7 @@ Writing notes
 - The search box finds words in the titles and text of all your notes as you type. Esc clears it.
 - Pin keeps a note at the top of the list. Archive moves it into the Archive tab, where Restore brings it back. Delete asks you to click twice and cannot be undone.
 - The status bar along the bottom shows how many notes you have, and the word count and last save time of the note you have open.
-- Notes are plain text.
+- Notes are plain text, and may use Markdown. Preview, above the note, shows it formatted: [words](https://example.com) or a bare web address becomes a link. Before a link opens in your web browser, the app shows you the address and asks.
 
 Changing the app with AI
 

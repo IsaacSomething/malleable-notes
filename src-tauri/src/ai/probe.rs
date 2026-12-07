@@ -300,13 +300,50 @@ pub struct LocalModel {
     pub cloud: bool,
 }
 
-/// Whether an entry of Ollama's `/api/tags` is a model that runs elsewhere: the local server lists
-/// it and passes requests on. Ollama says so (`remote_host`, `remote_model`); so does the name
-/// (`…:cloud`, `…-cloud`).
+/// Whether a model's name marks it as one of Ollama's cloud models (`…:cloud`, `…-cloud`).
+pub fn is_cloud_name(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase(); // Ollama ignores case in names
+    name.ends_with(":cloud") || name.ends_with("-cloud")
+}
+
+/// Whether an entry of Ollama's `/api/tags`, or its answer to `/api/show`, is a model that runs
+/// elsewhere: the local server lists it and passes requests on. Ollama says so (`remote_host`,
+/// `remote_model`); so does the name.
 fn is_cloud_entry(entry: &Value) -> bool {
     let filled = |key: &str| entry[key].as_str().is_some_and(|s| !s.is_empty());
-    let name = entry["name"].as_str().unwrap_or_default();
-    filled("remote_host") || filled("remote_model") || name.ends_with(":cloud") || name.ends_with("-cloud")
+    filled("remote_host") || filled("remote_model") || is_cloud_name(entry["name"].as_str().unwrap_or_default())
+}
+
+/// Whether `model` at `base_url` runs on this computer, so that giving it the text of the notes
+/// sends the text nowhere. A local address is not enough: Ollama passes requests for its cloud
+/// models on to its own servers. A copy of one can have any name, so a local server is asked.
+///
+/// When Ollama's own protocol is in use and it can't say, the answer is no. Other local servers
+/// (LM Studio and the like) don't have the question, and no cloud models either.
+pub async fn runs_on_this_computer(protocol: Protocol, base_url: &str, model: &str) -> bool {
+    if !is_local(base_url) || is_cloud_name(model) {
+        return false;
+    }
+    // Ollama's native API is at the server's root, also when it is used through `/v1`.
+    let root = normalize_for(Protocol::Ollama, base_url);
+    let show = async {
+        let response = http_client(base_url)
+            .ok()?
+            .post(format!("{root}/api/show"))
+            .timeout(Duration::from_secs(5))
+            .json(&json!({ "model": model }))
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        response.json::<Value>().await.ok()
+    };
+    match show.await {
+        Some(answer) => !is_cloud_entry(&answer),
+        None => protocol != Protocol::Ollama,
+    }
 }
 
 #[derive(Debug, Serialize, Default)]

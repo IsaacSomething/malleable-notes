@@ -11,12 +11,14 @@ pub mod config;
 pub mod db;
 pub mod jail;
 pub mod libraries;
+pub mod links;
 pub mod mcp;
 pub mod menu;
 pub mod nudges;
 pub mod onboarding;
 pub mod paths;
 pub mod protocol;
+pub mod redact;
 pub mod reload;
 pub mod reminders;
 pub mod shortcuts;
@@ -174,7 +176,10 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
                     // UI, Theme: the same choice the welcome flow's Appearance step makes.
                     let chosen = appearance::Appearance::parse(name)
                         .ok_or_else(|| anyhow::anyhow!("unknown theme {name:?}"))?;
-                    state.ai.set_appearance(chosen)?;
+                    // A menu has nowhere of its own to say why nothing happened.
+                    if let Err(e) = state.ai.set_appearance(chosen) {
+                        return onboarding::show_problem(app, format!("{e:#}"));
+                    }
                     appearance::apply(app, chosen);
                 }
             }
@@ -249,7 +254,7 @@ fn try_run() -> anyhow::Result<()> {
     if fresh {
         tracing::info!("extracted default UI to {}", paths.ui_dir.display());
     }
-    let config = Config::load_or_create(&paths.config_path)?;
+    let (config, config_problem) = Config::load_or_recover(&paths.config_path)?;
     let protocol_root = paths.ui_dir.clone();
     // The base look, shared with the `ui://` handler (which tags HTML with it).
     let look = appearance::Shared::new(config.appearance);
@@ -289,6 +294,9 @@ fn try_run() -> anyhow::Result<()> {
             commands::menu_action,
             commands::ui_history,
             commands::window_control,
+            links::link_open,
+            links::link_pending,
+            links::link_answer,
             command_bar::command_bar_hide,            command_bar::command_bar_resize,
             command_bar::dock_width,
             command_bar::acp_prompt,
@@ -301,6 +309,8 @@ fn try_run() -> anyhow::Result<()> {
             command_bar::acp_options,
             command_bar::acp_set_option,
             command_bar::acp_startup,
+            command_bar::acp_held,
+            command_bar::acp_release,
             command_bar::command_bar_take_prefill,
             onboarding::setup_call,
         ])
@@ -315,6 +325,9 @@ fn try_run() -> anyhow::Result<()> {
             {
                 if let Err(e) = command_bar::layout(window.app_handle()) {
                     tracing::debug!("AI panel layout failed: {e:#}");
+                }
+                if let Err(e) = links::layout(window.app_handle()) {
+                    tracing::debug!("link card layout failed: {e:#}");
                 }
             }
         })
@@ -362,13 +375,39 @@ fn try_run() -> anyhow::Result<()> {
                     hub.notes_consent_needed();
                 }
             }));
+            // When a tool from outside is held back from changing the app, open the panel and ask.
+            let app_handle = handle.clone();
+            let _ = state.on_change_held.set(Arc::new(move || {
+                let app = app_handle.clone();
+                // Not on this thread: opening the panel for the first time creates its web view.
+                tauri::async_runtime::spawn_blocking(move || {
+                    if !command_bar::is_open(&app) {
+                        if let Err(e) = command_bar::show(&app) {
+                            tracing::warn!("could not open the AI panel to ask about a change: {e:#}");
+                        }
+                    }
+                    if let Some(hub) = app.try_state::<Arc<acp::AgentHub>>() {
+                        hub.change_consent_needed();
+                    }
+                });
+            }));
             app.manage(hub);
             app.manage(look.clone());
-            app.manage(onboarding::Intent::new());
+            // A settings file that could not be read is said so on screen, before anything else.
+            let problems: Vec<String> =
+                config_problem.into_iter().chain(ai::secrets_problem(&paths.secrets_path)).collect();
+            let intent = onboarding::Intent::new();
+            if !problems.is_empty() {
+                tracing::warn!("{}", problems.join(" "));
+                *intent.0.lock().unwrap() = onboarding::Step::Problem;
+            }
+            // First launch starts on the welcome screen, inside the main window.
+            let setup_mode = onboarding::SetupMode::new(!state.ai.welcome_done() || !problems.is_empty());
+            app.manage(intent);
+            app.manage(onboarding::Problem(std::sync::Mutex::new(problems.join("\n\n"))));
             app.manage(command_bar::PendingPrefill::default());
             app.manage(command_bar::Dock::default());
-            // First launch starts on the welcome screen, inside the main window.
-            let setup_mode = onboarding::SetupMode::new(!state.ai.welcome_done());
+            app.manage(links::Pending::default());
             app.manage(setup_mode.clone());
 
             let watcher = watcher::start(snapshots, reload, on_change)?;

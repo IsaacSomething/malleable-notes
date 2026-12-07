@@ -21,7 +21,9 @@ fn relevant(root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     let rel = rel.to_string_lossy().replace('\\', "/");
     let first = rel.split('/').next().unwrap_or("");
-    if rel.is_empty() || first.eq_ignore_ascii_case(".git") || rel.eq_ignore_ascii_case(ERRORS_LOG) {
+    // `.claude` is Claude Code's own bookkeeping, not part of the app: no reload, no version.
+    let not_the_app = [".git", ".claude"].iter().any(|d| first.eq_ignore_ascii_case(d));
+    if rel.is_empty() || not_the_app || rel.eq_ignore_ascii_case(ERRORS_LOG) {
         return None;
     }
     Some(rel)

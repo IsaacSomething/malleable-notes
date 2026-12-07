@@ -137,7 +137,12 @@ impl ReloadBus {
         {
             let mut errs = self.errors.lock().unwrap();
             if let Some(e) = errs.iter_mut().find(|e| e.text == text) {
-                e.count += 1;
+                e.count = e.count.saturating_add(1);
+                // A page stuck in a loop repeats one error thousands of times. The file is
+                // rewritten only when the count doubles; `errors` always has the exact one.
+                if !e.count.is_power_of_two() {
+                    return;
+                }
             } else if errs.len() < MAX_ERRORS {
                 errs.push(ErrorEntry { text, count: 1 });
             } else {
@@ -145,6 +150,11 @@ impl ReloadBus {
             }
         }
         self.write_log();
+    }
+
+    /// The reports themselves, without how often each came.
+    pub fn error_texts(&self) -> Vec<String> {
+        self.errors.lock().unwrap().iter().map(|e| e.text.clone()).collect()
     }
 
     pub fn errors(&self) -> Vec<String> {
@@ -224,6 +234,23 @@ mod tests {
         assert_eq!(settled.errors, vec!["[RuntimeError] boom (x2)".to_string()]);
         let log = std::fs::read_to_string(dir.path().join("runtime_errors.log")).unwrap();
         assert!(log.contains("boom (x2)"));
+    }
+
+    #[test]
+    fn an_error_repeated_in_a_loop_rarely_rewrites_the_log() {
+        let (bus, _count, dir) = bus();
+        let log = dir.path().join("runtime_errors.log");
+        let on_disk = || std::fs::read_to_string(&log).unwrap();
+        let mut writes = 0;
+        for _ in 0..1000 {
+            std::fs::write(&log, "untouched").unwrap();
+            bus.report_error("[ConsoleError] again");
+            writes += usize::from(on_disk() != "untouched");
+        }
+        assert_eq!(writes, 10, "at 1, 2, 4 … 512");
+        assert_eq!(bus.errors(), ["[ConsoleError] again (x1000)"], "the count is still exact");
+        bus.report_error("[ConsoleError] something new");
+        assert!(on_disk().contains("something new") && on_disk().contains("(x1000)"), "{}", on_disk());
     }
 
     #[tokio::test]

@@ -24,9 +24,14 @@ export interface AppOptions {
   /** Connect an Ollama-style API at `baseUrl` (the tests' mock) using `model`. */
   ai?: { baseUrl: string; model: string; label?: string };
   /** Connect a command-line AI instead: `support/mock-agent.js`, run by node. */
-  cliAgent?: { mode: 'stubborn' | 'polite' | 'editor' | 'hang' | 'broken' };
+  cliAgent?: { mode: 'stubborn' | 'polite' | 'editor' | 'asker' | 'hang' | 'broken' };
+  /** What the user chose under "Your notes" (left out: ask). */
+  notesAccess?: 'allow' | 'deny';
   /** Extra environment variables for the app. */
   env?: Record<string, string>;
+  /** Use this text as `config.toml` instead of one made from the options above. For a broken one:
+   * the app is then expected to open on a setup screen. */
+  config?: string;
 }
 
 export function freePort(): Promise<number> {
@@ -44,7 +49,8 @@ export function freePort(): Promise<number> {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function configToml(options: AppOptions, httpPort: number, pidFile: string): string {
-  const lines = [`welcome_done = ${!options.firstRun}`, '', '[mcp]', 'http_enabled = true', `http_port = ${httpPort}`, ''];
+  const access = options.notesAccess ? [`notes_access = "${options.notesAccess}"`] : [];
+  const lines = [`welcome_done = ${!options.firstRun}`, ...access, '', '[mcp]', 'http_enabled = true', `http_port = ${httpPort}`, ''];
   if (options.cliAgent) {
     // JSON strings are valid TOML strings, and keep the backslashes of Windows paths intact.
     const q = JSON.stringify;
@@ -81,7 +87,7 @@ function configToml(options: AppOptions, httpPort: number, pidFile: string): str
 }
 
 const isPanel = (p: Page) => p.url().includes('/command-bar.html');
-const isMain = (p: Page) => /^http:\/\/(ui|tauri)\.localhost\//.test(p.url()) && !isPanel(p);
+const isMain = (p: Page) => /^http:\/\/(ui|tauri)\.localhost\//.test(p.url()) && !isPanel(p) && !p.url().includes('/link.html');
 
 export class App {
   private constructor(
@@ -100,7 +106,7 @@ export class App {
     fs.mkdirSync(home);
     const httpPort = await freePort();
     const cdpPort = await freePort();
-    fs.writeFileSync(path.join(home, 'config.toml'), configToml(options, httpPort, path.join(dir, 'agent-pids.txt')));
+    fs.writeFileSync(path.join(home, 'config.toml'), options.config ?? configToml(options, httpPort, path.join(dir, 'agent-pids.txt')));
     const logPath = path.join(dir, 'app.log');
     const log = fs.openSync(logPath, 'w');
     const proc = spawn(APP_EXE, [], {
@@ -136,7 +142,7 @@ export class App {
     await expect.poll(() => context.pages().some(isMain), { timeout: 30_000, message: 'the main window to load' }).toBe(true);
     const main = app.main();
     await main.waitForLoadState('domcontentloaded');
-    if (options.firstRun) await expect(main).toHaveURL(/onboarding\.html/);
+    if (options.firstRun || options.config !== undefined) await expect(main).toHaveURL(/onboarding\.html/);
     else await app.notesReady();
     return app;
   }

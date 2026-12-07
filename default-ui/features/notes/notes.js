@@ -47,14 +47,17 @@ Features.register({
             <div class="toolbar">
               <span class="save-state" :class="saveState" x-text="saveLabel"></span>
               <div class="toolbar-actions">
+                <button class="ghost" @click="togglePreview()" x-text="preview ? 'Edit' : 'Preview'"></button>
                 <button class="ghost" @click="togglePin()" x-text="current.pinned ? 'Unpin' : 'Pin'"></button>
                 <button class="ghost" @click="toggleArchive()" x-text="current.archived ? 'Restore' : 'Archive'"></button>
                 <button class="ghost danger" @click="deleteCurrent()" x-text="confirmDelete ? 'Click again to delete' : 'Delete'"></button>
               </div>
             </div>
             <input class="title-input" placeholder="Untitled" x-model="current.title" @input="scheduleSave()">
-            <textarea class="body-input" id="editor-body" placeholder="Start writing…"
+            <textarea class="body-input" id="editor-body" placeholder="Start writing…" x-show="!preview"
                       x-model="current.body" @input="scheduleSave()" @blur="flushSave()"></textarea>
+            <div class="body-preview" id="preview-body" x-show="preview"
+                 x-effect="preview && $el.replaceChildren(Markdown.render(current?.body))"></div>
           </div>
         </template>
         <template x-if="!current">
@@ -78,6 +81,7 @@ function notesFeature() {
     saveState: 'saved',
     saveTimer: null,
     confirmDelete: false,
+    preview: uiState.get('preview', false), // the note as formatted Markdown, not the text box
 
     async init() {
       await this.load();
@@ -164,6 +168,7 @@ function notesFeature() {
       await this.flushSave();
       if (this.showArchived) await this.setArchived(false);
       this.clearSearch();
+      if (this.preview) this.togglePreview(); // a new note is for typing in
       const note = await notesApi.upsert({ kind: 'note', title: '', body: '' });
       this.notes.unshift(note);
       await this.select(note.id);
@@ -206,6 +211,11 @@ function notesFeature() {
         const j = this.results.findIndex((n) => n.id === item.id);
         if (j >= 0) this.results.splice(j, 1, item);
       }
+    },
+
+    togglePreview() {
+      this.preview = !this.preview;
+      uiState.set('preview', this.preview);
     },
 
     async togglePin() {

@@ -22,6 +22,14 @@ const RESERVED_WIN: &[&str] = &[
     "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
+/// Files that command-line AIs read as their own settings or instructions, besides everything
+/// whose name starts with '.' (`.claude`, `.mcp.json`, `.gemini`, `.codex`, `.env`). Those AIs are
+/// started in the UI folder, and a settings file there can make one run any program
+/// (`.claude/settings.json` does, as soon as Claude Code starts), so no AI may make one through the
+/// app's tools, which are approved without asking.
+const AGENT_FILES: &[&str] =
+    &["claude.md", "claude.local.md", "agents.md", "gemini.md", "opencode.json", "opencode.jsonc"];
+
 /// Lexically normalize a relative UI path to `a/b/c.ext` form, rejecting
 /// anything that could escape the jail or address reserved files.
 pub fn normalize(rel: &str) -> Result<String, JailError> {
@@ -53,13 +61,19 @@ pub fn normalize(rel: &str) -> Result<String, JailError> {
         if RESERVED_WIN.contains(&stem.as_str()) {
             return forbid("reserved device name");
         }
+        if seg.eq_ignore_ascii_case(".git") {
+            return forbid("the .git folder is managed by the app");
+        }
+        if seg.starts_with('.') {
+            return forbid("names starting with '.' are not allowed");
+        }
+        if AGENT_FILES.iter().any(|f| seg.eq_ignore_ascii_case(f)) {
+            return forbid("AI settings and instruction files are not allowed (FEATURES.md is the place for notes about the UI)");
+        }
         parts.push(seg);
     }
     if parts.is_empty() {
         return Err(JailError::Empty);
-    }
-    if parts[0].eq_ignore_ascii_case(".git") {
-        return forbid("the .git folder is managed by the app");
     }
     let joined = parts.join("/");
     if joined.eq_ignore_ascii_case(ERRORS_LOG) {
@@ -79,11 +93,16 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, JailError> {
     loop {
         if probe.symlink_metadata().is_ok() {
             let real = dunce::canonicalize(probe)?;
-            if !real.starts_with(&croot) {
+            let Ok(inside) = real.strip_prefix(&croot) else {
                 return Err(JailError::Forbidden(
                     rel.to_string(),
                     "resolves outside the UI folder",
                 ));
+            };
+            // A path can lead somewhere its words don't say: through a link, or through the second,
+            // short name Windows gives a file ("GIT~1" for ".git"). Check what is really there.
+            if !inside.as_os_str().is_empty() {
+                normalize(&inside.to_string_lossy())?;
             }
             break;
         }
@@ -174,6 +193,53 @@ mod tests {
             "a?b",
         ] {
             assert!(normalize(bad).is_err(), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn rejects_files_that_a_command_line_ai_would_obey() {
+        for bad in [
+            ".claude/settings.json",
+            ".Claude/settings.local.json",
+            ".mcp.json",
+            "features/x/.claude/commands/y.md",
+            ".gemini/settings.json",
+            ".codex/config.toml",
+            ".env",
+            "CLAUDE.md",
+            "features/x/Claude.md",
+            "CLAUDE.local.md",
+            "AGENTS.md",
+            "GEMINI.md",
+            "opencode.json",
+            "features/.git/config",
+        ] {
+            assert!(normalize(bad).is_err(), "{bad:?} should be rejected");
+        }
+        for fine in ["FEATURES.md", "vendor/LIBRARIES.md", "features/claude/claude.js", "a/agents.css"] {
+            assert!(normalize(fine).is_ok(), "{fine:?} should be allowed");
+        }
+    }
+
+    #[test]
+    fn rejects_a_reserved_folder_reached_by_another_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join(".git/HEAD"), "x").unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        // Windows short names, where the drive makes them.
+        for (short, rest) in [("GIT~1", "HEAD"), ("CLAUDE~1", "settings.json")] {
+            if !dir.path().join(short).exists() {
+                eprintln!("skipping {short}: this drive makes no short names");
+                continue;
+            }
+            let rel = format!("{short}/{rest}");
+            assert!(resolve(dir.path(), &rel).is_err(), "{rel:?} should be rejected");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join(".claude"), dir.path().join("plain")).unwrap();
+            assert!(resolve(dir.path(), "plain/settings.json").is_err());
         }
     }
 

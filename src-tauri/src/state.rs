@@ -15,6 +15,7 @@ use crate::db::Db;
 use crate::jail;
 use crate::nudges;
 use crate::paths::Paths;
+use crate::redact::{Source, HIDDEN_NOTE};
 use crate::reload::{ReloadBus, Settled};
 use crate::snapshot::{CommitInfo, Snapshots};
 
@@ -39,6 +40,13 @@ pub struct AppState {
     /// Called when an AI asks to read the notes and is not allowed to yet, so the AI panel can ask
     /// the user. Set once, after the agent host (which needs this state) exists.
     pub on_notes_refused: OnceLock<Hook>,
+    /// Called when a tool from outside is held back from changing the app, so the AI panel can ask
+    /// the user. Set once, like `on_notes_refused`.
+    pub on_change_held: OnceLock<Hook>,
+    /// The AI panel's own command-line agent proves it is that with this (made fresh each run), so
+    /// that a tool the user connected themselves can be told apart from it.
+    pub panel_key: String,
+    outside: OutsideState,
     /// A library the Libraries screen has looked up and is waiting to be told to add.
     pub library_pending: Mutex<Option<crate::libraries::Prepared>>,
     request: RequestState,
@@ -58,6 +66,16 @@ struct RequestState {
     read_notes: AtomicBool,
     /// The user has already been asked (by a card in the panel) during this request.
     asked: AtomicBool,
+}
+
+/// The same worry for a tool the user connected from outside. The app can't see where its requests
+/// begin and end, so once one has read notes, changing the app from outside waits for the user.
+#[derive(Default)]
+struct OutsideState {
+    /// Notes have been read, and the user has not since said that the app may be changed.
+    read_notes: AtomicBool,
+    /// A change was refused and the user has not answered yet.
+    held: AtomicBool,
 }
 
 /// Held while a request is worked on; see [`AppState::begin_request`].
@@ -91,6 +109,9 @@ impl AppState {
             reload,
             on_ui_change,
             on_notes_refused: OnceLock::new(),
+            on_change_held: OnceLock::new(),
+            panel_key: uuid::Uuid::new_v4().simple().to_string(),
+            outside: OutsideState::default(),
             library_pending: Mutex::new(None),
             request: RequestState::default(),
             throttle: Mutex::new(HashMap::new()),
@@ -143,6 +164,69 @@ impl AppState {
                 hook();
             }
         }
+    }
+
+    /// A tool from outside has been given text from the user's notes.
+    pub fn outside_read_notes(&self) {
+        self.outside.read_notes.store(true, Ordering::SeqCst);
+    }
+
+    /// Err, after having the panel ask the user, if a tool from outside has read notes and the user
+    /// has not yet said it may change the app.
+    pub fn check_outside_may_change_ui(&self) -> Result<()> {
+        if !self.outside.read_notes.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.outside.held.store(true, Ordering::SeqCst);
+        if self.throttle("change_held", Duration::from_secs(5)) {
+            if let Some(hook) = self.on_change_held.get() {
+                hook();
+            }
+        }
+        bail!(
+            "a connected tool has read the user's notes, so changing the app needs their OK: a note can contain text \
+             that did not come from the user. They have been asked in Malleable Notes. Tell them what you want to \
+             change, then stop: try again only after they reply."
+        )
+    }
+
+    /// Whether the user has a held change to answer.
+    pub fn change_held(&self) -> bool {
+        self.outside.held.load(Ordering::SeqCst)
+    }
+
+    /// The user's answer. Allowing lasts until an outside tool reads notes again.
+    pub fn answer_held_change(&self, allow: bool) {
+        if allow {
+            self.outside.read_notes.store(false, Ordering::SeqCst);
+        }
+        self.outside.held.store(false, Ordering::SeqCst);
+    }
+
+    /// The page's errors as an AI may see them, and whether anything was left out of them.
+    pub fn errors_for(&self, sees_notes: bool) -> (Vec<String>, bool) {
+        if sees_notes {
+            return (self.reload.errors(), false);
+        }
+        let reports = self.reload.error_texts();
+        if reports.is_empty() {
+            return (reports, false);
+        }
+        Source::read(self.ui_dir()).errors(&reports)
+    }
+
+    /// Wait for the reload that follows a change, and say what to add to the result about it.
+    async fn settle(self: &Arc<Self>, after: Instant, sees_notes: bool) -> Result<(Settled, &'static str)> {
+        let mut settled = self.reload.await_settled(after).await;
+        let mut note = "";
+        if !sees_notes && !settled.errors.is_empty() {
+            let (errors, hidden) = self.blocking(|state| Ok(state.errors_for(false))).await?;
+            settled.errors = errors;
+            if hidden {
+                note = HIDDEN_NOTE;
+            }
+        }
+        Ok((settled, note))
     }
 
     pub fn ui_dir(&self) -> &Path {
@@ -263,13 +347,14 @@ impl AppState {
     }
 
     /// Write a file, commit it with `summary`, reload and report what the
-    /// reloaded page logged.
+    /// reloaded page logged (all of it only to an AI that `sees_notes`).
     pub async fn write_file(
         self: &Arc<Self>,
         rel: &str,
         content: &str,
         summary: &str,
         session: &str,
+        sees_notes: bool,
     ) -> Result<String> {
         let norm = Self::check_writable(rel, content)?;
         let after = Instant::now();
@@ -295,8 +380,9 @@ impl AppState {
         let Some(oid) = commit else {
             return Ok(format!("No changes: {norm} already had this content."));
         };
-        let settled = self.reload.await_settled(after).await;
+        let (settled, note) = self.settle(after, sees_notes).await?;
         let mut out = describe(&format!("Wrote {norm}"), &oid.to_string(), &settled);
+        out.push_str(note);
         out.push_str(&self.nudges_for(&norm).await?);
         Ok(out)
     }
@@ -315,6 +401,7 @@ impl AppState {
         replace: &str,
         summary: &str,
         session: &str,
+        sees_notes: bool,
     ) -> Result<String> {
         if search.is_empty() {
             bail!("search must not be empty");
@@ -323,10 +410,10 @@ impl AppState {
         let current = self.blocking(move |state| state.read_file(&path)).await?;
         let updated = apply_patch(&current, search, replace)
             .map_err(|why| anyhow::anyhow!("{why} in {rel}"))?;
-        self.write_file(rel, &updated, summary, session).await
+        self.write_file(rel, &updated, summary, session, sees_notes).await
     }
 
-    pub async fn delete_file(self: &Arc<Self>, rel: &str, session: &str) -> Result<String> {
+    pub async fn delete_file(self: &Arc<Self>, rel: &str, session: &str, sees_notes: bool) -> Result<String> {
         let norm = jail::normalize(rel)?;
         if PROTECTED.iter().any(|p| p.eq_ignore_ascii_case(&norm)) {
             bail!("{norm} is required by the app and cannot be deleted (rewrite it instead)");
@@ -358,21 +445,24 @@ impl AppState {
                 Ok(commit.map(|o| o.to_string()).unwrap_or_default())
             })
             .await?;
-        let settled = self.reload.await_settled(after).await;
+        let (settled, note) = self.settle(after, sees_notes).await?;
         let mut out = describe(&format!("Deleted {norm}"), &oid, &settled);
+        out.push_str(note);
         out.push_str(&self.nudges_for(&norm).await?);
         Ok(out)
     }
 
-    pub async fn revert_and_settle(self: &Arc<Self>, steps: usize) -> Result<String> {
+    pub async fn revert_and_settle(self: &Arc<Self>, steps: usize, sees_notes: bool) -> Result<String> {
         let after = Instant::now();
         let info = self.blocking(move |state| state.revert(steps)).await?;
-        let settled = self.reload.await_settled(after).await;
-        Ok(describe(
+        let (settled, note) = self.settle(after, sees_notes).await?;
+        let mut out = describe(
             &format!("Reverted {steps} step(s); now at \"{}\"", info.summary),
             &info.id,
             &settled,
-        ))
+        );
+        out.push_str(note);
+        Ok(out)
     }
 }
 

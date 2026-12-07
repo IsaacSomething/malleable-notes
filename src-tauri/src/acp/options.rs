@@ -48,6 +48,33 @@ fn text(v: &Value) -> Option<String> {
     v.as_str().map(str::to_string)
 }
 
+/// The value of an agent's permission mode in which it asks before acting. Claude Code calls it
+/// "Manual".
+pub const ASK_FIRST: &str = "default";
+
+/// A select's choices. They are either a flat list or grouped; groups are flattened.
+fn entries(option: &Value) -> impl Iterator<Item = &Value> {
+    option["options"].as_array().into_iter().flatten().flat_map(|entry| match entry["options"].as_array() {
+        Some(group) => group.as_slice(),
+        None => std::slice::from_ref(entry),
+    })
+}
+
+/// The id of the permission-mode option that has to be set to [`ASK_FIRST`], or `None` when the
+/// agent already asks or offers no such mode (Codex's modes are named differently).
+///
+/// Claude Code's adapter starts in `auto` mode, where it approves much by itself. The app promises
+/// to ask, and answers for its own tools itself, so every session is switched.
+pub fn ask_first_step<T: Serialize>(options: &[T]) -> Option<String> {
+    let options = serde_json::to_value(options).ok()?;
+    let mode = options.as_array()?.iter().find(|o| o["category"] == "mode" && o["type"] == "select")?;
+    let offered = entries(mode).any(|c| c["value"] == ASK_FIRST);
+    if !offered || mode["currentValue"] == ASK_FIRST {
+        return None;
+    }
+    text(&mode["id"])
+}
+
 /// Pick the model and thinking-level selects out of an agent's option list
 /// (the JSON form of ACP `SessionConfigOption`s). Model comes first.
 pub fn views_from_json(options: &Value) -> Vec<OptionView> {
@@ -62,20 +89,13 @@ pub fn views_from_json(options: &Value) -> Vec<OptionView> {
         }
         let (Some(id), Some(current)) = (text(&o["id"]), text(&o["currentValue"])) else { continue };
         let mut choices = Vec::new();
-        for entry in o["options"].as_array().map(Vec::as_slice).unwrap_or_default() {
-            // Choices are either a flat list or grouped; groups are flattened.
-            let flat = match entry["options"].as_array() {
-                Some(group) => group.as_slice(),
-                None => std::slice::from_ref(entry),
-            };
-            for c in flat {
-                if let Some(value) = text(&c["value"]) {
-                    choices.push(Choice {
-                        name: text(&c["name"]).filter(|n| !n.is_empty()).unwrap_or_else(|| value.clone()),
-                        description: text(&c["description"]).filter(|d| !d.is_empty()),
-                        value,
-                    });
-                }
+        for c in entries(o) {
+            if let Some(value) = text(&c["value"]) {
+                choices.push(Choice {
+                    name: text(&c["name"]).filter(|n| !n.is_empty()).unwrap_or_else(|| value.clone()),
+                    description: text(&c["description"]).filter(|d| !d.is_empty()),
+                    value,
+                });
             }
         }
         if choices.is_empty() || out.iter().any(|v| v.category == category) {
@@ -159,6 +179,24 @@ mod tests {
             {"id": "fast", "name": "Fast", "category": "model_config", "type": "select", "currentValue": "off",
              "options": [{"value": "on", "name": "On"}]}
         ])
+    }
+
+    #[test]
+    fn an_agent_that_decides_for_itself_is_switched_to_asking() {
+        let step = |v: Value| ask_first_step(v.as_array().unwrap());
+        assert_eq!(step(claude()), Some("mode".into()), "Claude Code starts in auto");
+
+        let mode = |current: &str, values: &[&str]| {
+            let options: Vec<Value> = values.iter().map(|v| json!({"value": v, "name": v})).collect();
+            json!([{"id": "mode", "category": "mode", "type": "select", "currentValue": current, "options": options}])
+        };
+        assert_eq!(step(mode("bypassPermissions", &["default", "bypassPermissions"])), Some("mode".into()));
+        assert_eq!(step(mode("default", &["default", "auto"])), None, "already asks");
+        // Codex's modes have other names: left alone rather than guessed at.
+        assert_eq!(step(mode("agent", &["read-only", "agent"])), None);
+        // "default" as the value of something that is not the permission mode.
+        assert_eq!(step(json!([{"id": "agent", "type": "select", "currentValue": "x", "options": [{"value": "default"}]}])), None);
+        assert_eq!(step(json!([])), None);
     }
 
     #[test]

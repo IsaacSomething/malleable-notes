@@ -15,7 +15,7 @@ use anyhow::{bail, Context, Result};
 use interprocess::local_socket::tokio::{prelude::*, Stream};
 
 use malleable_notes_lib::mcp::socket;
-use malleable_notes_lib::paths::Paths;
+use malleable_notes_lib::paths::{Paths, PANEL_ENV};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 async fn connect(paths: &Paths) -> std::io::Result<Stream> {
@@ -27,7 +27,9 @@ async fn connect(paths: &Paths) -> std::io::Result<Stream> {
 async fn authenticate(conn: &mut Stream, paths: &Paths) -> Result<()> {
     let token = std::fs::read_to_string(&paths.token_path)
         .with_context(|| format!("reading the app's token from {}", paths.token_path.display()))?;
-    conn.write_all(format!("{}{}\n", socket::AUTH_PREFIX, token.trim()).as_bytes())
+    // Set by the app for the agent the AI panel runs; a tool the user set up has none.
+    let panel = std::env::var(PANEL_ENV).map(|key| format!("{}{key}", socket::AUTH_PANEL)).unwrap_or_default();
+    conn.write_all(format!("{}{}{panel}\n", socket::AUTH_PREFIX, token.trim()).as_bytes())
         .await
         .context("sending the token to the app")?;
     // A byte at a time, so nothing after the answer (the start of MCP) is read here.

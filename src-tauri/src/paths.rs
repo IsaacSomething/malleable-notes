@@ -16,6 +16,8 @@ pub const HOME_ENV: &str = "MALLEABLE_NOTES_HOME";
 
 /// Name of the error log inside `ui/`. Never served, written or committed.
 pub const ERRORS_LOG: &str = "runtime_errors.log";
+/// Environment variable that hands the AI panel's agent the key to say it is that (`mcp::socket`).
+pub const PANEL_ENV: &str = "MALLEABLE_NOTES_PANEL";
 
 #[derive(Debug, Clone)]
 pub struct Paths {
@@ -49,7 +51,9 @@ impl Paths {
             config_path: home.join("config.toml"),
             token_path: home.join("mcp-token"),
             secrets_path: home.join("secrets.toml"),
-            errors_log: ui_dir.join(ERRORS_LOG),
+            // Not in `ui/`: a command-line agent is started there and reads what it likes in it,
+            // and a page's errors can quote the notes (see `redact`).
+            errors_log: home.join(ERRORS_LOG),
             ui_dir,
             home,
         }
@@ -60,6 +64,8 @@ impl Paths {
     pub fn ensure(&self) -> Result<bool> {
         std::fs::create_dir_all(&self.home)
             .with_context(|| format!("creating {}", self.home.display()))?;
+        // The log used to be written in `ui/`.
+        let _ = std::fs::remove_file(self.ui_dir.join(ERRORS_LOG));
         if self.ui_dir.exists() {
             return Ok(false);
         }

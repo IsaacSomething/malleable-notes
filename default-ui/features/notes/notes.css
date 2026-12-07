@@ -153,6 +153,35 @@
   padding: 6px 0 20px;
 }
 
+/* The note as formatted Markdown (core/markdown.js), in the same column as the text box. */
+.body-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 0 20px;
+  font-family: var(--font-text);
+  font-size: 16px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.body-preview > :first-child { margin-top: 0; }
+.body-preview :is(p, ul, ol, pre, blockquote, table) { margin: 0 0 12px; }
+.body-preview :is(h1, h2, h3, h4, h5, h6) { margin: 22px 0 8px; line-height: 1.35; font-size: 16px; }
+.body-preview h1 { font-size: 23px; }
+.body-preview h2 { font-size: 19px; }
+.body-preview :is(ul, ol) { padding-left: 24px; }
+.body-preview li > :is(ul, ol) { margin: 0; }
+.body-preview a { color: inherit; text-decoration: underline; text-decoration-color: var(--text-muted); text-underline-offset: 3px; }
+.body-preview a:hover { text-decoration-color: currentColor; }
+.body-preview code { font: 0.86em var(--font-mono); padding: 1px 5px; border-radius: 4px; background: var(--bg-surface); }
+.body-preview pre { padding: 10px 12px; border-radius: var(--radius-sm); background: var(--bg-surface); overflow-x: auto; }
+.body-preview pre code { padding: 0; background: none; }
+.body-preview blockquote { padding-left: 12px; border-left: 2px solid var(--border); color: var(--text-muted); }
+.body-preview hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
+.body-preview table { border-collapse: collapse; font-size: 14px; }
+.body-preview :is(th, td) { padding: 4px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
+
 .empty-state {
   margin: auto;
   text-align: center;

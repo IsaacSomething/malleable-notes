@@ -10,6 +10,9 @@ Your notes are stored on your own computer. There is no account.
 ## What you can do
 
 - **Write notes.** Search, pin and archive them. They save by themselves.
+- **Add links.** Write `[words](https://example.com)` or paste an address, then press **Preview** to
+  click it. The app shows you the address and asks before your web browser opens it. If you changed
+  the app before links were added, ask your AI to add a Markdown preview.
 - **Change the app.** Press Ctrl+K and describe what you want. You can paste a screenshot to show
   what you mean.
 - **Ask about your notes.** "What did I write about the garage last week?"
@@ -91,14 +94,17 @@ text files.
 
 **What the AI sees.** Your requests and the app's own files go to the AI you connected. The text of
 your notes goes to it when it reads them to answer you. By default, an AI on your computer can do
-that straight away and any other AI asks you first. You can change this in the AI settings.
+that straight away and any other AI asks you first. You can change this in the AI settings. Ollama's
+"cloud" models run on Ollama's servers, so they count as any other AI.
 
-Two things to know:
+An AI that may not read your notes is also told less when the app has an error, because an error
+message can quote a note. It may take longer to fix its own mistakes.
 
-- This setting is not a locked door. An AI that is allowed to change the app could still write code
-  that reads your notes.
-- Ollama's "cloud" models run on Ollama's servers, not your computer, but the app currently treats
-  them as local. They can read your notes without asking.
+If an AI tool you connected from outside reads your notes and then wants to change the app, the app
+asks you first, since a note can contain instructions you did not write.
+
+This setting is not a locked door. An AI that is allowed to change the app writes code that runs next
+to your notes, and one that set out to cheat could still get pieces of them out.
 
 **Internet.** The screens the AI builds are blocked from reaching the internet. This has only been
 tested on Windows.

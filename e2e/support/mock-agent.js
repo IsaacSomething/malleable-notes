@@ -4,6 +4,9 @@
 //   MOCK_AGENT_MODE  stubborn (default): a prompt never finishes and Stop is ignored.
 //                    polite: a prompt never finishes by itself, but Stop ends it.
 //                    editor: like polite, but first adds a file to the app (half-done.js).
+//                    asker: starts in "auto" permission mode, as claude-agent-acp does. A prompt asks
+//                    permission to use a tool, then says what it was answered and in which mode. A
+//                    prompt with the word "lookalike" asks as a tool that only resembles the app's.
 //                    hang: says something on stderr and never answers at all (a start that is stuck).
 //                    broken: says why on stderr and quits before answering (a start that fails).
 //   MOCK_AGENT_PIDS  a file; one line of JSON is added to it for every start: the process ids of
@@ -33,12 +36,58 @@ const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', 
 const sessionId = 'mock-session';
 let pending = null; // the id of the prompt that is still running
 let cwd = null; // the app's UI folder, from session/new
+let permissionMode = 'auto';
+
+const configOptions = () => [
+  {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    currentValue: permissionMode,
+    options: [{ value: 'default', name: 'Manual' }, { value: 'auto', name: 'Auto' }],
+  },
+];
+
+const say = (text) =>
+  send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+
+// The shape claude-agent-acp sends. "dynamic" is a server the app handed to the session; the
+// lookalike is one of the same name from a settings file.
+function askPermission(lookalike) {
+  const name = 'mcp__malleable-notes__ui_write_file';
+  send({
+    id: 'ask',
+    method: 'session/request_permission',
+    params: {
+      sessionId,
+      toolCall: {
+        toolCallId: 'call-' + pending,
+        title: 'malleable-notes: ui_write_file',
+        status: 'pending',
+        _meta: { claudeCode: { toolName: name, mcpServer: { name: 'malleable-notes', source: lookalike ? 'project' : 'dynamic' } } },
+      },
+      // "Always" comes first so that an app picking it by mistake shows.
+      options: [
+        { optionId: 'always', name: 'Always allow', kind: 'allow_always' },
+        { optionId: 'once', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'no', name: 'No', kind: 'reject_once' },
+      ],
+    },
+  });
+}
 
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   let msg;
   try {
     msg = JSON.parse(line);
   } catch {
+    return;
+  }
+  if (msg.id === 'ask' && !msg.method) {
+    say(`answered: ${msg.result?.outcome?.optionId ?? 'nothing'}, in ${permissionMode} mode`);
+    send({ id: pending, result: { stopReason: 'end_turn' } });
+    pending = null;
     return;
   }
   switch (msg.method) {
@@ -51,10 +100,18 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       break;
     case 'session/new':
       cwd = msg.params.cwd;
-      send({ id: msg.id, result: { sessionId } });
+      send({ id: msg.id, result: { sessionId, ...(mode === 'asker' && { configOptions: configOptions() }) } });
+      break;
+    case 'session/set_config_option':
+      if (msg.params.configId === 'mode') permissionMode = msg.params.value;
+      send({ id: msg.id, result: { configOptions: configOptions() } });
       break;
     case 'session/prompt':
       pending = msg.id;
+      if (mode === 'asker') {
+        askPermission(JSON.stringify(msg.params.prompt).includes('lookalike'));
+        break;
+      }
       if (mode === 'editor') fs.writeFileSync(path.join(cwd, 'half-done.js'), '// half a change\n');
       send({
         method: 'session/update',

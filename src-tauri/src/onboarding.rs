@@ -85,6 +85,20 @@ pub enum Step {
     Ollama,
     /// Adding, removing and checking code libraries (UI menu, Libraries…). See `libraries.rs`.
     Libraries,
+    /// A settings file could not be read, or written: what happened and what to do ([`Problem`]).
+    /// The core opens it itself; there is no menu item.
+    Problem,
+}
+
+/// What the [`Step::Problem`] screen says.
+#[derive(Default)]
+pub struct Problem(pub Mutex<String>);
+
+/// Show the setup screen with a message about a settings file.
+pub fn show_problem(app: &AppHandle, message: String) -> Result<()> {
+    let problem = app.try_state::<Problem>().context("setup state is missing")?;
+    *problem.0.lock().unwrap() = message;
+    open(app, Step::Problem)
 }
 
 /// How many versions the "All changes" screen lists at most.
@@ -145,7 +159,7 @@ fn is_panel_url(url: &Url) -> bool {
     is_bundled_page(url, PANEL_PAGE)
 }
 
-fn is_bundled_page(url: &Url, page: &str) -> bool {
+pub(crate) fn is_bundled_page(url: &Url, page: &str) -> bool {
     let app_origin = match url.scheme() {
         "http" => url.host_str() == Some("tauri.localhost"),
         "tauri" => url.host_str() == Some("localhost"),
@@ -167,6 +181,7 @@ pub fn open(app: &AppHandle, step: Step) -> Result<()> {
     let mode = app.try_state::<SetupMode>().context("setup state is missing")?;
     mode.set(true);
     let _ = crate::command_bar::hide(app);
+    crate::links::dismiss(app); // a question about a link belongs to the page being left
     let main = main_window(app)?;
     if main.url().is_ok_and(|u| is_setup_url(&u)) {
         // Already there: just switch step.
@@ -194,20 +209,7 @@ fn open_in_browser(url: &str) -> Result<()> {
     if !ai::is_allowed_external_url(url) {
         bail!("that address can't be opened from here");
     }
-    let mut cmd = if cfg!(windows) {
-        let mut c = std::process::Command::new("rundll32");
-        c.args(["url.dll,FileProtocolHandler", url]);
-        c
-    } else if cfg!(target_os = "macos") {
-        let mut c = std::process::Command::new("open");
-        c.arg(url);
-        c
-    } else {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(url);
-        c
-    };
-    cmd.spawn().context("starting the browser")?;
+    crate::links::launch(url).context("starting the browser")?;
     Ok(())
 }
 
@@ -391,6 +393,8 @@ pub async fn setup_call(
             "max_app_name_chars": MAX_APP_NAME_CHARS,
             // Shown on the About screen.
             "version": app.package_info().version.to_string(),
+            // What the "problem" screen says (empty unless there is one).
+            "problem": app.try_state::<Problem>().map(|p| p.0.lock().unwrap().clone()),
         })),
         // What "Start over" would delete, for the confirmation text.
         "reset_info" => out(json!({ "items": state.db.count().map_err(err)? })),
@@ -733,6 +737,7 @@ mod tests {
         assert_eq!(serde_json::to_value(Step::Ideas).unwrap(), json!("ideas"));
         assert_eq!(serde_json::to_value(Step::Ollama).unwrap(), json!("ollama"));
         assert_eq!(serde_json::to_value(Step::Libraries).unwrap(), json!("libraries"));
+        assert_eq!(serde_json::to_value(Step::Problem).unwrap(), json!("problem"));
         assert_eq!(serde_json::to_value(Step::ResetUi).unwrap(), json!("resetui"));
     }
 

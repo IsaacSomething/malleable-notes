@@ -6,7 +6,7 @@ pub mod http;
 pub mod socket;
 pub mod tools;
 
-pub use tools::{today_note, Caller, NotesMcp};
+pub use tools::{today_note, Caller, NotesMcp, NOTE_TOOLS};
 
 /// Teaches connected agents the app's contract. Sent as the server
 /// `instructions` and exposed as the `ui://guidelines` resource.

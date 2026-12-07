@@ -150,6 +150,7 @@ notesApi.upsert(item: Partial<Item>): Promise<Item>; // omitted fields keep stor
 notesApi.remove(id: string): Promise<boolean>;
 notesApi.search(query: string): Promise<Item[]>;      // full-text over title+body, non-archived
 notesApi.revert(steps?: number): Promise<unknown>;    // undo UI changes (rarely needed in UI code)
+notesApi.openLink(url: string): Promise<void>;        // a web link not drawn as <a href> (see "Links")
 ```
 
 Rules:
@@ -160,6 +161,16 @@ Rules:
 - Keep `title` and `body` meaningful so data stays usable when the user switches
   views (Kanban, list, calendar). Never repurpose them for other data.
 - Reorder with fractional `position`: new position = midpoint of the neighbours.
+
+## Links
+Web links work: draw an ordinary `<a href="https://…">` and the app does the rest. On a click it shows
+the user the address and, if they agree, opens it in their browser; the page itself never leaves the
+app. Don't add `target`, a click handler or a confirmation of your own. For something that isn't an
+anchor (a node on a canvas, Ctrl+click in a text box) call `notesApi.openLink(url)` from the user's
+click. Only `http` and `https` addresses, written in full, can be opened.
+- Showing notes as Markdown: `core/markdown.js`, if the app has it, gives `Markdown.render(text)` (DOM
+  nodes with working links). Without it, write a small renderer that creates elements; never put note
+  text into `innerHTML`.
 
 ## What the app knows: `window.appStatus` (read-only)
 `appStatus.get()` resolves to `{ ai: { state, agent, message }, last_ui_change: { summary, time } | null, app_name }`;
@@ -272,7 +283,7 @@ note that in `FEATURES.md`.
   You can't add one: if a task needs a library that isn't listed (three.js, a charting
   library…), tell the user its package name and ask them to add it from that menu. Write
   small helpers yourself rather than asking for a library.
-- No navigation away from the app and no new windows.
+- No navigation away from the app and no new windows (web links go to the user's browser, see "Links").
 - `Ctrl/Cmd+Shift+Z` (revert UI) and `Ctrl/Cmd+K` (AI panel) are reserved.
 - Errors from `window.onerror`, unhandled rejections, `console.error`/`console.warn`
   and CSP violations are captured and returned to you after each write.

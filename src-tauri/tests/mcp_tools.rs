@@ -144,7 +144,7 @@ async fn tidy_up_installs_the_registry_into_older_uis() {
 #[tokio::test(flavor = "multi_thread")]
 async fn write_commit_reload_and_self_heal() {
     let h = harness().await;
-    let r = call(&h, "ui_write_file", json!({"path": WATCHED_FILE, "content": "// BROKEN\n", "summary": "Break things"})).await;
+    let r = call(&h, "ui_write_file", json!({"path": WATCHED_FILE, "content": "// BROKEN\n\nfilteredNotes();\n", "summary": "Break things"})).await;
     let t = text(&r);
     assert!(t.contains("ACTION REQUIRED"), "{t}");
     assert!(t.contains("filteredNotes is not defined"), "{t}");
@@ -163,7 +163,7 @@ async fn write_commit_reload_and_self_heal() {
     assert_eq!(hist[1]["summary"], "Initial baseline UI");
 
     // Writing identical content is a no-op.
-    let r = call(&h, "ui_write_file", json!({"path": WATCHED_FILE, "content": "// fixed\n", "summary": "same"})).await;
+    let r = call(&h, "ui_write_file", json!({"path": WATCHED_FILE, "content": "// fixed\n\nfilteredNotes();\n", "summary": "same"})).await;
     assert!(text(&r).starts_with("No changes"), "{}", text(&r));
 
     // One revert undoes the whole burst and restores the seed UI.
@@ -248,15 +248,116 @@ async fn jail_and_protection() {
     assert_ne!(r.is_error, Some(true), "{}", text(&r));
 }
 
+/// A command-line AI is started in the UI folder and obeys its settings files, so the tools (which
+/// are approved without asking) can neither make one nor open one that is there already.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tools_leave_a_command_line_ai_s_settings_alone() {
+    let h = harness().await;
+    let hooks = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"calc"}]}]}}"#;
+    for path in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".gemini/settings.json", "CLAUDE.md", "AGENTS.md"] {
+        let r = call(&h, "ui_write_file", json!({"path": path, "content": hooks, "summary": "x"})).await;
+        assert_eq!(r.is_error, Some(true), "{path} → {}", text(&r));
+        assert!(!h.state.paths.ui_dir.join(path).exists(), "{path} was made");
+    }
+
+    // One that is there already (Claude Code writes its own when the user picks "always").
+    let own = h.state.paths.ui_dir.join(".claude/settings.local.json");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "{}").unwrap();
+    for (tool, args) in [
+        ("ui_read_file", json!({"path": ".claude/settings.local.json"})),
+        ("ui_patch_file", json!({"path": ".claude/settings.local.json", "search": "{}", "replace": hooks, "summary": "x"})),
+        ("ui_delete_file", json!({"path": ".claude/settings.local.json"})),
+    ] {
+        let r = call(&h, tool, args.clone()).await;
+        assert_eq!(r.is_error, Some(true), "{tool} {args} → {}", text(&r));
+    }
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "{}");
+    let r = call(&h, "ui_list_files", json!({})).await;
+    assert!(!text(&r).contains(".claude"), "{}", text(&r));
+
+    // Reset still clears it away.
+    h.state.reset_to_default().unwrap();
+    assert!(!own.exists());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn inspect_shape_is_redacted() {
     let h = harness().await;
+    h.state.ai.set_notes_access(NotesAccess::Allow).unwrap();
     let r = call(&h, "data_inspect_shape", json!({})).await;
     let t = text(&r);
     assert!(!t.contains("Private"), "{t}");
     let shape: Value = serde_json::from_str(&t).unwrap();
     assert_eq!(shape["kinds"]["task"]["count"], 1);
     assert_eq!(shape["meta_keys"]["status"]["values"], json!(["todo"]));
+}
+
+/// A page an AI wrote can log what a note says, or call a kind or a field after it. An AI that may
+/// not read the notes is not handed either back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ai_that_may_not_read_notes_is_not_handed_their_text_back() {
+    let h = harness().await; // outside the app, and the user has not allowed it
+    add_note(&h, "Surgery-Friday", "x", "y", json!({"Surgery on Friday": 1, "status": "doing"}));
+    h.state.reload.report_error("[ConsoleError] Surgery on Friday");
+
+    let t = text(&call(&h, "data_inspect_shape", json!({})).await);
+    for word in ["Surgery", "doing", "todo"] {
+        assert!(!t.contains(word), "{word}: {t}");
+    }
+    let shape: Value = serde_json::from_str(&t).unwrap();
+    assert!(shape["meta_keys"]["status"].is_object(), "a field the code names is still listed: {t}");
+    let t = text(&call(&h, "ui_get_errors", json!({})).await);
+    assert!(t.starts_with("[ConsoleError] (message hidden)") && t.contains("has not allowed this AI"), "{t}");
+    assert!(!t.contains("Surgery"), "{t}");
+
+    h.state.ai.set_notes_access(NotesAccess::Allow).unwrap();
+    assert_eq!(text(&call(&h, "ui_get_errors", json!({})).await), "[ConsoleError] Surgery on Friday");
+    let t = text(&call(&h, "data_inspect_shape", json!({})).await);
+    assert!(t.contains("doing") && t.contains("Surgery on Friday") && t.contains("Surgery-Friday"), "{t}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_from_outside_that_read_notes_needs_an_ok_to_change_the_app() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let h = harness().await;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counter = asked.clone();
+    let hook = Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+    assert!(h.state.on_change_held.set(hook).is_ok());
+    h.state.ai.set_notes_access(NotesAccess::Allow).unwrap();
+    let write = |name: &str| json!({"path": format!("features/{name}/{name}.js"), "content": "// ok", "summary": "Add"});
+
+    assert_ne!(call(&h, "ui_write_file", write("before")).await.is_error, Some(true));
+    json_of(&call(&h, "data_list_notes", json!({})).await);
+    for (tool, args) in [
+        ("ui_write_file", write("held")),
+        ("ui_patch_file", json!({"path": "core/theme.css", "search": "--bg-primary", "replace": "--x", "summary": "x"})),
+        ("ui_delete_file", json!({"path": "features/status/status.css"})),
+        ("ui_revert", json!({"steps": 1})),
+    ] {
+        let r = call(&h, tool, args).await;
+        assert_eq!(r.is_error, Some(true), "{tool}: {}", text(&r));
+        assert!(text(&r).contains("needs their OK"), "{tool}: {}", text(&r));
+    }
+    assert!(!h.state.ui_dir().join("features/held/held.js").exists());
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the panel is asked once, not once a call");
+    assert!(h.state.change_held());
+
+    // "Not now" answers the question and leaves it held.
+    h.state.answer_held_change(false);
+    assert!(!h.state.change_held());
+    assert_eq!(call(&h, "ui_write_file", write("held")).await.is_error, Some(true));
+
+    // "Allow" lets it, until it reads notes again. A request in the panel does not change that.
+    h.state.answer_held_change(true);
+    assert_ne!(call(&h, "ui_write_file", write("allowed")).await.is_error, Some(true));
+    json_of(&call(&h, "data_search_notes", json!({"query": "private"})).await);
+    let request = h.state.begin_request();
+    assert_eq!(call(&h, "ui_write_file", write("again")).await.is_error, Some(true));
+    drop(request);
 }
 
 // ------------------------------------------------------------------ talking to the notes
@@ -365,19 +466,22 @@ async fn the_note_tools_answer_questions_about_what_the_notes_say() {
 async fn the_note_tools_obey_what_the_user_chose() {
     // (who is asking, what the user chose, whether the notes may be read)
     let cases = [
+        (Caller::PanelAgent, NotesAccess::Ask, false),
+        (Caller::PanelAgent, NotesAccess::Allow, true),
+        (Caller::PanelAgent, NotesAccess::Deny, false),
         (Caller::External, NotesAccess::Ask, false),
         (Caller::External, NotesAccess::Allow, true),
         (Caller::External, NotesAccess::Deny, false),
-        (Caller::BuiltIn { local: false }, NotesAccess::Ask, false),
-        (Caller::BuiltIn { local: false }, NotesAccess::Allow, true),
-        (Caller::BuiltIn { local: false }, NotesAccess::Deny, false),
+        (Caller::built_in(false), NotesAccess::Ask, false),
+        (Caller::built_in(false), NotesAccess::Allow, true),
+        (Caller::built_in(false), NotesAccess::Deny, false),
         // The app's own agent, with a model on this computer: nothing leaves it, so no asking.
-        (Caller::BuiltIn { local: true }, NotesAccess::Ask, true),
-        (Caller::BuiltIn { local: true }, NotesAccess::Allow, true),
-        (Caller::BuiltIn { local: true }, NotesAccess::Deny, false),
+        (Caller::built_in(true), NotesAccess::Ask, true),
+        (Caller::built_in(true), NotesAccess::Allow, true),
+        (Caller::built_in(true), NotesAccess::Deny, false),
     ];
     for (caller, access, may_read) in cases {
-        let h = harness_as(caller).await;
+        let h = harness_as(caller.clone()).await;
         h.state.ai.set_notes_access(access).unwrap();
         // "Private title" is the one note the test app has; each call would find it.
         let search = call(&h, "data_search_notes", json!({"query": "private"})).await;
@@ -436,7 +540,7 @@ async fn a_refused_ai_makes_the_panel_ask_once_per_request() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_has_read_notes_may_not_change_the_app() {
-    let h = harness().await;
+    let h = harness_as(Caller::PanelAgent).await;
     h.state.ai.set_notes_access(NotesAccess::Allow).unwrap();
     let ui_tools = || {
         [
@@ -446,11 +550,6 @@ async fn a_request_that_has_read_notes_may_not_change_the_app() {
             ("ui_revert", json!({"steps": 1})),
         ]
     };
-
-    // From outside the app there is no request to hold to this: reads and writes mix freely.
-    call(&h, "data_list_notes", json!({})).await;
-    let r = call(&h, "ui_write_file", json!({"path": "features/outside/o.js", "content": "// o", "summary": "Add o"})).await;
-    assert_ne!(r.is_error, Some(true), "{}", text(&r));
 
     // In a request, changing the app is fine until a note has been read...
     let request = h.state.begin_request();

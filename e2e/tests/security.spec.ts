@@ -82,6 +82,8 @@ test.describe('Security boundaries', () => {
       ['acp_permission_respond', { id: 1, optionId: null }],
       ['acp_undo_stopped', {}],
       ['command_bar_take_prefill', {}],
+      ['acp_held', {}],
+      ['acp_release', { allow: true }], // or the page could answer "Allow" for an outside tool itself
     ];
     for (const [cmd, args] of panelOnly) {
       await expect(app.invoke(cmd, args), cmd).rejects.toThrow(/not allowed/i);

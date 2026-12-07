@@ -14,7 +14,8 @@ use axum::{Json, Router};
 use malleable_notes_lib::ai::chat::{ChatSession, Event};
 use malleable_notes_lib::ai::probe;
 use malleable_notes_lib::ai::ResolvedApi;
-use malleable_notes_lib::config::Protocol;
+use malleable_notes_lib::config::{NotesAccess, Protocol};
+use malleable_notes_lib::db::ItemUpsertInput;
 use serde_json::{json, Value};
 
 #[derive(Default)]
@@ -247,6 +248,134 @@ async fn ollama_native_protocol_sets_the_context_window_and_round_trips_tools() 
     assert_eq!(tool["role"], "tool");
     assert_eq!(tool["tool_name"], "ui_list_files");
     assert!(tool["content"].as_str().unwrap().contains("features/notes/notes.js"));
+}
+
+/// A model that searches the notes for every new message, then repeats what it found.
+async fn ollama_notes_chat(State(m): State<Arc<Mock>>, Json(body): Json<Value>) -> impl IntoResponse {
+    let asking = body["messages"].as_array().unwrap().last().unwrap()["role"] == "user";
+    m.requests.lock().unwrap().push(body);
+    ndjson(&[if asking {
+        json!({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "data_search_notes", "arguments": {"query": "zebra"}}}]}, "done": true})
+    } else {
+        json!({"message": {"role": "assistant", "content": "Your zebra note says it."}, "done": true})
+    }])
+}
+
+/// What Ollama says about a model: a cloud one names the server it runs on, whatever it is called.
+async fn ollama_show(Json(body): Json<Value>) -> impl IntoResponse {
+    match body["model"].as_str().unwrap() {
+        "unknown" => (StatusCode::NOT_FOUND, Json(json!({"error": "model not found"}))),
+        "copied-from-cloud" => (StatusCode::OK, Json(json!({"remote_host": "https://ollama.com:443", "remote_model": "big"}))),
+        _ => (StatusCode::OK, Json(json!({"capabilities": ["completion", "tools"]}))),
+    }
+}
+
+/// The app with one note to find, and a fake Ollama whose requests are recorded.
+async fn notes_and_ollama() -> (common::TestApp, Arc<Mock>, String) {
+    let app = common::test_app().await;
+    app.state
+        .db
+        .upsert(ItemUpsertInput { title: Some("Zebra".into()), body: Some("zebra code 7319".into()), ..Default::default() })
+        .unwrap();
+    let mock = Arc::new(Mock::default());
+    let router = Router::new().route("/api/chat", post(ollama_notes_chat)).route("/api/show", post(ollama_show));
+    let base = serve(router.with_state(mock.clone())).await;
+    (app, mock, base)
+}
+
+/// The result of the notes search in the last request the model got.
+fn last_tool_result(m: &Mock) -> String {
+    let requests = m.requests.lock().unwrap();
+    let messages = requests.last().unwrap()["messages"].as_array().unwrap();
+    messages.iter().rfind(|m| m["role"] == "tool").unwrap()["content"].as_str().unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_model_that_runs_here_reads_the_notes_without_asking() {
+    // Behind the same local address: (model, whether the notes go to it while the user has not said)
+    for (model, reads) in [
+        ("qwen3:8b", true),
+        ("gpt-oss:120b-cloud", false),
+        ("kimi-k2:CLOUD", false),
+        ("copied-from-cloud", false),
+        ("unknown", false), // Ollama can't say where it runs
+    ] {
+        let (app, mock, base) = notes_and_ollama().await;
+        let mut settings = api(base, Protocol::Ollama, None);
+        settings.model = model.into();
+        let mut session = ChatSession::start(app.state.clone(), settings).await.unwrap();
+        let (_log, emit) = collector();
+        session.turn("what do my notes say?", &emit).await.unwrap();
+        let result = last_tool_result(&mock);
+        assert_eq!(result.contains("7319"), reads, "{model}: {result}");
+        assert_eq!(result.contains("not yet allowed"), !reads, "{model}: {result}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn note_text_read_here_does_not_follow_a_switch_to_a_cloud_model() {
+    let (app, mock, base) = notes_and_ollama().await;
+    let mut session = ChatSession::start(app.state.clone(), api(base, Protocol::Ollama, None)).await.unwrap();
+    let (log, emit) = collector();
+    session.turn("what do my notes say?", &emit).await.unwrap();
+    assert!(last_tool_result(&mock).contains("7319"));
+
+    session.set_model("gpt-oss:120b-cloud");
+    session.turn("and now?", &emit).await.unwrap();
+    let sent = mock.requests.lock().unwrap()[2].to_string(); // the cloud model's first request
+    for told in ["7319", "zebra", "Zebra"] {
+        assert!(!sent.contains(told), "{told} went to the cloud model: {sent}");
+    }
+    assert!(sent.contains("what do my notes say?"), "the user's own words stay: {sent}");
+    assert!(log.lock().unwrap().iter().any(|e| matches!(e, Event::Notice(n) if n.contains("does not run on this computer"))));
+    assert!(last_tool_result(&mock).contains("not yet allowed"), "and it has to ask for itself");
+}
+
+/// A model that looks at the shape of the data, then answers.
+async fn shape_then_answer(State(m): State<Arc<Mock>>, Json(body): Json<Value>) -> impl IntoResponse {
+    let second = has_tool_result(&body);
+    m.requests.lock().unwrap().push(body);
+    let message = if second {
+        json!({"role": "assistant", "content": "Done."})
+    } else {
+        json!({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "data_inspect_shape", "arguments": {}}}]})
+    };
+    let body = json!({"message": message, "done": true}).to_string() + &char::from(10).to_string();
+    ([(header::CONTENT_TYPE, "application/x-ndjson")], body)
+}
+
+/// What only a model here is shown (the page's errors in full, the data's values) stays here too.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_only_a_model_here_was_shown_does_not_follow_a_switch_to_a_cloud_model() {
+    let app = common::test_app().await;
+    let mock = Arc::new(Mock::default());
+    let base = serve(Router::new().route("/api/chat", post(shape_then_answer)).route("/api/show", post(ollama_show)).with_state(mock.clone())).await;
+    let mut session = ChatSession::start(app.state.clone(), api(base, Protocol::Ollama, None)).await.unwrap();
+    let (_log, emit) = collector();
+    session.turn("what shape is my data?", &emit).await.unwrap();
+    assert!(last_tool_result(&mock).contains("todo"), "a model here is given the values");
+
+    session.set_model("gpt-oss:120b-cloud");
+    session.turn("and now?", &emit).await.unwrap();
+    // The cloud model's first request: the call is still there, its answer is not.
+    let sent = mock.requests.lock().unwrap()[2].clone();
+    let results: Vec<&Value> = sent["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool").collect();
+    assert_eq!(results.len(), 1, "{sent}");
+    let content = results[0]["content"].as_str().unwrap();
+    assert!(content.starts_with("(Withheld") && !content.contains("todo"), "{content}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_who_allows_every_ai_keeps_the_whole_conversation() {
+    let (app, mock, base) = notes_and_ollama().await;
+    app.state.ai.set_notes_access(NotesAccess::Allow).unwrap();
+    let mut session = ChatSession::start(app.state.clone(), api(base, Protocol::Ollama, None)).await.unwrap();
+    let (_log, emit) = collector();
+    session.turn("what do my notes say?", &emit).await.unwrap();
+    session.set_model("gpt-oss:120b-cloud");
+    session.turn("and now?", &emit).await.unwrap();
+    assert!(mock.requests.lock().unwrap()[2].to_string().contains("7319"));
+    assert!(last_tool_result(&mock).contains("7319"), "and the cloud model may read");
 }
 
 /// What the AI panel's model and Thinking pickers do to the requests on the wire.

@@ -318,6 +318,38 @@ impl Config {
         Ok(cfg)
     }
 
+    /// Load the settings at startup. A mistake in the file must not keep the app from opening
+    /// (someone who started it from an icon would see nothing at all), so the file is set aside
+    /// under another name, the app starts with default settings, and the sentence returned says so.
+    pub fn load_or_recover(path: &Path) -> Result<(Self, Option<String>)> {
+        let failed = match Self::load_or_create(path) {
+            Ok(cfg) => return Ok((cfg, None)),
+            Err(e) => e,
+        };
+        // Only a file that is there and can't be understood is set aside. Anything else (no
+        // permission to read it, say) is still an error: there is nothing to start over from.
+        let Ok(bytes) = std::fs::read(path) else { return Err(failed) };
+        let wrong = match std::str::from_utf8(&bytes) {
+            Ok(text) => match toml::from_str::<Config>(text) {
+                Ok(_) => return Err(failed),
+                Err(e) => format!("has a mistake in it{}", at_line(text, &e)),
+            },
+            Err(_) => "is not saved as UTF-8 text".to_string(),
+        };
+        let kept = format!("config-broken-{}.toml", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+        std::fs::copy(path, path.with_file_name(&kept)).with_context(|| format!("keeping a copy of {}", path.display()))?;
+        // Not a first launch: the welcome flow would only be in the way.
+        let mut cfg = Config { welcome_done: true, ..Config::default() };
+        keep_restrictions(&mut cfg, &String::from_utf8_lossy(&bytes));
+        std::fs::write(path, cfg.to_toml()?).with_context(|| format!("writing {}", path.display()))?;
+        let told = format!(
+            "config.toml {wrong}, so the app started with its default settings. Your file was kept as {kept} in the \
+             data folder. To get your settings back, quit the app, fix the mistake in that copy and rename it to \
+             config.toml. Your notes are not affected."
+        );
+        Ok((cfg, Some(told)))
+    }
+
     pub fn to_toml(&self) -> Result<String> {
         let body = toml::to_string_pretty(self)?;
         Ok(format!(
@@ -331,6 +363,45 @@ impl Config {
             .presets
             .get_key_value(self.agent.preset.as_str())
             .map(|(k, v)| (k.as_str(), v))
+    }
+}
+
+/// Where a file stops making sense, as " (line 12)". Nothing from the file is quoted: one of the
+/// files read this way holds API keys.
+fn at_line(text: &str, error: &toml::de::Error) -> String {
+    error.span().map_or_else(String::new, |span| {
+        let before = &text.as_bytes()[..span.start.min(text.len())];
+        format!(" (line {})", before.iter().filter(|b| **b == b'\n').count() + 1)
+    })
+}
+
+/// Read a file the user may have edited by hand. `None` if there is no such file; an error names
+/// the file and, for a mistake in it, the line.
+pub fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => anyhow::bail!("{name} could not be read: {e}"),
+    };
+    toml::from_str(&text)
+        .map(Some)
+        .map_err(|e| anyhow::anyhow!("{name} has a mistake in it{}", at_line(&text, &e)))
+}
+
+/// Carry over, from a file that can't be read as a whole, the choices that allow less than the
+/// defaults do, so that a typo elsewhere in the file never lets more happen than before.
+fn keep_restrictions(cfg: &mut Config, text: &str) {
+    for line in text.lines() {
+        let Some((key, value)) = line.split('#').next().unwrap_or_default().split_once('=') else { continue };
+        let value = value.trim().trim_matches(['"', '\'']).trim().to_ascii_lowercase();
+        match (key.trim(), value.as_str()) {
+            ("notes_access", "deny") => cfg.notes_access = NotesAccess::Deny,
+            ("auto_approve_app_tools", "false") => cfg.agent.auto_approve_app_tools = false,
+            ("http_enabled", "false") => cfg.mcp.http_enabled = false,
+            ("notifications", "false") => cfg.notifications = false,
+            _ => {}
+        }
     }
 }
 
@@ -549,6 +620,92 @@ mod tests {
         for bad in ["", "Ollama", "-x", "a b", "a.b", "../x", &"a".repeat(33)] {
             assert!(!valid_provider_name(bad), "{bad}");
         }
+    }
+
+    /// The names of the copies set aside in `dir`.
+    fn set_aside(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("config-broken-"))
+            .collect()
+    }
+
+    #[test]
+    fn a_mistake_in_the_file_does_not_stop_the_app() {
+        for (broken, line) in [
+            ("welcome_done = true\napp_name = \"unclosed\n", " (line 2)"),
+            ("[mcp]\nhttp_port = \"many\"\n", " (line 2)"),
+            ("[hotkeys\n", " (line 1)"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, broken).unwrap();
+            let (cfg, told) = Config::load_or_recover(&path).unwrap();
+            let told = told.expect("the user is told");
+            assert!(told.contains(line), "{told}");
+            assert!(cfg.welcome_done, "not a first launch");
+            assert_eq!(cfg.mcp.http_port, Config::default().mcp.http_port);
+            // Their file is kept as it was, and named in the message.
+            let kept = set_aside(dir.path());
+            assert_eq!(kept.len(), 1);
+            assert!(told.contains(&kept[0]), "{told}");
+            assert_eq!(std::fs::read_to_string(dir.path().join(&kept[0])).unwrap(), broken);
+            // The next start is an ordinary one.
+            assert!(Config::load_or_recover(&path).unwrap().1.is_none());
+        }
+    }
+
+    #[test]
+    fn a_mistake_in_the_file_never_allows_more_than_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let broken = "notes_access = deny # forgot the quotes\nnotifications = false\n\
+                      [mcp]\nhttp_enabled = false\n[agent]\nauto_approve_app_tools = false\n";
+        std::fs::write(&path, broken).unwrap();
+        let (cfg, told) = Config::load_or_recover(&path).unwrap();
+        assert!(told.is_some());
+        assert_eq!(cfg.notes_access, NotesAccess::Deny);
+        assert!(!cfg.notifications && !cfg.mcp.http_enabled && !cfg.agent.auto_approve_app_tools);
+        // And it is what was written, not only what is in memory.
+        let again = Config::load_or_create(&path).unwrap();
+        assert_eq!(again.notes_access, NotesAccess::Deny);
+        assert!(!again.mcp.http_enabled);
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_set_aside_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, [0xff, 0xfe, b'a', 0]).unwrap();
+        let told = Config::load_or_recover(&path).unwrap().1.unwrap();
+        assert!(told.contains("UTF-8"), "{told}");
+        assert_eq!(set_aside(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn a_good_or_missing_file_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let (cfg, told) = Config::load_or_recover(&path).unwrap();
+        assert!(told.is_none() && !cfg.welcome_done, "a first launch");
+        // As Notepad may save it, with a byte order mark.
+        std::fs::write(&path, "\u{feff}welcome_done = true\napp_name = \"Mine\"\n").unwrap();
+        let (cfg, told) = Config::load_or_recover(&path).unwrap();
+        assert!(told.is_none(), "{told:?}");
+        assert_eq!(cfg.app_name, "Mine");
+        assert!(set_aside(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_mistake_is_pointed_at_without_quoting_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.toml");
+        assert!(read_toml::<Config>(&path).unwrap().is_none());
+        std::fs::write(&path, "[keys]\nopenai = \"sk-secret-123\n").unwrap();
+        let said = format!("{:#}", read_toml::<Config>(&path).unwrap_err());
+        assert!(said.contains("secrets.toml") && said.contains("line 2"), "{said}");
+        assert!(!said.contains("sk-secret"), "{said}");
     }
 
     #[test]

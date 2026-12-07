@@ -15,6 +15,8 @@ This file is the map of the app's interface. **Read it first; update it with eve
   always for all three themes (light, dark, reading): the user switches between them from the UI menu.
 - `core/base.css`: reset, slot layout, shared `.icon-btn`, `.ghost`, `.primary`, `kbd`.
   `#app` is `height: 100%`, not `100vh`: the app draws a title bar above the page (see the guidelines).
+- `core/markdown.js`: `Markdown.render(text)` returns DOM nodes (never parses HTML). Web addresses become
+  real `<a href>` links, which the app asks about before opening them in the browser.
 - `features/<name>/`: one folder per feature (its script, its stylesheet).
 - `vendor/alpine.min.js`: Alpine.js 3. Never edit.
 
@@ -23,9 +25,10 @@ This file is the map of the app's interface. **Read it first; update it with eve
 ### notes: `features/notes/`
 - Files: `notes.js` (markup + the `notesFeature()` Alpine component), `notes.css`.
 - Slot: `content`.
-- What it does: note list with search, pin, archive and delete; a title and body editor with autosave.
+- What it does: note list with search, pin, archive and delete; a title and body editor with autosave, and a
+  Preview button that shows the body as Markdown (links clickable) with `core/markdown.js`.
 - Data: items of `kind` `note` using `title`, `body`, `pinned`, `archived`. No `meta` fields.
-- Transient state (`uiState` keys): `query`, `selectedId`, `showArchived`, `caret`.
+- Transient state (`uiState` keys): `query`, `selectedId`, `showArchived`, `caret`, `preview`.
 - Events emitted: `notes:status` on `window`, `detail: { count, archived, words, edited }`: how many notes the
   list shows, and the open note's word count and last-saved ISO time (both `null` when no note is open).
   The editor has no footer of its own; the status bar shows those two. Listened to: none.

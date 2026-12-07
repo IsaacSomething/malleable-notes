@@ -18,6 +18,8 @@
     "allow-acp-options",
     "allow-acp-set-option",
     "allow-acp-startup",
+    "allow-acp-held",
+    "allow-acp-release",
     "allow-setup-call",
     "allow-window-control",
     "allow-command-bar-take-prefill"

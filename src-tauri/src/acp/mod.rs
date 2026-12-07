@@ -45,8 +45,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::ai::chat::{ChatSession, Event as ChatEvent, Image};
+use crate::ai::probe::{is_cloud_name, is_local};
 use crate::ai::{cli_label, Active, ResolvedApi};
 use crate::config::AgentPreset;
+use crate::mcp::NotesMcp;
 use crate::state::AppState;
 
 /// Label of the AI panel's web view (the panel keeps its old "command bar" name internally).
@@ -248,7 +250,7 @@ impl AgentHub {
 
     /// The start of the panel's event names (`acp:<key>:`). Only the panel may ask
     /// (`acp_subscribe`); it listens for this followed by `update`, `status`,
-    /// `permission`, `notice`, `done`, `options`, `startup` and `consent`.
+    /// `permission`, `notice`, `done`, `options`, `startup`, `consent` and `held`.
     pub fn event_prefix(&self) -> &str {
         &self.events
     }
@@ -256,7 +258,19 @@ impl AgentHub {
     /// An AI asked to read the notes and the user has not allowed that yet (see `NotesAccess`):
     /// the panel shows a card asking them. Called by the state's `on_notes_refused` hook.
     pub fn notes_consent_needed(&self) {
-        self.emit("consent", serde_json::json!({ "ai": Self::agent_label(&self.state) }));
+        let who = match self.state.ai.active() {
+            // "Ollama" alone would read as "on this computer", which a cloud model is not.
+            Some(Active::Api(a)) if is_local(&a.base_url) && is_cloud_name(&a.model) => {
+                format!("{} (the cloud model {})", a.label, a.model)
+            }
+            _ => Self::agent_label(&self.state),
+        };
+        self.emit("consent", serde_json::json!({ "ai": who }));
+    }
+
+    /// A tool from outside has read notes and now wants to change the app: the panel shows a card.
+    pub fn change_consent_needed(&self) {
+        self.emit("held", ());
     }
 
     fn agent_label(state: &AppState) -> String {
@@ -707,6 +721,7 @@ impl AgentHub {
         let perm_hub = self.clone();
         let main_hub = self.clone();
         let auto_approve = self.state.ai.auto_approve_app_tools();
+        let own_tools = NotesMcp::tool_names();
         let label = cli_label(&name);
 
         let connection = agent_client_protocol::Client
@@ -726,8 +741,8 @@ impl AgentHub {
                 async move |req: RequestPermissionRequest, responder, _cx| {
                     let hub = perm_hub.clone();
                     let request_json = serde_json::to_value(&req).unwrap_or(Value::Null);
-                    if auto_approve && is_own_tool(&request_json) {
-                        if let Some(id) = allow_option(&req) {
+                    if auto_approve && is_own_tool(&request_json, &own_tools) {
+                        if let Some(id) = allow_once(&req) {
                             return responder.respond(RequestPermissionResponse::new(
                                 RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id)),
                             ));
@@ -871,10 +886,10 @@ impl AgentHub {
             s.fact("App tools", tools);
             s.begin(STEP_SESSION)
         });
-        let server = McpServerStdio::new(MCP_SERVER_NAME, bridge).env(vec![EnvVariable::new(
-            crate::paths::HOME_ENV,
-            self.state.paths.home.to_string_lossy(),
-        )]);
+        let server = McpServerStdio::new(MCP_SERVER_NAME, bridge).env(vec![
+            EnvVariable::new(crate::paths::HOME_ENV, self.state.paths.home.to_string_lossy()),
+            EnvVariable::new(crate::paths::PANEL_ENV, self.state.panel_key.clone()),
+        ]);
         let session = cx
             .send_request(
                 NewSessionRequest::new(ui_dir.clone()).mcp_servers(vec![McpServer::Stdio(server)]),
@@ -883,10 +898,30 @@ impl AgentHub {
             .await?;
         let sid = session.session_id;
 
+        let offered = session.config_options.as_deref().unwrap_or_default();
+        let mut opts = options::views(offered);
+
+        // Before anything is asked of it: make an agent that would decide for itself ask instead
+        // (see `options::ask_first_step`).
+        if let Some(id) = options::ask_first_step(offered) {
+            match self.set_config_option(&cx, &sid, &id, options::ASK_FIRST).await {
+                Ok(fresh) => {
+                    opts = fresh;
+                    self.startup_update(epoch, |s| s.fact("Permissions", "asks before acting".to_string()));
+                }
+                // Not fatal, but the user was told it asks, so say that this one may not.
+                Err(e) => {
+                    tracing::warn!("could not make {name} ask first: {e}");
+                    if self.is_current(epoch) {
+                        self.emit("notice", format!("{name} couldn’t be set to ask first, so it may do some things without asking."));
+                    }
+                }
+            }
+        }
+
         // The model and thinking level the agent offers. Bring it to what the user picked
         // last time first (model before thinking level: the levels depend on the model),
         // so a message sent right away already runs with it.
-        let mut opts = options::views(session.config_options.as_deref().unwrap_or_default());
         let saved = self.state.ai.choices(provider);
         // The start report lists this step only when something was saved (see `begin_startup`).
         self.startup_update(epoch, |s| s.begin(STEP_RESTORE));
@@ -1022,16 +1057,23 @@ fn program_fact(command: &str) -> String {
     }
 }
 
-/// True when a permission request is for one of this app's own MCP tools,
-/// identified by the tool name the agent reports (never by free-form input).
-fn is_own_tool(request: &Value) -> bool {
-    let meta = &request["toolCall"]["_meta"];
+/// True when a permission request is for one of this app's own tools. It goes by what the agent
+/// says about the call (never by the title or the arguments, which the model writes), and that has
+/// to match what the app itself registered: a tool it really serves (`own`), from the server it gave
+/// this session. An agent that lies about this can't be caught here; it also has no need to ask.
+fn is_own_tool(request: &Value, own: &[String]) -> bool {
+    let claude = &request["toolCall"]["_meta"]["claudeCode"];
     let prefix = format!("mcp__{MCP_SERVER_NAME}__");
-    let by_name = meta["claudeCode"]["toolName"]
-        .as_str()
-        .is_some_and(|n| n.starts_with(&prefix));
-    let by_server = meta["claudeCode"]["mcpServer"]["name"].as_str() == Some(MCP_SERVER_NAME);
-    by_name || by_server
+    let Some(tool) = claude["toolName"].as_str().and_then(|n| n.strip_prefix(&prefix)) else {
+        return false;
+    };
+    // "dynamic" is Claude Code's word for a server handed to the session, as the app's is. One of
+    // the same name from somebody's settings files is something else. Claude adapters older than
+    // this part say nothing about the server.
+    let server = &claude["mcpServer"];
+    let from_the_app =
+        server.is_null() || (server["name"] == MCP_SERVER_NAME && server["source"] == "dynamic");
+    from_the_app && own.iter().any(|t| t == tool)
 }
 
 /// A fresh `acp:<key>:` prefix for the panel's event names. The key is a random
@@ -1041,16 +1083,13 @@ fn event_prefix() -> String {
     format!("acp:{}:", uuid::Uuid::new_v4().simple())
 }
 
-/// Prefer the narrowest "allow" option.
-fn allow_option(req: &RequestPermissionRequest) -> Option<agent_client_protocol::v1::schema::PermissionOptionId> {
-    [PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways]
+/// The "just this once" option. The app never answers "always" by itself: that would leave a
+/// standing permission behind in the agent's settings.
+fn allow_once(req: &RequestPermissionRequest) -> Option<agent_client_protocol::v1::schema::PermissionOptionId> {
+    req.options
         .iter()
-        .find_map(|kind| {
-            req.options
-                .iter()
-                .find(|o| o.kind == *kind)
-                .map(|o| o.option_id.clone())
-        })
+        .find(|o| o.kind == PermissionOptionKind::AllowOnce)
+        .map(|o| o.option_id.clone())
 }
 
 #[cfg(test)]
@@ -1075,14 +1114,32 @@ mod tests {
 
     #[test]
     fn own_tool_detection_uses_tool_identity_only() {
-        let own = json!({"toolCall": {"_meta": {"claudeCode": {"toolName": "mcp__malleable-notes__ui_write_file"}}}});
-        assert!(is_own_tool(&own));
-        let server = json!({"toolCall": {"_meta": {"claudeCode": {"toolName": "x", "mcpServer": {"name": "malleable-notes"}}}}});
-        assert!(is_own_tool(&server));
-        let bash = json!({"toolCall": {"title": "mcp__malleable-notes__ui_write_file", "rawInput": {"command": "mcp__malleable-notes__x"}, "_meta": {"claudeCode": {"toolName": "Bash"}}}});
-        assert!(!is_own_tool(&bash));
-        let other = json!({"toolCall": {"_meta": {"claudeCode": {"toolName": "mcp__malleable-notes-evil__x"}}}});
-        assert!(!is_own_tool(&other));
-        assert!(!is_own_tool(&json!({})));
+        let own = crate::mcp::NotesMcp::tool_names();
+        let asks = |claude: serde_json::Value| {
+            is_own_tool(&json!({"toolCall": {"_meta": {"claudeCode": claude}}}), &own)
+        };
+        let from = |name: &str, source: &str| json!({"name": name, "source": source});
+        let write = "mcp__malleable-notes__ui_write_file";
+
+        // What claude-agent-acp 0.113 really sends for one of the app's tools.
+        assert!(asks(json!({"toolName": write, "mcpServer": from("malleable-notes", "dynamic")})));
+        assert!(asks(json!({"toolName": "mcp__malleable-notes__data_read_note"})), "older adapters");
+
+        // A server of the same name that the app did not register.
+        for source in ["user", "project", "local", "plugin"] {
+            assert!(!asks(json!({"toolName": write, "mcpServer": from("malleable-notes", source)})));
+        }
+        // The server alone proves nothing, and the two have to agree.
+        assert!(!asks(json!({"toolName": "Bash", "mcpServer": from("malleable-notes", "dynamic")})));
+        assert!(!asks(json!({"mcpServer": from("malleable-notes", "dynamic")})));
+        assert!(!asks(json!({"toolName": write, "mcpServer": from("other", "dynamic")})));
+        // A tool the app does not have, and another server whose name starts like the app's.
+        assert!(!asks(json!({"toolName": "mcp__malleable-notes__run_command"})));
+        assert!(!asks(json!({"toolName": "mcp__malleable-notes__evil__ui_write_file"})));
+        assert!(!asks(json!({"toolName": "mcp__malleable-notes-evil__ui_write_file"})));
+        // What the model writes (the title, the arguments) is never looked at.
+        let bash = json!({"toolCall": {"title": write, "rawInput": {"command": write}, "_meta": {"claudeCode": {"toolName": "Bash"}}}});
+        assert!(!is_own_tool(&bash, &own));
+        assert!(!is_own_tool(&json!({}), &own));
     }
 }

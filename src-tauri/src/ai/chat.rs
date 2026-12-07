@@ -9,7 +9,8 @@
 //! events) and Ollama's native `/api/chat` (newline-delimited JSON). History is
 //! always kept in OpenAI shape and converted per request.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -19,12 +20,14 @@ use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{json, Map, Value};
 
-use super::probe::{describe_http_error, describe_send_error, http_client, is_local};
+use super::probe::{describe_http_error, describe_send_error, http_client, is_local, runs_on_this_computer};
 use super::{normalize_for, ResolvedApi};
-use crate::config::Protocol;
-use crate::mcp::{Caller, NotesMcp, GUIDELINES};
+use crate::config::{NotesAccess, Protocol};
+use crate::mcp::{Caller, NotesMcp, GUIDELINES, NOTE_TOOLS};
 use crate::state::AppState;
 
+/// The largest tool-call number taken from a service's stream.
+const MAX_CALL_INDEX: u64 = 1024;
 /// Model round trips allowed for one request before giving up.
 pub const MAX_STEPS: usize = 30;
 /// How many times one request may prod a model that stopped without acting.
@@ -277,7 +280,9 @@ impl SseAccumulator {
         let id = c["id"].as_str().unwrap_or("");
         let name = c["function"]["name"].as_str().unwrap_or("");
         let mut idx = match c["index"].as_u64() {
-            Some(i) => i as usize,
+            // No reply has anywhere near this many calls. Capped so that the next free
+            // number below can always be counted up to.
+            Some(i) => i.min(MAX_CALL_INDEX) as usize,
             // No index: a chunk that names a call starts a new one, otherwise
             // it continues the last.
             None if !id.is_empty() || !name.is_empty() => self.calls.len(),
@@ -287,7 +292,7 @@ impl SseAccumulator {
         // fresh id.
         if let Some(existing) = self.calls.get(&idx) {
             if !id.is_empty() && !existing.id.is_empty() && existing.id != id {
-                idx = self.calls.keys().next_back().map_or(0, |k| k + 1);
+                idx = self.calls.keys().next_back().map_or(0, |k| k.saturating_add(1));
             }
         }
         let entry = self.calls.entry(idx).or_default();
@@ -494,6 +499,34 @@ pub fn trim_history(messages: &mut Vec<Value>, max_chars: usize) {
     }
 }
 
+/// What stands in for a reply or a tool result that a model off this computer is not given.
+const WITHHELD: &str = "(Withheld: it may hold text from the user's notes, and this model does not run on this computer.)";
+
+/// The tools whose answers are cut down for a model that may not read the notes (see `redact`).
+const TOOLS_THAT_SHOW_MORE: [&str; 6] =
+    ["ui_write_file", "ui_patch_file", "ui_delete_file", "ui_revert", "ui_get_errors", "data_inspect_shape"];
+
+/// Take everything the models and the tools said out of the conversation. A tool result can be a
+/// note's text, and any reply after it can quote it. What the user typed stays, and so does the
+/// shape of the history (each tool call keeps its result).
+fn withhold_replies(messages: &mut [Value]) {
+    for m in messages.iter_mut() {
+        match m["role"].as_str() {
+            Some("tool") => m["content"] = json!(WITHHELD),
+            Some("assistant") => {
+                m["content"] = json!(WITHHELD);
+                // A call's arguments are the model's words too (what it searched for).
+                if let Some(calls) = m.get_mut("tool_calls").and_then(Value::as_array_mut) {
+                    for call in calls {
+                        call["function"]["arguments"] = json!("{}");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn cap_tool_text(mut text: String) -> String {
     if text.len() > MAX_TOOL_CHARS {
         let mut cut = MAX_TOOL_CHARS;
@@ -537,6 +570,14 @@ fn tool_title(name: &str, args: &Map<String, Value>) -> String {
 // ----------------------------------------------------------------- session
 
 pub struct ChatSession {
+    state: Arc<AppState>,
+    /// Whether the model in use runs on this computer (shared with the tool server, which reads
+    /// the notes without asking if so). False until a request has looked.
+    model_is_here: Arc<AtomicBool>,
+    /// The conversation holds text from the user's notes.
+    holds_notes: bool,
+    /// Calls to [`TOOLS_THAT_SHOW_MORE`] answered while the model ran here.
+    shown_more: HashSet<String>,
     http: reqwest::Client,
     api: ResolvedApi,
     mcp: RunningService<RoleClient, ()>,
@@ -554,7 +595,8 @@ impl ChatSession {
         let (server_io, client_io) = tokio::io::duplex(1 << 20);
         // This is the app's own agent, so a model on this computer reads notes without asking
         // (nothing leaves the computer); any other is asked about, like every outside caller.
-        let server = NotesMcp::new(state, Caller::BuiltIn { local: is_local(&api.base_url) });
+        let model_is_here = Arc::new(AtomicBool::new(false));
+        let server = NotesMcp::new(state.clone(), Caller::BuiltIn { here: model_is_here.clone() });
         tokio::spawn(async move {
             match server.serve(server_io).await {
                 Ok(running) => {
@@ -569,6 +611,10 @@ impl ChatSession {
             .await
             .map_err(|e| anyhow!("could not list the app's tools: {e}"))?;
         Ok(Self {
+            state,
+            model_is_here,
+            holds_notes: false,
+            shown_more: HashSet::new(),
             http: http_client(&api.base_url)?,
             tools: tool_specs(&tools),
             mcp,
@@ -628,6 +674,7 @@ impl ChatSession {
     /// [`turn`](Self::turn) for a request that comes with images (screenshots, mock-ups). They
     /// stay in the history, so later requests can refer back to them.
     pub async fn turn_with_images(&mut self, user_text: &str, images: &[Image], emit: Emit<'_>) -> Result<()> {
+        self.check_where_the_model_runs(emit).await;
         self.messages.push(user_message(user_text, images));
         let mut nudges = 0;
         for _ in 0..MAX_STEPS {
@@ -661,6 +708,11 @@ impl ChatSession {
                     Ok(map) => self.call_tool(&call.name, map).await,
                 };
                 emit(Event::ToolEnd { id: call.id.clone(), ok });
+                let here = self.model_is_here.load(Ordering::SeqCst);
+                self.holds_notes |= ok && NOTE_TOOLS.contains(&call.name.as_str());
+                if here && TOOLS_THAT_SHOW_MORE.contains(&call.name.as_str()) {
+                    self.shown_more.insert(call.id.clone());
+                }
                 self.messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": text }));
             }
         }
@@ -668,6 +720,32 @@ impl ChatSession {
             "Stopped after {MAX_STEPS} steps without finishing. Ask me to continue, or try a simpler request."
         )));
         Ok(())
+    }
+
+    /// Look at where the model in use runs, which a pick in the AI panel can change in the middle
+    /// of a conversation. It decides whether the notes are read without asking, and how much of
+    /// the conversation the model is given: note text that a model on this computer read does not
+    /// go to one that is not, unless the user has allowed every AI to read the notes.
+    async fn check_where_the_model_runs(&mut self, emit: Emit<'_>) {
+        let here = runs_on_this_computer(self.api.protocol, &self.api.base_url, &self.api.model).await;
+        self.model_is_here.store(here, Ordering::SeqCst);
+        if !here && self.state.ai.notes_access() != NotesAccess::Allow {
+            // The page's errors and the data's values, which only a model here is given in full.
+            for m in self.messages.iter_mut().filter(|m| m["role"] == "tool") {
+                if m["tool_call_id"].as_str().is_some_and(|id| self.shown_more.contains(id)) {
+                    m["content"] = json!(WITHHELD);
+                }
+            }
+            self.shown_more.clear();
+        }
+        if !here && self.holds_notes && self.state.ai.notes_access() != NotesAccess::Allow {
+            withhold_replies(&mut self.messages);
+            self.holds_notes = false;
+            emit(Event::Notice(format!(
+                "{} does not run on this computer, so it is not given the earlier replies in this conversation: they may hold text from your notes.",
+                self.api.model
+            )));
+        }
     }
 
     async fn call_tool(&self, name: &str, args: Map<String, Value>) -> (String, bool) {
@@ -846,6 +924,21 @@ mod tests {
             acc.feed_line(line, &emit).unwrap();
         }
         assert_eq!(acc.finish().calls.len(), 2);
+    }
+
+    #[test]
+    fn sse_takes_an_absurd_call_index_in_its_stride() {
+        let (_log, emit) = collect();
+        let mut acc = SseAccumulator::default();
+        let huge = u64::MAX;
+        for (id, name) in [("a", "one"), ("b", "two"), ("c", "three")] {
+            let line = format!(
+                r#"data: {{"choices":[{{"delta":{{"tool_calls":[{{"index":{huge},"id":"{id}","function":{{"name":"{name}","arguments":"{{}}"}}}}]}}}}]}}"#
+            );
+            acc.feed_line(&line, &emit).unwrap();
+        }
+        let calls = acc.finish().calls;
+        assert_eq!(calls.iter().map(|c| (c.name.as_str(), c.args.as_str())).collect::<Vec<_>>(), [("one", "{}"), ("two", "{}"), ("three", "{}")]);
     }
 
     #[test]

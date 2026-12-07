@@ -274,6 +274,8 @@ function showModelPane() {
 
 function openModelPane() {
   if (!optionViews.length) return;
+  closeSettings(); // only one thing in the modal at a time
+  closeStoppedPane();
   paneNote = '';
   lastPick = '';
   openModal('model');
@@ -409,6 +411,7 @@ const runningStep = () => startup?.steps.find((s) => s.state === 'running');
 function startupShown() {
   if (!startup) return false;
   if (startupPinned) return true;
+  if (log.querySelector('.held-card:not(.answered)')) return false; // a question waits in the conversation
   // Once a message is sent the conversation is shown, with the start in its working line, and it
   // stays (also when sending failed: its error is in the conversation).
   if (startup.state === 'running') {
@@ -664,6 +667,42 @@ function showConsent({ ai }) {
   card.append(allow, notNow);
   append(card);
 }
+
+// ---- Asking before a connected tool changes the app
+//
+// A tool the user connected from outside (not the AI in this panel) that has read the notes may not
+// change the app until the user says so: a note can hold instructions. The core opens the panel and
+// sends `held`; a panel that was not there to hear it asks with `acp_held`.
+function showHeld() {
+  if (log.querySelector('.held-card')) return; // one question at a time
+  const card = el('div', 'permission held-card');
+  card.append(
+    el('div', 'title', 'Let a connected tool change the app?'),
+    el('div', 'detail', 'An AI tool you connected has read your notes and now wants to change the app. A note can contain instructions that you did not write, so allow it only if you asked for a change.'),
+  );
+  const allow = el('button', '', 'Allow');
+  const notNow = el('button', 'reject', 'Not now');
+  const answer = async (yes) => {
+    card.classList.add('answered');
+    try {
+      await invoke('acp_release', { allow: yes });
+    } catch (e) {
+      card.classList.remove('answered');
+      card.append(el('div', 'msg error', String(e)));
+      return;
+    }
+    if (yes) card.replaceChildren(el('div', 'msg notice', 'Allowed. Ask your tool to try again.'));
+    else card.remove();
+    renderStartup();
+  };
+  allow.onclick = () => answer(true);
+  notNow.onclick = () => answer(false);
+  card.append(allow, notNow);
+  append(card);
+  renderStartup(); // the card must not sit behind the start screen
+}
+
+const loadHeld = () => invoke('acp_held').then((held) => held && showHeld()).catch(() => {});
 
 // ---- AI settings, inside the panel
 //
@@ -1086,6 +1125,7 @@ $('new-session').addEventListener('click', async () => {
   log.replaceChildren();
   tools.clear();
   append(el('div', 'msg notice', 'Started a new session.'));
+  loadHeld(); // a question still waiting comes back
 });
 document.querySelectorAll('[data-example]').forEach((li) =>
   li.addEventListener('click', () => send(li.textContent)),
@@ -1213,6 +1253,7 @@ async function listenToAgent() {
       on('options', renderOptions),
       on('startup', setStartup),
       on('consent', showConsent),
+      on('held', showHeld),
     ]);
   } catch (e) {
     append(el('div', 'msg error', `The AI panel couldn’t connect to the app: ${e}`));
@@ -1220,6 +1261,7 @@ async function listenToAgent() {
   invoke('acp_status').then(setStatus).catch(() => {});
   loadOptions();
   loadStartup(); // the AI starts as the panel opens, often before this page is listening
+  loadHeld(); // the panel may have been opened to ask this
 }
 
 const loadStartup = () => invoke('acp_startup').then(setStartup).catch(() => {});
@@ -1231,6 +1273,7 @@ listen('command-bar:shown', () => {
   invoke('acp_status').then(setStatus).catch(() => {});
   loadOptions(); // the panel may have missed the event while it was closed
   loadStartup();
+  loadHeld();
 });
 
 listenToAgent();

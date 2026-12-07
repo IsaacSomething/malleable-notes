@@ -321,6 +321,7 @@ pub fn hide(app: &AppHandle) -> Result<()> {
 }
 
 type Hub<'a> = State<'a, Arc<AgentHub>>;
+type App<'a> = State<'a, Arc<crate::state::AppState>>;
 
 fn err(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
@@ -417,9 +418,22 @@ pub async fn acp_startup(hub: Hub<'_>) -> Result<Option<StartupReport>, String> 
     Ok(hub.startup())
 }
 
+/// Whether a tool from outside is waiting for the user's OK to change the app.
+#[tauri::command]
+pub async fn acp_held(state: App<'_>) -> Result<bool, String> {
+    Ok(state.change_held())
+}
+
+/// The user's answer to that.
+#[tauri::command]
+pub async fn acp_release(state: App<'_>, allow: bool) -> Result<(), String> {
+    state.answer_held_change(allow);
+    Ok(())
+}
+
 /// The start of the agent's event names (`acp:<key>:`), which change every time the app
 /// starts. The panel listens for it followed by `update`, `status`, `permission`, `notice`,
-/// `done`, `options` and `startup`. Only the panel's capability grants this command: the notes
+/// `done`, `options`, `startup`, `consent` and `held`. Only the panel's capability grants this command: the notes
 /// page shares the window, and Tauri would hand it any event it knows the name of.
 #[tauri::command]
 pub async fn acp_subscribe(hub: Hub<'_>) -> Result<String, String> {

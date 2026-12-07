@@ -3,10 +3,12 @@
 //! lose the user's work. Three read-only tools (`data_search_notes`, `data_list_notes`,
 //! `data_read_note`) let an AI answer questions about what the user's notes say; they refuse
 //! unless the user's choice allows it (see [`NotesAccess`]), and a request that has used them
-//! may not also change the interface (see `AppState::begin_request`). `data_inspect_shape`
-//! stays structure-only.
+//! may not also change the interface (see `AppState::begin_request`). A tool from outside the app
+//! needs the user's OK to change it after reading. `data_inspect_shape` stays structure-only, and
+//! it and the page's errors are cut down for an AI that may not read the notes (see `redact`).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -26,22 +28,36 @@ use super::{GUIDELINES, GUIDELINES_URI};
 use crate::config::NotesAccess;
 use crate::db::{fit, NoteFilter, NoteSort, DEFAULT_READ_CHARS, MAX_READ_CHARS};
 use crate::jail;
+use crate::redact::{Source, HIDDEN_NOTE};
 use crate::state::AppState;
 
 /// How much of a result's text the note tools return at most (JSON characters). A small local
 /// model has a window of about 16,000 tokens, and its instructions and the conversation use most of it.
 const NOTE_RESULT_CHARS: usize = 10_000;
 
+/// The tools that hand an AI the text of the user's notes.
+pub const NOTE_TOOLS: [&str; 3] = ["data_search_notes", "data_list_notes", "data_read_note"];
+
 /// Who is on the other end of a connection. It decides whether the user is asked before the
 /// notes are read (see [`NotesAccess::Ask`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Caller {
-    /// The app's own agent for an HTTP chat API. `local`: the model runs on this computer, so
-    /// reading notes sends them nowhere.
-    BuiltIn { local: bool },
-    /// Anything that connects through the local socket or HTTP: a command-line agent started by the
-    /// panel, or a tool the user connected themselves.
+    /// The app's own agent for an HTTP chat API. `here`: the model it is using runs on this
+    /// computer, so reading notes sends them nowhere. It is shared with the agent's session, which
+    /// sets it before each request: the model can be changed part way through a conversation.
+    BuiltIn { here: Arc<AtomicBool> },
+    /// A command-line agent the AI panel started. It says so with a key the app made for this run
+    /// (see `mcp::socket`).
+    PanelAgent,
+    /// A tool the user connected themselves, through the local socket or HTTP.
     External,
+}
+
+impl Caller {
+    /// The app's own agent with a model that does (`true`) or does not run on this computer.
+    pub fn built_in(here: bool) -> Self {
+        Caller::BuiltIn { here: Arc::new(AtomicBool::new(here)) }
+    }
 }
 
 #[derive(Clone)]
@@ -226,25 +242,58 @@ impl NotesMcp {
         }
     }
 
+    /// The names of the tools this server offers.
+    pub fn tool_names() -> Vec<String> {
+        Self::tool_router().list_all().into_iter().map(|t| t.name.into_owned()).collect()
+    }
+
     /// May this AI read the notes? The user's choice decides (`notes_access` in `config.toml`):
     /// an AI on this computer may without asking, any other has to be allowed first, and the user
     /// can allow every AI or none. When the user has not been asked yet the AI panel asks, and the
     /// AI is told to wait.
     fn notes_gate(&self) -> Result<(), String> {
-        match self.state.ai.notes_access() {
-            NotesAccess::Allow => Ok(()),
-            NotesAccess::Deny => Err(e("the user has turned off AI access to their notes. Tell them they can change that under AI settings in the AI panel. Do not try again.")),
-            NotesAccess::Ask if matches!(self.caller, Caller::BuiltIn { local: true }) => Ok(()),
-            NotesAccess::Ask => {
-                self.state.notes_refused();
-                Err(e("the user has not yet allowed this AI to read their notes. They have been asked in the AI panel. Tell them you are waiting for their answer, then stop: do not call this tool again until they reply."))
-            }
+        if self.may_read_notes() {
+            return Ok(());
         }
+        if self.state.ai.notes_access() == NotesAccess::Deny {
+            return Err(e("the user has turned off AI access to their notes. Tell them they can change that under AI settings in the AI panel. Do not try again."));
+        }
+        self.state.notes_refused();
+        Err(e("the user has not yet allowed this AI to read their notes. They have been asked in the AI panel. Tell them you are waiting for their answer, then stop: do not call this tool again until they reply."))
+    }
+
+    /// The same question without asking anyone. It also decides how much of the page's errors and
+    /// of the data's names this AI is shown (see `redact`).
+    fn may_read_notes(&self) -> bool {
+        match self.state.ai.notes_access() {
+            NotesAccess::Allow => true,
+            NotesAccess::Deny => false,
+            NotesAccess::Ask => matches!(&self.caller, Caller::BuiltIn { here } if here.load(Ordering::SeqCst)),
+        }
+    }
+
+    /// This AI has been given text from the user's notes.
+    fn gave_notes(&self) {
+        self.state.mark_notes_read();
+        if matches!(self.caller, Caller::External) {
+            self.state.outside_read_notes();
+        }
+    }
+
+    /// Err if what this AI has read means it may not change the app now.
+    fn check_may_change_ui(&self) -> Result<(), String> {
+        self.state.check_may_change_ui().map_err(alt)?;
+        if matches!(self.caller, Caller::External) {
+            self.state.check_outside_may_change_ui().map_err(alt)?;
+        }
+        Ok(())
     }
 
     #[tool(description = "List the files of the app's UI (paths relative to the UI folder, sizes and modification times).")]
     async fn ui_list_files(&self) -> Result<String, String> {
-        let files = self.state.blocking(|s| Ok(jail::list_files(s.ui_dir())?)).await.map_err(alt)?;
+        let mut files = self.state.blocking(|s| Ok(jail::list_files(s.ui_dir())?)).await.map_err(alt)?;
+        // Only what can be opened. (The list itself keeps everything: Reset and Restore go by it.)
+        files.retain(|f| jail::normalize(&f.path).is_ok());
         serde_json::to_string_pretty(&files).map_err(e)
     }
 
@@ -255,26 +304,26 @@ impl NotesMcp {
 
     #[tool(description = "Create or overwrite a UI file with the given content. The change is committed to git with `summary`, the app hot-reloads, and the result reports any runtime errors from the reloaded page, which you must fix.")]
     async fn ui_write_file(&self, Parameters(args): Parameters<WriteArgs>) -> Result<String, String> {
-        self.state.check_may_change_ui().map_err(alt)?;
+        self.check_may_change_ui()?;
         self.state
-            .write_file(&args.path, &args.content, &args.summary, &self.session)
+            .write_file(&args.path, &args.content, &args.summary, &self.session, self.may_read_notes())
             .await
             .map_err(alt)
     }
 
     #[tool(description = "Replace one exact, unique occurrence of `search` with `replace` in a UI file. Cheaper than rewriting large files. Commits, hot-reloads and reports runtime errors like ui_write_file.")]
     async fn ui_patch_file(&self, Parameters(args): Parameters<PatchArgs>) -> Result<String, String> {
-        self.state.check_may_change_ui().map_err(alt)?;
+        self.check_may_change_ui()?;
         self.state
-            .patch_file(&args.path, &args.search, &args.replace, &args.summary, &self.session)
+            .patch_file(&args.path, &args.search, &args.replace, &args.summary, &self.session, self.may_read_notes())
             .await
             .map_err(alt)
     }
 
     #[tool(description = "Delete a file from the UI folder (index.html and vendor/alpine.min.js are protected). Commits and hot-reloads.")]
     async fn ui_delete_file(&self, Parameters(args): Parameters<PathArgs>) -> Result<String, String> {
-        self.state.check_may_change_ui().map_err(alt)?;
-        self.state.delete_file(&args.path, &self.session).await.map_err(alt)
+        self.check_may_change_ui()?;
+        self.state.delete_file(&args.path, &self.session, self.may_read_notes()).await.map_err(alt)
     }
 
     #[tool(description = "List recent versions of the UI (newest first) with their commit ids and summaries.")]
@@ -286,26 +335,35 @@ impl NotesMcp {
 
     #[tool(description = "Undo the last `steps` UI changes (default 1) and reload the app. Reports runtime errors of the restored version.")]
     async fn ui_revert(&self, Parameters(args): Parameters<RevertArgs>) -> Result<String, String> {
-        self.state.check_may_change_ui().map_err(alt)?;
+        self.check_may_change_ui()?;
         let steps = args.steps.unwrap_or(1).clamp(1, 100) as usize;
-        self.state.revert_and_settle(steps).await.map_err(alt)
+        self.state.revert_and_settle(steps, self.may_read_notes()).await.map_err(alt)
     }
 
     #[tool(description = "Return the runtime errors the current UI page has reported since it last loaded (window errors, unhandled rejections, console errors/warnings, CSP violations).")]
     async fn ui_get_errors(&self) -> Result<String, String> {
-        let errors = self.state.reload.errors();
+        let sees_notes = self.may_read_notes();
+        let (errors, hidden) = self.state.blocking(move |s| Ok(s.errors_for(sees_notes))).await.map_err(alt)?;
         if errors.is_empty() {
             Ok("No runtime errors.".into())
         } else {
-            Ok(errors.join("\n"))
+            Ok(errors.join("\n") + if hidden { HIDDEN_NOTE } else { "" })
         }
     }
 
-    #[tool(description = "Describe the shape of the user's data without revealing note text: item counts per kind, the keys used in item.meta with their JSON types (and short enum-like values), and 3 redacted samples. Call this before building views on existing data.")]
+    #[tool(description = "Describe the shape of the user's data without revealing note text: item counts per kind, the keys used in item.meta with their JSON types (and short enum-like values, if the user lets this AI read their notes), and 3 redacted samples. Call this before building views on existing data.")]
     async fn data_inspect_shape(&self) -> Result<String, String> {
+        let sees_notes = self.may_read_notes();
         let shape = self
             .state
-            .blocking(|s| Ok(s.db.inspect_shape(s.config.mcp.share_enum_values)?))
+            .blocking(move |s| {
+                let mut shape = s.db.inspect_shape(sees_notes && s.config.mcp.share_enum_values)?;
+                if !sees_notes {
+                    Source::read(s.ui_dir()).hide_names(&mut shape);
+                    shape["note"] = json!("Titles and bodies are redacted. The user has not allowed this AI to read their notes, so no field values are listed (the interface's code shows which it uses), and a kind or field name that the code does not use is hidden.");
+                }
+                Ok(shape)
+            })
             .await
             .map_err(alt)?;
         serde_json::to_string_pretty(&shape).map_err(e)
@@ -331,7 +389,7 @@ impl NotesMcp {
             .blocking(move |s| Ok(s.db.search_notes(&query, &filter, limit)?))
             .await
             .map_err(alt)?;
-        self.state.mark_notes_read();
+        self.gave_notes();
         let mut notes = found.hits;
         let left_out = fit(&mut notes, NOTE_RESULT_CHARS);
         let more = found.more || left_out > 0;
@@ -384,7 +442,7 @@ impl NotesMcp {
             .blocking(move |s| Ok(s.db.list_notes(&filter, sort, descending, limit, offset)?))
             .await
             .map_err(alt)?;
-        self.state.mark_notes_read();
+        self.gave_notes();
         let mut notes = page.notes;
         let left_out = fit(&mut notes, NOTE_RESULT_CHARS);
         let shown_to = offset as u64 + notes.len() as u64;
@@ -415,7 +473,7 @@ impl NotesMcp {
         let Some(note) = note else {
             return Err(e("there is no note with that id. Find ids with data_search_notes or data_list_notes."));
         };
-        self.state.mark_notes_read();
+        self.gave_notes();
         serde_json::to_string(&note).map_err(e)
     }
 }

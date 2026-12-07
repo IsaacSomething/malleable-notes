@@ -27,6 +27,8 @@
     remove: (id) => invoke('items_delete', { id }),
     search: (query) => invoke('items_search', { query: String(query ?? '') }),
     revert: (steps = 1) => invoke('ui_revert', { steps }),
+    // Not data, but what code needs when a link isn't an <a href>: see 6, below.
+    openLink: (url) => invoke('link_open', { url: String(url ?? '') }),
   });
   Object.defineProperty(window, 'notesApi', { value: api, writable: false, configurable: false });
 
@@ -227,7 +229,30 @@
   confirmDock();
   window.addEventListener('DOMContentLoaded', confirmDock);
 
-  // 6. Escape-hatch shortcuts, handled before any page listener.
+  // 6. Web links. The page can't leave the app, so a click on a link to a web page is handed to
+  // the core, which asks the user (on a card of its own) and opens it in their browser. This works
+  // for any <a href="https://…"> an interface draws.
+  const follow = (e) => {
+    if (!e.isTrusted || (e.type === 'auxclick' && e.button !== 1)) return;
+    const link = e.composedPath().find((n) => n instanceof Element && n.matches('a[href], area[href]'));
+    // In editable text a plain click places the cursor; Ctrl+click follows the link.
+    if (!link || (link.isContentEditable && !(e.ctrlKey || e.metaKey))) return;
+    let url;
+    try {
+      url = new URL(link.getAttribute('href'), document.baseURI);
+    } catch (_) {
+      return;
+    }
+    // Links within the app ("#", a file of the interface) behave as they always did.
+    if (!/^https?:$/.test(url.protocol) || url.host === location.host) return;
+    e.preventDefault();
+    // Not reported to the AI: an address can hold note text.
+    api.openLink(url.href).catch((err) => rawWarn(`[malleable] link not opened: ${fmt(err)}`));
+  };
+  window.addEventListener('click', follow, true);
+  window.addEventListener('auxclick', follow, true);
+
+  // 7. Escape-hatch shortcuts, handled before any page listener.
   const parse = (spec) => {
     if (!spec) return null;
     const parts = String(spec).toLowerCase().split('+');

@@ -129,7 +129,7 @@
       ['deny', 'No AI'],
     ];
     const NOTES_HINTS = {
-      ask: 'An AI running on this computer (an Ollama model, say) can read your notes to answer questions, and nothing leaves the computer. Any other AI asks you first, in the AI panel, the first time it needs to.',
+      ask: 'An AI running on this computer (an Ollama model, say) can read your notes to answer questions, and nothing leaves the computer. Any other AI, including an Ollama cloud model, asks you first, in the AI panel, the first time it needs to.',
       allow: 'Any AI you connect can read your notes to answer questions. The text of the notes it looks at is sent to that AI.',
       deny: 'No AI can read your notes. You can still ask your AI to change the app.',
     };
@@ -346,6 +346,10 @@
 
     function cliCard(cli) {
       const status = h('div');
+      // The app can only make Claude Code ask, and only recognises its requests as being for the app.
+      const asks = cli.id === 'claude'
+        ? 'Changing this app needs no OK from you. It asks before running commands or changing other files, unless your Claude Code settings already allow that.'
+        : `${cli.label}’s own settings decide when it asks before doing something.`;
       const use = btn(`Use ${cli.label}`, async () => {
         use.disabled = true;
         try {
@@ -359,7 +363,7 @@
       return foundCard(
         cli.label,
         h('span', { class: 'badge ok' }, 'installed'),
-        h('div', { class: 'extra' }, h('div', { class: 'row' }, h('div', { class: 'grow muted small' }, 'Uses your existing login. The app only auto-approves its own tools and asks before anything else. Whether it may read your notes is your choice under Your notes.'), use), status),
+        h('div', { class: 'extra' }, h('div', { class: 'row' }, h('div', { class: 'grow muted small' }, `Uses your existing login. ${asks} Whether it may read your notes is your choice under Your notes.`), use), status),
       );
     }
 
@@ -603,7 +607,7 @@
         field('Name', h('input', { type: 'text', value: f.name, oninput: bind('name') }), 'Lowercase letters, digits, - and _.'),
         field('Command', h('input', { type: 'text', value: f.command, oninput: bind('command'), placeholder: 'for example: my-agent' })),
         field('Arguments', h('input', { type: 'text', value: f.args, oninput: bind('args'), placeholder: 'for example: --acp' }), 'Separate with spaces; use "quotes" around anything that contains a space.'),
-        h('div', { class: 'note' }, 'The agent runs with your user permissions. The app auto-approves only its own tools and asks before anything else. Whether it may read your notes is your choice under Your notes.'),
+        h('div', { class: 'note' }, 'The agent runs with your user permissions, and its own settings decide when it asks before doing something. Whether it may read your notes is your choice under Your notes.'),
         status,
         h('div', { class: 'actions' }, btn('Cancel', showList), saveBtn),
       );

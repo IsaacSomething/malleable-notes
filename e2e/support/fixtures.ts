@@ -10,13 +10,16 @@ export interface Options {
   /** `mock-vision` (can see images), `mock-text` (can't), or null for no AI. */
   aiModel: string | null;
   /** Connect the mock command-line AI (support/mock-agent.js) instead: it ignores Stop, obeys it, never answers, or fails to start. */
-  cliAgent: 'stubborn' | 'polite' | 'editor' | 'hang' | 'broken' | null;
+  cliAgent: 'stubborn' | 'polite' | 'editor' | 'asker' | 'hang' | 'broken' | null;
+  /** What the user chose under "Your notes" (null: the default, ask). */
+  notesAccess: 'allow' | 'deny' | null;
 }
 
 export const test = base.extend<Options & { mock: MockOllama; app: App; ui: Page }>({
   firstRun: [false, { option: true }],
   aiModel: [null, { option: true }],
   cliAgent: [null, { option: true }],
+  notesAccess: [null, { option: true }],
 
   mock: async ({}, use) => {
     const mock = new MockOllama([{ name: 'mock-vision', vision: true }, { name: 'mock-text' }]);
@@ -25,11 +28,12 @@ export const test = base.extend<Options & { mock: MockOllama; app: App; ui: Page
     await mock.stop();
   },
 
-  app: async ({ firstRun, aiModel, cliAgent, mock }, use, testInfo) => {
+  app: async ({ firstRun, aiModel, cliAgent, notesAccess, mock }, use, testInfo) => {
     const app = await App.launch({
       firstRun,
       ai: aiModel ? { baseUrl: mock.baseUrl, model: aiModel } : undefined,
       cliAgent: cliAgent ? { mode: cliAgent } : undefined,
+      notesAccess: notesAccess ?? undefined,
     });
     try {
       await use(app);

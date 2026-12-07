@@ -83,6 +83,31 @@ fn summary_of(c: &git2::Commit<'_>) -> String {
     c.summary().ok().flatten().unwrap_or("").to_string()
 }
 
+/// What is never part of a version: the app's error log, and the folder where Claude Code, which
+/// runs in the UI folder, keeps what it remembers about it (an "Always allow" given in the AI panel).
+fn keep_out_of_versions(ui_dir: &Path) -> Result<()> {
+    let info = ui_dir.join(".git").join("info");
+    std::fs::create_dir_all(&info)?;
+    let file = info.join("exclude");
+    let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+    let missing: Vec<&str> = [ERRORS_LOG, ".claude/"]
+        .into_iter()
+        .filter(|&wanted| !text.lines().any(|line| line.trim() == wanted))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for line in missing {
+        text.push_str(line);
+        text.push('\n');
+    }
+    std::fs::write(file, text)?;
+    Ok(())
+}
+
 fn signature() -> Result<Signature<'static>> {
     Ok(Signature::now("Malleable Notes", "ui@malleable-notes.local")?)
 }
@@ -99,10 +124,9 @@ impl Snapshots {
         let fresh = !ui_dir.join(".git").exists();
         if fresh {
             Repository::init(ui_dir).context("initializing UI git repository")?;
-            let exclude = ui_dir.join(".git").join("info");
-            std::fs::create_dir_all(&exclude)?;
-            std::fs::write(exclude.join("exclude"), format!("{ERRORS_LOG}\n"))?;
         }
+        // Also for a history made before one of these was left out.
+        keep_out_of_versions(ui_dir)?;
         // Files must round-trip byte for byte (exact-match patches depend on
         // it), whatever the user's global git settings are.
         let mut cfg = s.repo()?.config()?;
@@ -450,6 +474,29 @@ mod tests {
         std::fs::write(d.path().join(ERRORS_LOG), "err").unwrap();
         assert!(s.commit_all("log only").unwrap().is_none());
         assert!(!s.is_dirty().unwrap());
+    }
+
+    #[test]
+    fn what_claude_code_remembers_is_never_a_version() {
+        let (d, s) = setup();
+        // A history from before the folder was left out.
+        std::fs::write(d.path().join(".git/info/exclude"), format!("{ERRORS_LOG}")).unwrap();
+        let s = {
+            drop(s);
+            Snapshots::open_or_init(d.path()).unwrap()
+        };
+        std::fs::write(d.path().join("index.html"), "v2").unwrap();
+        s.commit_all("[agent] v2").unwrap().unwrap();
+
+        let remembered = d.path().join(".claude/settings.local.json");
+        std::fs::create_dir_all(remembered.parent().unwrap()).unwrap();
+        std::fs::write(&remembered, "{}").unwrap();
+        assert!(s.commit_all("[manual] settings").unwrap().is_none());
+        assert!(!s.is_dirty().unwrap());
+        // So Undo undoes the last real change, and leaves it where it is.
+        s.revert(1).unwrap();
+        assert_eq!(std::fs::read_to_string(d.path().join("index.html")).unwrap(), "v1");
+        assert!(remembered.exists());
     }
 
     #[test]
