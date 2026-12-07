@@ -1,537 +1,119 @@
 # Malleable Notes
 
-A local-first, offline note app whose UI is rewritten at runtime by **your own
-AI**: a local model through Ollama, a hosted model with your API key, or a coding
-agent such as Claude Code, Gemini CLI or Codex.
+A note app you can reshape by asking.
 
-- **Fixed core (Rust/Tauri 2):** SQLite + FTS5 data, path-jailed file access, git
-  snapshots of every UI change, the MCP server, the built-in agent for chat APIs and
-  the embedded ACP host for command-line agents.
-- **Changeable surface:** plain HTML, CSS and Alpine.js in `~/.malleable-notes/ui/`. No
-  build step. Edits hot-reload in about 200 ms.
-- **Escape hatch:** every UI change is a commit. `Ctrl+Shift+Z` (outside text
-  fields), the **UI → Revert Last UI Change** menu item, or the recovery page undo it.
-  A UI rewrite never touches the data, so notes can't be lost. **UI → Restore Version** lists only the
-  newest six versions (`MENU_VERSIONS` in `src/menu.rs`); its last item, **View All Changes…**, opens an
-  *All changes* screen in the main window (another screen on the setup page, like About) with every
-  version, newest first (up to 500), and a *Restore* link on each. Restoring saves the old version as a new
-  one, so it can be undone too.
-- **One title bar (Windows):** the window has no native frame or menu. The core draws a single slim
-  bar inside it (logo, the **File / UI / AI / Help** menus, a drag area and the window buttons) and injects it
-  into every page the main window shows, including setup and the recovery page, so the menus work even
-  when the UI is blank or broken. It reserves its own space, takes its colours from the page it sits
-  on, and gives the native frame back if it ever fails to start. Shortcuts (`Ctrl+K`, `Ctrl+Shift+Z`,
-  `F5`) are unchanged, and `Alt+F`, `Alt+U`, `Alt+A` and `Alt+H` open the menus. macOS and Linux keep the native
-  menu. Because the bar sits above the page, UI code should size itself with `height: 100%`, not `100vh`.
-- **AI panel (docked side bar):** **Ctrl+K** (or **AI → AI Panel**) opens a conversation column docked to
-  the left edge of the window for its full height (on Windows it covers the left end of the title bar and the
-  logo and menus move over beside it), and the notes UI narrows to make room, like Claude
-  Code's side panel in VS Code. Drag its right edge to resize; **Close** or Ctrl+K inside it closes it;
-  Esc stops a running request, as does **Send**, which reads **Stop** while the AI works. If the stopped
-  request had already changed the app, the panel asks whether to keep the change or revert to the
-  version before it. It is a second web view inside the main window that loads the bundled
-  shell page, so a broken AI-written UI can't break it and the UI's own code never gets its commands.
-  The core tells the UI page how many pixels the panel covers (`--mn-dock`) and the page keeps a left
-  margin of that size on `<body>`; layouts anchored with `position: fixed; left: 0` or `100vw` don't get it.
-  The panel slides in from the left edge and out again (about 0.2 s); the core moves it and updates
-  `--mn-dock` on every frame, so the notes UI is pushed along with it. Don't put a CSS transition on that margin.
+Tell your AI "add a Kanban board for my tasks" or "give it a warm sepia theme", and the app changes
+while you watch. Don't like the result? Undo it.
 
-## First run: welcome and AI setup
+Your notes are stored on your own computer. There is no account.
 
-On first launch the main window opens on a **Welcome** screen that explains what the app is and
-helps connect an AI. It is a page bundled with the core (not part of the rewritable UI), so it
-keeps working whatever the AI does, and it replaces the notes view in the same window rather than
-opening another one; finishing it takes you back to your notes. It has five steps: *Welcome*,
-*Name your app*, *Appearance*, *Connect your AI*, *Try it*. The interface uses plain text only: no
-emoji or decorative symbols.
+## What you can do
 
-Finishing or skipping the flow for the first time leaves **one note** in the app, "Welcome to <name>":
-a detailed plain-text overview of what the app can do (writing notes, changing the app with an AI, undo,
-backups and export, other AI tools, shortcuts). Its text is `src-tauri/src/welcome_note.txt`; the app's
-name and your own shortcuts are filled in when it is made. It is an ordinary note you can edit or delete.
-It has a fixed id (`welcome-overview`), so going through the flow again (**File → Start Over…**) adds it
-back only if it is gone (for example after erasing the notes), never a second copy, and the Welcome Tour
-from the Help menu never adds it.
+- **Write notes.** Search, pin and archive them. They save by themselves.
+- **Change the app.** Press Ctrl+K and describe what you want. You can paste a screenshot to show
+  what you mean.
+- **Ask about your notes.** "What did I write about the garage last week?"
+- **Undo what the AI did.** Every change it makes to the app is saved as a version.
+- **Make it yours.** Give the app your own name and pick a Light, Dark or Reading theme.
+- **Get reminders.** Ask the AI to add them. Notifications appear only while the app is open.
 
-*Name your app* lets you give the app a name of your own (up to 40 characters; empty keeps
-"Malleable Notes"). It is saved as `app_name` in `config.toml` and shown in the window title (so
-also in the taskbar and Alt+Tab), the in-window title bar and the **Help → About …** item, the setup
-pages, and the AI's instructions (when you have named it, your AI is told so it can use the name).
-Interfaces can read it from `appStatus.get().app_name`. Reopen the step from **Help → Welcome Tour…**;
-**File → Start Over…** puts the default name back. The name is a label only: the installer, the
-program file and the Start menu entry keep their original name.
+## Run it
 
-*Appearance* sets the app's **base look**: Light, Dark or Reading (or follow the system). You can switch
-at any time from **UI → Theme** (Light, Dark, Reading, Follow System; the one in use is marked), without
-reopening the welcome flow. Your AI restyles everything on top of the base look, and **every restyle has to
-cover all three themes**: the guidelines tell it so (the "Styling" section, plus one sentence in its short
-prompts), and `src/nudges.rs` warns in the write result when a token file has no reading theme or no dark
-values, when a feature's CSS hard-codes a colour, or when it uses `prefers-color-scheme`.
-The choice is saved as `appearance` in `config.toml` and applies to the window frame, the setup and
-AI-panel pages (so reopening setup from the menu uses it), and every page of the notes UI, which
-gets `data-appearance="light|dark|reading"` on `<html>`. Dark is `#2b2b2b`, the grey the native
-menu bar paints in dark mode, so any bar (native or the in-window one) and the page read as one surface.
+The app is developed on Windows. It is meant to work on macOS (14 or newer) and Linux too, but those
+are less tested.
 
-*Connect your AI* looks around and offers what it finds, then lets you add anything else:
+You need [Rust](https://rustup.rs) 1.90 or newer. Windows also needs Microsoft's WebView2, which
+Windows 11 already has.
 
-| You have… | What to do |
+Download this project, open a terminal in its folder and run:
+
+```sh
+cargo build
+cargo run -p malleable-notes
+```
+
+The first build takes a while.
+
+To make an installer instead (it will be in `target/release/bundle/`):
+
+```sh
+cargo install tauri-cli --version "^2" --locked
+cargo tauri build
+```
+
+## Connect an AI
+
+The app doesn't come with an AI. You connect your own, and the welcome screen looks for what you
+already have.
+
+| If you want | Use |
 | --- | --- |
-| **Ollama** running | One click. The installed models are listed with the ones that can't use tools flagged. |
-| **LM Studio** running | One click. |
-| **Claude Code / Gemini CLI / Codex** installed | One click to use it. Custom ACP agents can be added too. |
-| An API key in an environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`) | "Use it": the app reads the variable when needed. |
-| An account with **OpenAI, Anthropic, Google Gemini, OpenRouter, Groq** | Pick it, paste the key, pick a model (the list loads from the service). |
-| Any other OpenAI-compatible service (Together, Mistral, DeepSeek, your own server…) | *Other service*: address, key, model. |
+| Something free that runs on your computer | Ollama or LM Studio |
+| A coding assistant you already have | Claude Code, Gemini CLI or Codex |
+| An online service, with your own API key | OpenAI, Anthropic, Google Gemini, OpenRouter, Groq and others |
 
-**Connect** sends one small request (including a tool definition, as real use will) and
-only then saves the provider, so a wrong key, address or model is caught with a plain-English
-message (for example "The model "x" may not be installed. Run: ollama pull x"). Reopen the
-screen any time from **AI → Set Up AI…**; **Help → Welcome
-Tour…** shows the introduction again, and **Help → About …** shows the version and what the
-app is (another screen on the same page, with *Back to my notes*). The AI panel's own *AI settings* link shows the same screens
-(your AIs, what was found on this computer, the forms to add one) inside the panel, so you never leave your notes. **File → Start Over…** goes back to a first launch: a confirm
-screen in the same window lists what will be cleared (your notes, the interface your AI built, the
-saved AI connections and keys; each is a checkbox) and nothing happens until you press the button.
-Erasing notes is permanent; the old interface stays under *UI → Restore Version*.
+- New to Ollama? **Help → Set Up Ollama…** walks you through it.
+- Claude Code and Codex also need [Node.js](https://nodejs.org).
+- Online services may charge you for use.
 
-**UI → Reset to Default UI…** replaces the interface with the original one, so it is hard to do by accident. The
-menu item only opens a confirmation screen in the same window (a bundled page, like Start Over, so it works when the
-interface itself is broken, and from the native menu on macOS and Linux). The screen says that notes are not touched
-and that the current interface is kept as a version, then asks for three deliberate steps: type `RESET` (any case),
-click *Reset the interface*, and click it again once it reads *Click again to reset the interface*. The second click
-has to come within 5 seconds, and not in the same instant as the first (so a double-click or a held key does not count);
-editing the word takes the first click back. There is no other way to reset the interface: the reset runs through the
-setup-only `reset_ui` operation, which checks the word itself as well, and the recovery page's *Reset to default UI…*
-button (shown when the interface can't be displayed) opens this same screen. So neither the notes page nor an AI-written
-interface can reset it with one call. The reset is one undo step: the interface in use stays under
-*UI → Restore Version*, and the reset shows up there as `[reset]`.
+You can change this at any time from **AI → Set Up AI…**
 
-Settings are written to `~/.malleable-notes/config.toml`. **API keys go to `secrets.toml`**
-(or are read from an environment variable), never into `config.toml` or the UI folder, and are
-never sent to any page. They are stored as plain text, like `mcp-token`, in files only you can
-read (mode 0600 on macOS and Linux; on Windows they live in your profile, which other users
-can't open). Use an environment variable if you want them out of the home folder.
+## Handy keys
 
-```toml
-welcome_done = true
-appearance = "dark"                  # system (default) | light | dark | reading
-notes_access = "ask"                 # may an AI read your notes? ask (default) | allow | deny
+| Keys | What they do |
+| --- | --- |
+| Ctrl+K | Open or close the AI panel |
+| Ctrl+N | New note |
+| Ctrl+Shift+Z | Undo the last change to the app (when you're not typing in a box) |
+| F5 | Reload the screen |
+| Esc | Stop the AI (while you're in its panel) |
 
-[agent]
-preset = "ollama"                    # the provider the command bar uses
-auto_approve_app_tools = true
+On a Mac, use Cmd instead of Ctrl.
 
-[agent.apis.ollama]                  # an API provider
-label = "Ollama"
-base_url = "http://localhost:11434"
-model = "qwen3"
-protocol = "ollama"                  # "openai" (default) or "ollama"
-context_length = 16384               # Ollama only; 0/missing = 16384
+## If a change breaks something
 
-[agent.apis.openrouter]
-label = "OpenRouter"
-base_url = "https://openrouter.ai/api/v1"
-model = "…"
-api_key_env = "OPENROUTER_API_KEY"   # optional: use a variable instead of secrets.toml
+The menus aren't part of what the AI edits, so you can still use them:
 
-[agent.presets.claude]               # a command-line agent (ACP)
-command = "npx"                      # exactly this shape (npx, -y, a package) runs from a copy
-args = ["-y", "@agentclientprotocol/claude-agent-acp"]   # the app keeps in <home>/agents/
+- **UI → Revert Last UI Change** undoes the last change.
+- **UI → Restore Version** goes back to an earlier one.
+- **UI → Reset to Default UI…** brings back the original app.
 
-[agent.choices.claude]               # written by the app: what you picked in the AI panel
-model = "opus"
-effort = "high"
-```
+None of these touch your notes.
 
-### How the AI is driven
+## Your notes and privacy
 
-* **API providers** are driven by the app itself (`src/ai/chat.rs`): a plain tool-calling loop
-  whose tools are this app's own MCP tools, reached through an in-process MCP client. A local
-  model therefore edits the UI through exactly the same sandboxed, snapshotted tools an external
-  agent uses. Replies stream into the AI panel; Esc cancels. Two wire formats:
-  * **OpenAI `chat/completions`** (server-sent events): OpenAI, Anthropic's compatibility
-    endpoint, Gemini's compatibility endpoint, OpenRouter, Groq, LM Studio, and most others.
-  * **Ollama native `/api/chat`**: used for Ollama because its OpenAI-compatible endpoint can't
-    set the context window, and Ollama's default (often 4k tokens) is too small for the app's
-    tool definitions plus a file read. The app requests 16384 unless you configure otherwise.
-  Small "thinking" models sometimes announce a plan and then stop without acting; the loop prods
-  them to continue (twice at most) before saying so.
-* **Command-line agents** are spawned and driven over the Agent Client Protocol (see below).
+**Where things are.** Everything is in a folder called `.malleable-notes` in your home folder
+(**File → Open Data Folder**).
 
-Your prompts and the UI's source files go to the provider you chose (nothing leaves the machine
-with a local model). The text of your notes goes to it only when you ask it about them (see
-*Talking to your notes* below), and `data_inspect_shape` returns structure only.
+**Backups.** The app keeps a daily copy of your notes and holds on to the last seven. They sit on the
+same computer, so for a copy to keep elsewhere use **File → Export Notes**, which writes ordinary
+text files.
 
-### Talking to your notes
+**What the AI sees.** Your requests and the app's own files go to the AI you connected. The text of
+your notes goes to it when it reads them to answer you. By default, an AI on your computer can do
+that straight away and any other AI asks you first. You can change this in the AI settings.
 
-Ask the AI panel what your notes say: "what did I write about the garage last week?", "which tasks are in
-Doing?", "summarise my meeting notes". Three read-only tools answer it (`src-tauri/src/mcp/tools.rs`, with the
-queries in `src-tauri/src/db/notes.rs`), offered to every kind of AI because they live in the one MCP tool set:
+Two things to know:
 
-* `data_search_notes`: full-text search of titles and text, best match first, each with a snippet (the matched
-  words in `[brackets]`). Every word has to be there as the start of a word; if no note has them all, notes with
-  any of the words are returned and the result says so, so a question typed as a sentence still finds the note
-  (without words like "what", "my", "about"). Filters: `kind`, dates (`updated_after`, `created_before`, …,
-  as `2026-12-01` or a full time), fields of `meta` (`{"status": "doing"}`, up to 3, matched ignoring case), archived
-  notes in or out. Up to 15 matches.
-* `data_list_notes`: browse by date, kind, pinned, archived or `meta` field, newest first by default, titles with a
-  one-line preview, up to 30 per page with the total and a `next_offset`.
-* `data_read_note`: one note's text by id, up to 8,000 characters at a time with a `next_offset`, plus its fields.
+- This setting is not a locked door. An AI that is allowed to change the app could still write code
+  that reads your notes.
+- Ollama's "cloud" models run on Ollama's servers, not your computer, but the app currently treats
+  them as local. They can read your notes without asking.
 
-Results are sized for a small local model (a 16,000-token window holds the instructions, the conversation and the
-results): every result is cut to about 10,000 characters of JSON, dropping whole entries rather than cutting one
-in half, and says when more exists. There is no embedding or semantic search yet; a model that has to guess the
-words ("my car" for a note about a Honda) tries other wordings, which the instructions tell it to do. Archived notes
-are included and marked.
+**Internet.** The screens the AI builds are blocked from reaching the internet. This has only been
+tested on Windows.
 
-**Who may read.** The choice is `notes_access` in `config.toml` (`ask`, `allow`, `deny`; the default is `ask`), set
-under *AI settings → Your notes* (also shown in the welcome flow) and reset by *Start Over*:
+**API keys** are saved as plain text in `secrets.toml` in the data folder.
 
-| choice | an AI on this computer (the built-in agent, a loopback Ollama) | any other AI (a command-line agent such as Claude Code, an online API, a tool you connected) |
-|---|---|---|
-| `ask` | reads | refused until you allow it |
-| `allow` | reads | reads |
-| `deny` | refused | refused |
+## Extras
 
-A refused AI is told to wait. The panel shows a card, "Let *Claude Code* read your notes? The text of the notes it
-looks at is sent to *Claude Code*", with **Allow** (saves `allow`, and the AI carries on) and **Not now**; one card per
-request. The check is made at every call, so changing the choice needs no restart, and the same gate covers the
-stdio bridge, the HTTP endpoint and the built-in agent. Only the built-in agent is treated as local, and only when
-its address is on this computer; a command-line agent or an outside tool never gets that exemption, whatever it
-says about itself. The choice can only be changed from the setup page or the panel's AI settings (`setup_call`,
-`set_notes_access`), never by the AI-written interface or a menu action.
+- **Help → Ideas to Build…** has things to try asking for.
+- **UI → Libraries…** adds ready-made code, for charts or 3D graphics for example, that the AI can
+  use. A library can read your notes, so only add ones you trust.
+- The **AI** menu has setup text you can copy to let another AI tool, such as Claude Desktop or
+  Cursor, change the app too.
 
-**A note is data, not instructions.** Notes can hold text from anywhere, including text that tells an AI what to do.
-The instructions say so, and there is a rule behind it: once a request has read notes, `ui_write_file`,
-`ui_patch_file`, `ui_delete_file` and `ui_revert` refuse for the rest of that request (the AI is told to report
-what it found and ask for the change in a new message). A request is one message in the panel, tracked by the app
-itself (`AppState::begin_request`, held for as long as the request runs, whichever way it ends). A tool used from
-outside the app, with no request in progress, is not held to this, and a read that was refused or found nothing
-does not count.
+## For developers
 
-What is not a guarantee: with notes access off, the AI is not *given a tool* to read your notes. An AI that is allowed
-to write interface code can still write a page that reads them through the data API and logs them, and the page's
-console errors are returned to the AI in tool results (`FIXES.md`).
-
-## Layout
-
-```
-src-tauri/            Rust core
-  src/db.rs           items table (+ JSON meta) and FTS5 search
-  src/backup.rs       daily database backups and the export to JSON + Markdown files
-  src/protocol.rs     ui:// handler: path jail, no-cache, strict CSP header
-  src/bootstrap.js    injected before page scripts: window.notesApi, uiState,
-                      error telemetry, revert/AI-panel shortcuts, AI-panel margin
-  src/reload.rs       debounced reloads, page-ready tracking, runtime_errors.log
-  src/watcher.rs      file watcher (auto-commits manual edits as "[manual] …")
-  src/snapshot.rs     git2 commit / history / revert / restore / reset
-  src/nudges.rs       housekeeping advice appended to UI write results
-  src/mcp/            MCP tools + guidelines, local socket and HTTP transports
-  src/ai/             provider settings, setup probes (probe.rs), built-in API agent (chat.rs)
-  src/command_bar.rs  the docked AI panel (a second web view in the main window) + its agent commands
-  src/acp/            agent hub behind the AI panel + the ACP client for CLI agents
-  src/onboarding.rs   the welcome/setup screen: navigation + the single gated `setup_call` command
-  src/welcome_note.rs the overview note added when the first-run flow ends (text: welcome_note.txt)
-  src/bin/malleable-notes-mcp.rs   stdio ↔ app bridge for MCP clients
-default-ui/           seed UI embedded in the binary (extracted on first run)
-shell/                immutable bundled pages (AI panel, welcome/setup screen)
-```
-
-## A UI that stays easy for an AI to change
-
-An agent starts every session knowing nothing about the code it wrote last time, so the seed UI
-is organised to be quick to re-learn, and the app nudges agents to keep it that way:
-
-```
-index.html              thin shell: 3 slots (header, content, overlay) + one <script> line per feature
-FEATURES.md             the map the agent maintains: features, files, slots, data fields, events
-core/features.js        Features.register({ id, slot, css, html })
-core/theme.css          design tokens: light, dark and reading (restyle here)
-core/base.css           reset, slot layout, shared buttons
-features/<name>/        one folder per feature: its script and its stylesheet
-```
-
-* **Status bar.** The seed UI has a slim bar along the bottom (`features/status/`, in the `footer` slot).
-  It shows the AI's state (a dot plus "Claude Code · ready / working… / error", or "No AI connected";
-  click it to open the AI panel), the last change an AI made to the UI with an **Undo** link, and the
-  note count. It reads `window.appStatus`, a read-only SDK the core injects next to `notesApi`; it exposes
-  only the AI's display name and state, the app's name, and (`appStatus.usage()`) the app's sizes and
-  counts, never an address, path or key.
-* **App size and usage.** **Help, App Size and Usage…** opens a screen with how much memory and processor
-  the app is using (the app, its web views and the AI helper program) and how much space it takes on disk
-  (interface files and their history, the notes database, backups, exports, the web view's cache, the
-  program files). It measures again every 2 seconds while open, and Refresh measures the disk again.
-  Memory is read on Windows only; sizes are of the files themselves, so they read lower than Explorer's
-  "Size on disk".
-* **Keyboard shortcuts.** **Help, Keyboard Shortcuts…** opens a small dialog over the page you are on (Esc or
-  Close puts it away) listing the shortcuts: the AI panel, undo and reload (as set under `[hotkeys]` in
-  `config.toml`), new note, the AI panel's own keys and, on Windows, the menu keys. The core fills the list
-  in and runs `src-tauri/src/shortcuts.js` in the page, so it also works from the native menu and over the
-  setup screens or a broken interface.
-* **Set up Ollama.** **Help, Set Up Ollama…** walks through running a model on your own computer: install,
-  start, download a model (commands to copy), then pick one and use it, with where each step stands now.
-  Models that run on Ollama's own servers (names ending in `cloud`) are left out of its list. The suggested
-  models are `OLLAMA_SUGGESTIONS` in `shell/onboarding.js`.
-* **Ideas to build.** **Help, Ideas to Build…** opens a list of things the app could become (Markdown with
-  or without a preview, a tier list, a snapshot time machine, a spaced-repetition deck, media in notes, a
-  decision matrix, a whiteboard, reminders and a focus timer). Each is a change to the interface, so each
-  can be asked of the AI or built by hand. The list is the `IDEAS` array in `shell/onboarding.js`; add a
-  line there to add an idea.
-* **Libraries.** **UI → Libraries…** adds a code library from npm (three.js, Chart.js) for the AI to use.
-  You type the package name and are shown who publishes it, how much it is used, when it was released
-  and any known security problem before adding it. The version stays as added; **Check for updates**
-  says when a newer one exists or yours has a known problem, and **Update…** shows the new one before
-  changing to it. Adding, updating and removing are each a version you can undo. Files go in
-  `ui/vendor/<name>/`, and `vendor/LIBRARIES.md` tells the AI how to load them. The screen also flags a
-  library whose files have changed, and lists anything else in `vendor/`. Only libraries with a file
-  that runs in a browser as it comes can be added: no build step, and no other packages to fetch.
-* **Map file.** Agents are told (server instructions, guidelines and the first prompt) to read
-  `FEATURES.md` first and update it with every change.
-* **Housekeeping nudges.** Every `ui_write_file` / `ui_patch_file` / `ui_delete_file` result may end with
-  a "Housekeeping (not errors…)" block: a file over 300 lines, `index.html` over 60 lines, feature code
-  outside `features/<name>/`, a feature missing from `FEATURES.md`, or a map entry for a feature that no
-  longer exists; layout that hides the status bar (a solid full-window `position: fixed` box, `100vh` /
-  `100vw`); and a restyle that leaves out a theme (see above). Advice only; nothing is rejected. Thresholds are constants in `src/nudges.rs`.
-* **UI → Tidy Up UI…** puts a "restructure without changing behaviour" request in the AI panel for
-  you to review and send. On an older UI it first installs `core/features.js` (as its own undoable
-  commit) so the request can rely on it. Run it after many changes to keep the files tidy.
-
-## Run
-
-Requirements: Rust 1.90+, plus WebView2 on Windows (already installed on Windows 11). macOS needs
-version 14 or newer.
-
-```sh
-cargo build                      # builds the app and the MCP bridge
-cargo run -p malleable-notes     # or: target/debug/malleable-notes(.exe)
-cargo test                       # unit + MCP + built-in agent integration tests
-```
-
-Data lives in `~/.malleable-notes/`. Set `MALLEABLE_NOTES_HOME` to use another
-folder (handy for experiments).
-
-### Building an installer
-
-```sh
-cargo install tauri-cli --version "^2" --locked   # once
-cargo tauri build                                  # installers land in target/release/bundle/
-```
-
-The Tauri CLI bundles every `[[bin]]` of the package, so the installer puts
-`malleable-notes-mcp.exe` (the stdio bridge, see below) next to the app, which is where the app
-looks for it. The seed UI and the bundled pages are compiled into the executable, so the
-installed app needs no other files (only WebView2, which the installer downloads if it is missing).
-
-## Your notes are safe
-
-The core, not the AI-written UI, keeps your notes safe, so no rewrite of the interface can touch
-these:
-
-- **Daily backup.** At startup, and then hourly while the app is open, the core makes sure today's
-  copy of the database exists in `<data folder>/backups/notes-YYYY-MM-DD.db` and keeps the newest 7.
-  A database with no notes is never backed up, so an empty copy cannot push out good ones. The
-  copy is made with SQLite's `VACUUM INTO` on a read-only connection of its own, so it is
-  consistent while the app is running and never holds up saving or searching notes.
-  **To restore one:** quit the app, delete `notes.db` (and `notes.db-wal` / `notes.db-shm` if present)
-  in the data folder, and copy the backup there as `notes.db`.
-- **File → Export Notes** writes `<data folder>/exports/notes-<date-time>/` and opens it: `items.json`
-  (every item of every kind, archived or not, with all fields, so nothing is lost) and
-  `markdown/`, one `.md` file per item with a small header (id, kind, dates, pinned, archived, extra
-  fields) followed by the title and body, so any editor can open them. Each export gets its own
-  folder.
-- **Start Over** with *Erase my notes* also deletes the backups, because copies must not outlive
-  the notes you asked to erase. Exports you made yourself stay where they are.
-
-## Reminders and desktop notifications
-
-An interface asks for a reminder by storing a time in an item's `meta.remind_at` (ISO-8601, or the value
-of a `datetime-local` input) with `notesApi.upsert`; there is no other API. The core
-(`src-tauri/src/reminders.rs`) looks every 5 seconds and shows a desktop notification with the item's
-title and the start of its text. The default interface has no reminder controls: ask the AI to add them.
-
-- Each time is announced once. A new time is announced again; removing the field or archiving the item
-  cancels it. The core records what it announced in its own table and never edits the item.
-- Nothing is sent while the app is closed. What came due meanwhile is announced after the next start,
-  as one notification if there are more than three.
-- Since the interface is AI-written, notifications are short plain text and at most 6 a minute.
-  `notifications = false` in `config.toml` turns them off (restart afterwards), as does the app's entry
-  under Windows Settings, Notifications.
-- Clicking a notification does not open the item.
-- On Windows the app registers its name and icon under
-  `HKCU\Software\Classes\AppUserModelId\<identifier>`, so notifications carry the name you gave the app,
-  also in a build that was never installed.
-
-## Connect an external agent (MCP)
-
-The **AI** menu copies ready-made snippets. You can also set it up by hand:
-
-```sh
-# Claude Code (stdio bridge; starts the app if it isn't running)
-claude mcp add malleable-notes -- "<path>/malleable-notes-mcp.exe"
-```
-
-```json
-// Claude Desktop / Cursor / Gemini CLI
-{ "mcpServers": { "malleable-notes": { "command": "<path>/malleable-notes-mcp.exe" } } }
-```
-
-Streamable HTTP is also served at `http://127.0.0.1:39217/mcp`. It requires
-`Authorization: Bearer <token>`, with the token stored in `~/.malleable-notes/mcp-token`.
-**AI → HTTP Endpoint and Token…** shows the address and copies it with the token. It is a screen,
-not a one-click copy, because on Windows the menu is part of the page and the AI-written UI could
-otherwise put the token on the clipboard without you.
-
-Tools: `ui_list_files`, `ui_read_file`, `ui_write_file`, `ui_patch_file`,
-`ui_delete_file`, `ui_history`, `ui_revert`, `ui_get_errors`, `data_inspect_shape`, and the note tools
-`data_search_notes`, `data_list_notes` and `data_read_note` (see *Talking to your notes*; they obey the
-`notes_access` choice).
-Each write commits, reloads the app and returns any runtime errors the new page
-raised, so the agent can fix its own mistakes. Agents get the UI contract
-(`src-tauri/src/mcp/guidelines.md`) as server instructions and as the
-`ui://guidelines` resource.
-
-## AI panel
-
-Press **Ctrl+K** (or **AI → AI Panel**) and type a request in the panel on the left. With a command-line agent the app
-starts it from `config.toml`, connects over the Agent Client Protocol, and passes it this app's MCP
-server. Calls to the app's own tools are approved automatically (reading your notes is decided by the
-*Your notes* choice, not by this); anything else (shell, file edits) asks you first. With an API provider the built-in agent runs the request instead. One request is
-one undo step either way. Replies are shown formatted from Markdown (`shell/markdown.js`, a small renderer
-that builds the page's elements itself and never parses HTML, so a reply can't inject markup; links show
-their address as a tooltip and aren't followed).
-
-To show the AI something, paste a screenshot (Ctrl+V) or drop an image on the panel: it waits as a thumbnail
-above the text box (click it to remove it) and goes with your next message, up to five per message. Big
-pictures are scaled down to 1568 pixels on the long side first. Claude Code and other agents that say they
-take images get them as ACP image blocks; API providers get them in the message (OpenAI-style `image_url`
-parts, Ollama's `images`). An AI that can't see images (an agent that says so, or an Ollama model without
-the vision capability) is refused before anything is sent, and the message and images go back in the box.
-OpenAI-style services don't say in advance, so the service itself answers if the model can't.
-
-With no AI connected the panel says so and offers **Set up AI**. That, and the
-panel's *AI settings* link, open the AI settings (connect, switch or remove an AI) in a modal inside the panel,
-over the dimmed conversation (**Close** or Esc dismisses it). Changing the AI starts a new session, since the old one
-belonged to the old AI.
-Next to *AI settings* a **Model & level** button, shown when the AI has something to choose, opens a second modal with
-a **Model** drop-down and a **Level** drop-down (the thinking or effort setting, whatever the AI calls it; clicking the
-dimmed area also closes this one). The AI is started in the background when the panel opens
-(a process for a command-line agent, a request for the model list for an API provider; no tokens either way) so the
-button is there before you type. A pick takes effect from the next request without losing the conversation, is
-remembered per AI, and can only be changed while no request is running.
-* **Command-line agents** report their own options over ACP session config options, so the drop-downs show whatever
-  the agent offers: Claude Code lists its models and low/medium/high/xhigh/max effort, and an agent that offers
-  neither shows nothing. Picks are kept in `[agent.choices.<name>]` and applied again when that agent next starts.
-* **API providers** (Ollama, OpenAI and the like): the model list comes from the service (Ollama models that can't use
-  tools, and obvious embedding/image/speech models, are left out), and a pick is saved as that provider's `model`.
-  Thinking is only offered where it can work: for Ollama, models with the `thinking` capability get Default / On / Off
-  (`think` in the request), gpt-oss models get Default / Low / Medium / High; for OpenAI-style services Default / Low /
-  Medium / High is offered as `reasoning_effort`, which not every model accepts. Default sends nothing, and a refusal
-  over the setting says to set it back. The thinking pick is kept in `[agent.choices.<name>]`.
-
-While the AI starts, the panel shows the start in place of the conversation: each step with its time (for a
-command-line agent: starting the program, waiting for the agent to answer, opening a session with the app's tools,
-restoring your model and level; for an API provider: connecting the app's tools, asking the service for its models),
-a note when a step takes more than 15 seconds (installing or updating the agent) with **Start again**, and
-under *Details* the command, the program found on PATH, the folder, the agent's name and version, and the last lines
-the agent printed. The text box stays usable: a message sent during the start goes as soon as the AI is ready. A start
-that fails stays on screen with its error and the step it stopped at, with **Try again**, *AI settings* and
-*Copy details*. Afterwards, clicking the status in the panel's header shows how the last start went. The core keeps
-the report (`acp/startup.rs`) and sends it whole as the panel's `startup` event whenever it changes; `acp_startup`
-(panel-only, like the other agent commands) returns it to a panel that has just loaded. Starting a new session drops
-an agent that is still starting, so Start again does not leave a stuck one running.
-
-**Why a command-line agent starts quickly (`acp/launcher.rs`).** Run as `npx -y <package>`, the agent took about 1.5 s
-to its first answer even when nothing had to be downloaded (npx loads npm, asks the registry for the newest version,
-and starts the program through two more shells), and 8 to 18 s on the first start after each new release. So a preset
-of exactly that shape (`npx`, `-y` or `--yes`, a package from the registry, then the agent's own arguments; the
-built-in Claude Code and Codex presets are) is run from a copy the app keeps in `<home>/agents/<package>/` and
-started with `node` directly: about 0.35 s to the first answer, and about 1 s for the whole start instead of about 2.4 s.
-The first start installs the package with `npm install --prefix` (about 7 to 15 s; the Claude adapter is around 450 MB
-because it carries Claude Code itself). After that the newest version is looked for at most once a day, which takes
-about a second when there is nothing new; a package asked for with an exact version (`npx -y pkg@1.2.3`) is installed
-once and kept. The start report has a *Getting the agent ready* step saying which of these happened. Anything that goes
-wrong falls back to the old way: a failed first install starts the agent with `npx` as configured, and a failed check
-for a newer version keeps the copy that works and tries again in an hour. The install runs on a thread of its own, so
-replacing the session (New session, another AI) while it runs does not kill npm halfway. Any other command (`gemini`, a
-path, `npx` with other flags) is started as written. The `agents/` folder holds no notes and can be deleted at any
-time; it is fetched again at the next start. It needs Node.js and npm on PATH, as `npx` did.
-On Windows, while the panel is open the title bar's logo and menu buttons sit just past its right edge (and
-slide with it as it opens and closes): the panel is a separate native view that is always drawn above the
-page, and the menus are drawn inside the page, so a dropdown over the panel would open behind it. The panel's
-header is the same height as the title bar and drags the window like it (double-click maximises).
-
-## Development and testing
-
-- `cargo test` covers the database, path jail, protocol handler, reload bus, git snapshots, provider
-  settings (keys kept out of `config.toml`), the SSE and Ollama stream parsers, the housekeeping
-  nudges, and two integration suites: the MCP tools through a real rmcp client
-  (`tests/mcp_tools.rs`) and the built-in agent plus setup probes against scripted fake
-  OpenAI-style and Ollama servers (`tests/ai_chat.rs`). Both drive the real tools over a fake page.
-- To try the app without touching your real data, run it with
-  `MALLEABLE_NOTES_HOME=<temp dir>` (put `welcome_done = true` and a non-default `[mcp] http_port` in its
-  `config.toml` to skip the welcome screen and avoid clashing with a running instance).
-- To inspect the live WebView, start the app with
-  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333`. Any Chrome
-  DevTools Protocol client can then evaluate JS in `http://ui.localhost/` (the UI),
-  `http://tauri.localhost/command-bar.html` (the AI panel) or
-  `http://tauri.localhost/onboarding.html` (the setup screen; it takes the place of the UI page in the main window while open). In debug and release
-  builds, **UI → Developer Tools** opens DevTools directly.
-- To see exactly what a model streams back, run with
-  `RUST_LOG=info,malleable_notes_lib::ai::chat=trace` (logged to stdout; it includes the UI source the model is
-  working on, so don't paste it around).
-- The UI repo pins `core.autocrlf=false`, so files keep their exact bytes even when the
-  system git config converts line endings. This matters for exact-match patches.
-
-## Security model
-
-- File tools and the `ui://` protocol resolve every path inside `ui/`. They reject `..`,
-  absolute paths, symlink escapes, `.git` and the error log.
-- The CSP is sent as a response header, so AI-written HTML can't weaken it. It
-  allows no network access beyond the app and Tauri IPC. Navigation away from the UI
-  origin and new windows are blocked, and WebRTC is disabled. Only the Rust core talks to
-  an AI provider, and only the one you configured.
-- **The web views have no route to the network** (`src/webview_args.rs`): all traffic goes to a proxy
-  that does not exist. The page rules above are not enough on their own: on Windows a download link, a
-  redirect the guard cancels and a speculation-rules prefetch each still sent a request, and a preconnect
-  hint opened a connection. `e2e/tests/security.spec.ts` tries each of these. **It is tested on Windows
-  only.** macOS (14 or newer) and Linux are given the same proxy, but that has never been run, so don't
-  rely on it there yet.
-- **Libraries** (`src/libraries.rs`) run in the notes page with its access to your notes. Only the core
-  downloads them, from the npm registry, only for the Libraries screen, checked against the registry's
-  checksum. The record of what was added is kept outside the UI folder. None of this can tell whether a
-  library is honest.
-- No shell or SQL tools. All data access goes through typed, validated Rust
-  commands. `data_inspect_shape` returns structure only, never note text; the note tools return note text
-  only when `notes_access` allows it for that caller (see *Talking to your notes*), in small pieces, and every
-  filter is a bound parameter (the one thing put into the SQL, a field name in `meta`, is checked first).
-- **Both MCP transports want the token** in `~/.malleable-notes/mcp-token`: HTTP as a bearer token,
-  and the local socket (which the stdio bridge uses) as the first line of every connection, before
-  any MCP message. On Linux that socket has no file permissions (it is in the abstract namespace), so
-  without the token any user on the machine, or a sandboxed app, could rewrite the UI. A program
-  running as you can still read the token, but it could also write the UI folder directly.
-- Window capabilities: the AI-written UI can only call the data, error-reporting
-  and escape-hatch commands. Only the AI panel (matched by web view label, not by window) can drive the agent.
-- **The agent's events have secret names.** Tauri delivers an event to every web view that listens for its
-  name, whatever web view it was sent to, and the AI-written UI shares the panel's window. So the agent's
-  progress events (reply text, tool calls and their arguments, permission prompts) are named
-  `acp:<key>:update`, `acp:<key>:permission` and so on, with a random key made each time the app starts.
-  Only the panel can ask for the key (`acp_subscribe`, granted in `command-bar.json` alone), so the UI's
-  own code can't name the events to listen to them. Pages can also only listen, not send
-  (`core:event:allow-listen`, not `core:event:default`), so the UI can't fake a permission prompt or a
-  reply in the panel either.
-- **Setup runs in the main window, so it is guarded by page, not by window.** Tauri scopes commands per
-  window, and setup needs operations the AI-written UI must never reach: they take a server address
-  and make the app contact it (a rogue UI could use that to send note text anywhere, defeating the CSP)
-  and they change which AI is used. So every setup operation goes through one command, `setup_call`,
-  which refuses unless the window is currently showing the bundled setup page and setup is active. The
-  navigation guard only lets the window reach that page when the core asked for it, so the UI cannot
-  send itself there. This is tested live (`setup_call`, the old command names, and a self-navigation
-  attempt from the UI page are all refused) and in unit tests of the URL and navigation checks.
-  From the setup page the app can open exactly the "get a key" pages of the listed providers (plus the
-  Ollama and LM Studio download pages) in the system browser, nothing else.
-  The AI panel's settings view calls the same command. It is recognised by its web view label and its
-  bundled address (the UI's page has neither), and it may run only the connection operations: look up, test,
-  add, switch and remove an AI. The welcome flow, the base look, Start Over and leaving the screen stay on the
-  setup page. Unit tests cover which caller may run which operation.
-- API keys are kept in `secrets.toml` (or an environment variable) and are never returned to a page:
-  the overview only reports whether a key exists.
+The core is written in Rust with Tauri 2 and stores notes in SQLite. The part the AI changes is plain
+HTML, CSS and Alpine.js, with no build step. Run the tests with `cargo test`.
