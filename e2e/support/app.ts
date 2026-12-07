@@ -24,7 +24,9 @@ export interface AppOptions {
   /** Connect an Ollama-style API at `baseUrl` (the tests' mock) using `model`. */
   ai?: { baseUrl: string; model: string; label?: string };
   /** Connect a command-line AI instead: `support/mock-agent.js`, run by node. */
-  cliAgent?: { mode: 'stubborn' | 'polite' | 'hang' | 'broken' };
+  cliAgent?: { mode: 'stubborn' | 'polite' | 'editor' | 'hang' | 'broken' };
+  /** Extra environment variables for the app. */
+  env?: Record<string, string>;
 }
 
 export function freePort(): Promise<number> {
@@ -104,6 +106,7 @@ export class App {
     const proc = spawn(APP_EXE, [], {
       env: {
         ...process.env,
+        ...options.env,
         MALLEABLE_NOTES_HOME: home,
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort}`,
         WEBVIEW2_USER_DATA_FOLDER: path.join(dir, 'webview2'),

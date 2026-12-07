@@ -211,6 +211,17 @@ fn theme_nudges(written: &str, text: &str) -> Vec<String> {
     out
 }
 
+/// The web's own notification API is not how this app notifies (see `reminders.rs`).
+fn notification_nudges(written: &str, text: &str) -> Vec<String> {
+    let flat = squash(text);
+    if extension(written) == "css" || !(flat.contains("newnotification(") || flat.contains("notification.requestpermission")) {
+        return Vec::new();
+    }
+    vec![format!(
+        "{written} uses the web Notification API, which is not how this app notifies. Store the time in the item's meta.remind_at instead (notesApi.upsert): the app shows the desktop notification itself, even after a reload."
+    )]
+}
+
 /// Nudges for a UI file that was just written (or deleted) at `written`.
 pub fn check(ui_dir: &Path, written: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -222,6 +233,7 @@ pub fn check(ui_dir: &Path, written: &str) -> Vec<String> {
         if let Ok(text) = std::fs::read_to_string(ui_dir.join(written)) {
             out.extend(layout_nudges(written, &text));
             out.extend(theme_nudges(written, &text));
+            out.extend(notification_nudges(written, &text));
             let lines = text.lines().count();
             if is_index {
                 if lines > MAX_INDEX_LINES || text.len() > MAX_INDEX_BYTES {
@@ -501,6 +513,18 @@ mod tests {
         let n = check(d.path(), "features/notes/notes.css");
         assert_eq!(n.len(), 1, "{n:?}");
         assert!(n[0].contains("ignores the theme the user picked"), "{n:?}");
+    }
+
+    #[test]
+    fn the_web_notification_api_is_flagged() {
+        let d = ui();
+        let js = |text: &str| {
+            std::fs::write(d.path().join("features/notes/notes.js"), text).unwrap();
+            check(d.path(), "features/notes/notes.js")
+        };
+        assert!(js("new Notification('hi')")[0].contains("meta.remind_at"));
+        assert!(js("await Notification.requestPermission()")[0].contains("meta.remind_at"));
+        assert!(js("const n = new NotificationBanner(); // notification").is_empty());
     }
 
     #[test]

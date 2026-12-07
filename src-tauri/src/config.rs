@@ -118,6 +118,8 @@ pub struct Config {
     pub app_name: String,
     /// Whether an AI may read the text of the user's notes (`ask`, `allow` or `deny`).
     pub notes_access: NotesAccess,
+    /// Show desktop notifications for reminders (see `reminders.rs`). Restart after editing.
+    pub notifications: bool,
     pub hotkeys: Hotkeys,
     pub mcp: McpConfig,
     pub agent: AgentConfig,
@@ -240,6 +242,7 @@ impl Default for Config {
             appearance: Appearance::default(),
             app_name: String::new(),
             notes_access: NotesAccess::default(),
+            notifications: true,
             hotkeys: Hotkeys::default(),
             mcp: McpConfig::default(),
             agent: AgentConfig::default(),

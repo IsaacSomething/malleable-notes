@@ -65,6 +65,7 @@ core/base.css              reset, slot layout, shared buttons: .primary (filled 
                            for ICON-ONLY buttons, never text), and kbd
 features/<name>/           ONE FOLDER PER FEATURE: its script and its stylesheet
 vendor/alpine.min.js       Alpine.js 3 (protected, don't edit)
+vendor/LIBRARIES.md        only if the user added libraries: what there is and how to load each
 ```
 A feature is a folder whose script registers itself into a slot:
 ```js
@@ -169,6 +170,22 @@ Rules:
 "Ollama · qwen3". The status bar (`features/status/`) is built on this; use it for anything
 that should show the AI's state rather than inventing your own.
 
+## Reminders and desktop notifications: `meta.remind_at`
+The app shows a desktop notification when the time stored in an item's `meta.remind_at` comes.
+There is nothing else to call, and this is the only way to notify the user: don't use the web
+`Notification` API, and don't count on a timer in the page (a reload loses it).
+- Store an ISO-8601 time, `new Date(when).toISOString()`; the value of an
+  `<input type="datetime-local">` also works and means local time. Merge `meta` as usual.
+- The notification shows the item's `title` and the start of its `body`.
+- For a timer that belongs to no note (a Pomodoro break), make an item for it:
+  `notesApi.upsert({ kind: 'reminder', title: 'Time for a break', meta: { remind_at } })`, and remove
+  it once it is over or cancelled. The seed notes view lists every kind, so leave these out there.
+- Each time is announced once and nothing is written back. Store a new time to move or repeat a
+  reminder; save `meta` without the field to cancel it. Archived items are not announced.
+- It works while the app is open (minimized too), to within a few seconds. Times that passed while
+  it was closed are announced after the next start: say so if the user expects an alarm.
+- Clicking a notification does not open the item, and only a few are shown per minute.
+
 ## Transient UI state: `window.uiState`
 `uiState.get(key, fallback)` / `uiState.set(key, value)` (sessionStorage) survive
 hot reloads. Use them for the selected item, filters, active tab, open panels.
@@ -249,8 +266,12 @@ note that in `FEATURES.md`.
 - HTML5 drag and drop works (`draggable="true"`, `@dragstart`, `@drop.prevent`).
 
 ## Sandbox (enforced)
-- No network: CSP blocks every external URL (CDNs, fonts, fetch, images). Write
-  any library you need into the UI folder instead.
+- No network: nothing external can be loaded or contacted (CDNs, fonts, fetch, images).
+- Libraries: the user adds them from the app (UI menu, Libraries…); `vendor/LIBRARIES.md`
+  lists what is there and how to load it. Never open or edit the library files themselves.
+  You can't add one: if a task needs a library that isn't listed (three.js, a charting
+  library…), tell the user its package name and ask them to add it from that menu. Write
+  small helpers yourself rather than asking for a library.
 - No navigation away from the app and no new windows.
 - `Ctrl/Cmd+Shift+Z` (revert UI) and `Ctrl/Cmd+K` (AI panel) are reserved.
 - Errors from `window.onerror`, unhandled rejections, `console.error`/`console.warn`

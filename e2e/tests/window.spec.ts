@@ -9,12 +9,70 @@ test.describe('Window, menus and UI history', () => {
   test('Help, About opens the About screen, and Back returns to the notes', async ({ app, ui }) => {
     test.skip(!windows, 'the in-window title bar is Windows only');
     await ui.keyboard.press('Alt+h'); // Help, with "Welcome Tour…" focused
+    await ui.keyboard.press('ArrowDown'); // "Set Up Ollama…"
+    await ui.keyboard.press('ArrowDown'); // "Keyboard Shortcuts…"
     await ui.keyboard.press('ArrowDown'); // "App Size and Usage…"
+    await ui.keyboard.press('ArrowDown'); // "Ideas to Build…"
     await ui.keyboard.press('ArrowDown'); // "About Malleable Notes"
     await ui.keyboard.press('Enter');
     await expect(ui).toHaveURL(/onboarding\.html/);
     await expect(ui.locator('h1')).toHaveText('Malleable Notes');
     await expect(ui.locator('.facts')).toContainText('Version');
+    await ui.getByRole('button', { name: 'Back to my notes' }).click();
+    await app.notesReady();
+  });
+
+  // The dialog lives in a closed shadow root, so its text can't be read from here (the list itself is
+  // unit-tested in shortcuts.rs). What can be seen is that it is on the page, and that it goes away.
+  test('Help, Keyboard Shortcuts opens a dialog over the notes, and Esc closes it', async ({ app, ui }) => {
+    const dialog = ui.locator('mn-shortcuts');
+    await expect(dialog).toHaveCount(0);
+    await app.menu('help.shortcuts');
+    await expect(dialog).toBeVisible();
+    await expect(ui).not.toHaveURL(/onboarding\.html/); // a dialog, not a screen: the notes stay where they are
+    await app.menu('help.shortcuts'); // chosen again while it shows: still just the one
+    await expect(dialog).toHaveCount(1);
+    await ui.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await app.notesReady();
+  });
+
+  test('the dialog is reached from the Help menu with the keyboard', async ({ ui }) => {
+    test.skip(!windows, 'the in-window title bar is Windows only');
+    await ui.keyboard.press('Alt+h'); // Help, with "Welcome Tour…" focused
+    await ui.keyboard.press('ArrowDown'); // "Set Up Ollama…"
+    await ui.keyboard.press('ArrowDown'); // "Keyboard Shortcuts…"
+    await ui.keyboard.press('Enter');
+    await expect(ui.locator('mn-shortcuts')).toBeVisible();
+    await ui.keyboard.press('Escape');
+    await expect(ui.locator('mn-shortcuts')).toHaveCount(0);
+  });
+
+  // The screen looks at the real computer (is Ollama there, which models), so only what shows either
+  // way is checked.
+  test('Help, Set Up Ollama shows the four steps, and Back returns to the notes', async ({ app, ui }) => {
+    await app.menu('help.ollama');
+    await expect(ui).toHaveURL(/onboarding\.html/);
+    await expect(ui.locator('h1')).toHaveText('Set up Ollama');
+    const parts = ui.locator('.panel.found');
+    await expect(parts).toHaveCount(4, { timeout: 15_000 });
+    for (const [i, title] of ['1. Install Ollama', '2. Start Ollama', '3. Download a model', '4. Use it in'].entries()) {
+      await expect(parts.nth(i)).toContainText(title);
+    }
+    await expect(parts.nth(2)).toContainText('ollama pull ');
+    await ui.getByRole('button', { name: 'Back to my notes' }).click();
+    await app.notesReady();
+  });
+
+  test('Help, Ideas to Build lists the ideas, and Back returns to the notes', async ({ app, ui }) => {
+    await app.menu('help.ideas');
+    await expect(ui).toHaveURL(/onboarding\.html/);
+    await expect(ui.locator('h1')).toHaveText('Ideas to build');
+    const ideas = ui.locator('.facts > div');
+    await expect(ideas).toHaveCount(8);
+    for (const title of ['Markdown, with or without a preview', 'A tier list', 'Whiteboard scratch pad']) {
+      await expect(ui.locator('.facts'), title).toContainText(title);
+    }
     await ui.getByRole('button', { name: 'Back to my notes' }).click();
     await app.notesReady();
   });

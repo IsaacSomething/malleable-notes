@@ -10,6 +10,7 @@
     "allow-command-bar-resize",
     "allow-acp-prompt",
     "allow-acp-cancel",
+    "allow-acp-undo-stopped",
     "allow-acp-new-session",
     "allow-acp-permission-respond",
     "allow-acp-status",

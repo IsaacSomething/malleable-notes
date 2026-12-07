@@ -77,6 +77,14 @@ pub enum Step {
     Http,
     /// How big the app is and what it takes to run (Help menu, App Size and Usage…).
     Usage,
+    /// Things the app could become, for someone to build (Help menu, Ideas to Build…). A fixed
+    /// list on the page itself: it asks the core for nothing, so there is no operation for it.
+    Ideas,
+    /// Running a model on this computer, step by step (Help menu, Set Up Ollama…). It uses the
+    /// same operations as connecting any AI.
+    Ollama,
+    /// Adding, removing and checking code libraries (UI menu, Libraries…). See `libraries.rs`.
+    Libraries,
 }
 
 /// How many versions the "All changes" screen lists at most.
@@ -271,6 +279,35 @@ fn apply_app_name(app: &AppHandle, name: &str) {
     crate::menu::refresh_about(app);
 }
 
+/// A package name as typed on the Libraries screen.
+#[derive(Debug, Deserialize)]
+struct PackageName {
+    name: String,
+}
+
+/// The exact library the Libraries screen showed.
+#[derive(Debug, Deserialize)]
+struct LibraryRef {
+    name: String,
+    version: String,
+}
+
+/// What the Libraries screen lists.
+async fn libraries_overview(state: &Arc<AppState>) -> Result<Value, String> {
+    out(state
+        .blocking(|s| crate::libraries::overview(s.ui_dir(), &s.paths.home))
+        .await
+        .map_err(err)?)
+}
+
+/// A library is a change to the interface, which an AI at work would fold into its own.
+fn require_idle_ai(state: &AppState) -> Result<(), String> {
+    if state.request_active() {
+        return Err("The AI is working. Try again when it has finished.".into());
+    }
+    Ok(())
+}
+
 /// What the "Start over" screen asked to be erased.
 #[derive(Debug, Deserialize)]
 struct StartOver {
@@ -433,6 +470,52 @@ pub async fn setup_call(
             let v: VersionId = parse_args(a)?;
             state.inner().blocking(move |s| s.restore(&v.id)).await.map_err(err)?;
             Ok(Value::Null)
+        }
+        // The "Libraries" screen (UI menu). None of these are for the AI panel or the notes page.
+        "libraries" => libraries_overview(state.inner()).await,
+        // Contacts the package registry, and downloads the newest version to show what it is.
+        "library_lookup" => {
+            let n: PackageName = parse_args(a)?;
+            let name = n.name.trim().to_string();
+            let have = state
+                .inner()
+                .blocking(|s| crate::libraries::overview(s.ui_dir(), &s.paths.home))
+                .await
+                .map_err(err)?;
+            // An altered copy does not count: adding the same version again puts it right.
+            let installed = have.libraries.into_iter().find(|l| l.name == name && !l.changed).map(|l| l.version);
+            let registry = crate::libraries::Registry::configured();
+            let (info, prepared) = crate::libraries::look_up(&registry, &name, installed).await.map_err(err)?;
+            *state.library_pending.lock().unwrap() = prepared;
+            out(info)
+        }
+        "library_add" => {
+            let l: LibraryRef = parse_args(a)?;
+            require_idle_ai(&state)?;
+            let prepared = state
+                .library_pending
+                .lock()
+                .unwrap()
+                .take()
+                .filter(|p| p.name == l.name && p.version == l.version)
+                .ok_or("Look the library up again.")?;
+            state.inner().blocking(move |s| crate::libraries::install(s, prepared)).await.map_err(err)?;
+            libraries_overview(state.inner()).await
+        }
+        "library_remove" => {
+            let n: PackageName = parse_args(a)?;
+            require_idle_ai(&state)?;
+            state.inner().blocking(move |s| crate::libraries::remove(s, &n.name)).await.map_err(err)?;
+            libraries_overview(state.inner()).await
+        }
+        "library_updates" => {
+            let have = state
+                .inner()
+                .blocking(|s| crate::libraries::overview(s.ui_dir(), &s.paths.home))
+                .await
+                .map_err(err)?;
+            let registry = crate::libraries::Registry::configured();
+            out(crate::libraries::check_updates(&registry, &have.libraries).await.map_err(err)?)
         }
         // The "App size and usage" screen (Help menu). `refresh` measures the disk again instead of
         // reusing the figures kept for 30 seconds.
@@ -602,7 +685,8 @@ mod tests {
         // Not the welcome flow, the look, Start Over, or leaving the screen.
         for op in [
             "context", "set_appearance", "set_app_name", "history", "restore_version", "reset_info", "start_over", "reset_ui", "close", "finish",
-            "http_info", "copy_http", "usage", "nope",
+            "http_info", "copy_http", "usage", "libraries", "library_lookup", "library_add", "library_remove",
+            "library_updates", "nope",
         ] {
             assert!(!PANEL_OPS.contains(&op), "{op} must stay on the setup page");
             assert!(!caller_allowed(BAR, Some(&panel), true, op), "{op}");
@@ -646,6 +730,9 @@ mod tests {
         assert_eq!(serde_json::to_value(Step::About).unwrap(), json!("about"));
         assert_eq!(serde_json::to_value(Step::Http).unwrap(), json!("http"));
         assert_eq!(serde_json::to_value(Step::Usage).unwrap(), json!("usage"));
+        assert_eq!(serde_json::to_value(Step::Ideas).unwrap(), json!("ideas"));
+        assert_eq!(serde_json::to_value(Step::Ollama).unwrap(), json!("ollama"));
+        assert_eq!(serde_json::to_value(Step::Libraries).unwrap(), json!("libraries"));
         assert_eq!(serde_json::to_value(Step::ResetUi).unwrap(), json!("resetui"));
     }
 

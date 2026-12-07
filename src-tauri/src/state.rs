@@ -39,6 +39,8 @@ pub struct AppState {
     /// Called when an AI asks to read the notes and is not allowed to yet, so the AI panel can ask
     /// the user. Set once, after the agent host (which needs this state) exists.
     pub on_notes_refused: OnceLock<Hook>,
+    /// A library the Libraries screen has looked up and is waiting to be told to add.
+    pub library_pending: Mutex<Option<crate::libraries::Prepared>>,
     request: RequestState,
     throttle: Mutex<HashMap<&'static str, Instant>>,
 }
@@ -89,6 +91,7 @@ impl AppState {
             reload,
             on_ui_change,
             on_notes_refused: OnceLock::new(),
+            library_pending: Mutex::new(None),
             request: RequestState::default(),
             throttle: Mutex::new(HashMap::new()),
         }
@@ -101,6 +104,11 @@ impl AppState {
         self.request.asked.store(false, Ordering::SeqCst);
         self.request.active.store(true, Ordering::SeqCst);
         RequestGuard { state: self.clone() }
+    }
+
+    /// Whether a request to the app's own AI is being worked on.
+    pub fn request_active(&self) -> bool {
+        self.request.active.load(Ordering::SeqCst)
     }
 
     /// The AI has been given text from the user's notes.
@@ -167,7 +175,7 @@ impl AppState {
             .map_err(|e| anyhow::anyhow!("the task did not finish: {e}"))?
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         self.reload.request();
         (self.on_ui_change)();
     }
@@ -216,7 +224,20 @@ impl AppState {
         Ok(added.is_some())
     }
 
+    /// Err if `norm` is part of a library the user added: those are not the AI's to open or change.
+    fn check_not_library(&self, norm: &str) -> Result<()> {
+        if crate::libraries::is_managed(self.ui_dir(), &self.paths.home, norm) {
+            bail!(
+                "{norm} is part of a library the user added: it can't be opened or changed. \
+                 {} says how to load it.",
+                crate::libraries::NOTES_FOR_AI
+            );
+        }
+        Ok(())
+    }
+
     pub fn read_file(&self, rel: &str) -> Result<String> {
+        self.check_not_library(&jail::normalize(rel)?)?;
         let path = jail::resolve(self.ui_dir(), rel)?;
         let bytes = std::fs::read(&path).with_context(|| format!("cannot read {rel}"))?;
         if bytes.len() > MAX_FILE_BYTES {
@@ -256,6 +277,7 @@ impl AppState {
             (norm.clone(), content.to_string(), summary.to_string(), session.to_string());
         let commit = self
             .blocking(move |state| {
+                state.check_not_library(&path)?;
                 let commit = state.snapshots.with_lock(|s| {
                     let path = jail::resolve(state.ui_dir(), &path)?;
                     if let Some(parent) = path.parent() {
@@ -313,6 +335,7 @@ impl AppState {
         let (name, session) = (norm.clone(), session.to_string());
         let oid = self
             .blocking(move |state| {
+                state.check_not_library(&name)?;
                 let commit = state.snapshots.with_lock(|s| {
                     let path = jail::resolve(state.ui_dir(), &name)?;
                     if !path.is_file() {

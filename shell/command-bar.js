@@ -11,6 +11,7 @@ const composer = document.querySelector('.composer');
 const { h, linkBtn, setStatus: setMessage } = window.AiConnect;
 
 let busy = false;
+let stopping = false; // Stop was asked for and the request has not ended yet
 let agentEl = null;
 let thoughtEl = null;
 const tools = new Map();
@@ -91,10 +92,30 @@ function stopWorking() {
   log.removeAttribute('aria-busy');
 }
 
+// While a request runs, Send is a Stop button. It is off while a Stop is on its way.
+function showSendBtn() {
+  sendBtn.textContent = busy ? (stopping ? 'Stopping…' : 'Stop') : 'Send';
+  sendBtn.title = busy ? 'Stop (Esc)' : 'Send (Enter)';
+  sendBtn.disabled = busy && stopping;
+}
+
+/** Stop the running request (the Stop button, and Esc). */
+function stop() {
+  if (!busy || stopping) return;
+  stopping = true;
+  showSendBtn();
+  invoke('acp_cancel').catch((e) => {
+    stopping = false;
+    showSendBtn();
+    append(el('div', 'msg error', String(e)));
+  });
+}
+
 function setBusy(value) {
   const changed = busy !== value;
   busy = value;
-  sendBtn.disabled = value;
+  if (!value && !requestActive) stopping = false;
+  showSendBtn();
   $('stop-hint').hidden = !value;
   // The model and level can only change between requests: the open pane follows.
   if (changed && modalPane === 'model') showModelPane();
@@ -111,14 +132,16 @@ let requestActive = false;
 
 // ---- The modal
 //
-// One modal inside the panel holds either the AI settings or the model and level, never both. While
-// it is open the conversation and the text box behind it are dimmed and cannot be reached.
+// One modal inside the panel holds the AI settings, the model and level, or the offer to revert
+// after Stop, one at a time. While it is open the conversation and the text box behind it are dimmed
+// and cannot be reached.
 const modal = $('modal');
-let modalPane = null; // 'settings' | 'model' | null
+let modalPane = null; // 'settings' | 'model' | 'stopped' | null
 
 function openModal(pane) {
   modalPane = pane;
   modal.hidden = false;
+  $('stopped-pane').hidden = pane !== 'stopped';
   $('settings').hidden = pane !== 'settings';
   $('model-pane').hidden = pane !== 'model';
   log.inert = composer.inert = startupEl.inert = true;
@@ -127,9 +150,49 @@ function openModal(pane) {
 function closeModal() {
   modalPane = null;
   modal.hidden = true;
+  $('stopped-pane').hidden = true;
   $('settings').hidden = true;
   $('model-pane').hidden = true;
   log.inert = composer.inert = startupEl.inert = false;
+}
+
+// ---- After Stop
+//
+// A request stopped part way can leave the app with half a change. When the core says the stopped
+// request had changed something (`undoable` on "done"), the modal asks whether to keep that or put
+// the app back as it was before the request. The AI has already stopped by then. Keep has the focus
+// and is what Esc does, so a key pressed by accident changes nothing.
+const stoppedPane = $('stopped-pane');
+
+function showStoppedPane() {
+  closeSettings();
+  closeModelPane();
+  const keep = h('button', { class: 'btn', type: 'button', onclick: closeStoppedPane }, 'Keep changes');
+  stoppedPane.replaceChildren(
+    h('div', { class: 'settings-head' }, h('h1', {}, 'Revert to the previous version?')),
+    h('p', { class: 'lead' }, 'The AI had already changed the app when it stopped, so the change may be only half done.'),
+    h('div', { class: 'hint' }, 'Reverting puts the app back as it was before your last message. Your notes are not touched, and the stopped change stays under UI, Restore Version.'),
+    h('div', { class: 'actions' }, keep, h('button', { class: 'btn primary', type: 'button', onclick: revertStopped }, 'Revert')),
+  );
+  openModal('stopped');
+  keep.focus();
+}
+
+async function revertStopped() {
+  stoppedPane.querySelectorAll('button').forEach((b) => (b.disabled = true));
+  try {
+    await invoke('acp_undo_stopped');
+    append(el('div', 'msg notice', 'Reverted to the previous version.'));
+  } catch (e) {
+    append(el('div', 'msg error', String(e)));
+  }
+  closeStoppedPane();
+}
+
+function closeStoppedPane() {
+  if (modalPane !== 'stopped') return;
+  closeModal();
+  input.focus();
 }
 
 // ---- Model and level
@@ -632,6 +695,7 @@ function showSettings() {
 
 async function openSettings() {
   closeModelPane(); // only one thing in the modal at a time
+  closeStoppedPane();
   settingsOpen = true;
   aiChanged = false;
   openModal('settings');
@@ -676,6 +740,7 @@ async function takePrefill() {
     if (text) {
       closeSettings(); // the request goes in the chat box, which the modal covers
       closeModelPane();
+      closeStoppedPane();
       input.value = text;
       autosize();
       input.focus();
@@ -1002,7 +1067,12 @@ input.addEventListener('keydown', (e) => {
     send();
   }
 });
-sendBtn.addEventListener('click', () => send());
+// One button, Send or Stop. The second click of a double-click is ignored, so double-clicking Send
+// doesn't stop the request it just sent.
+sendBtn.addEventListener('click', (e) => {
+  if (!busy) send();
+  else if (e.detail < 2) stop();
+});
 $('ai-settings').addEventListener('click', openSettings);
 modelBtn.addEventListener('click', openModelPane);
 // A click on the dimmed area closes the small modal. The AI settings only close with their own
@@ -1048,13 +1118,14 @@ window.addEventListener('keydown', (e) => {
     if (modalPane) {
       e.preventDefault();
       if (modalPane === 'settings') closeSettings();
+      else if (modalPane === 'stopped') closeStoppedPane();
       else closeModelPane();
     } else if (!startupEl.hidden && (startupPinned || startup?.state === 'failed')) {
       e.preventDefault();
       closeStartup(); // a report that can be closed (not a start still going on its own)
     } else if (busy) {
       e.preventDefault();
-      invoke('acp_cancel');
+      stop();
     }
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
@@ -1125,9 +1196,14 @@ async function listenToAgent() {
         thoughtEl = null;
         p = p || {};
         if (p.error) append(el('div', 'msg error', p.error));
-        else if (p.stopReason === 'cancelled') append(el('div', 'msg notice', 'Stopped.'));
+        else if (p.stopReason === 'cancelled') {
+          append(el('div', 'msg notice', p.undoable === false ? 'Stopped. Nothing in the app had changed yet.' : 'Stopped.'));
+        }
         requestActive = false;
         setBusy(false);
+        // `undoable` is only there when the user pressed Stop: nothing is to follow on by itself.
+        if (p.undoable !== undefined) afterDone = null;
+        if (p.undoable) showStoppedPane();
         if (afterDone) {
           const message = afterDone;
           afterDone = null;

@@ -180,7 +180,12 @@ pub const TEMPLATES: &[Template] = &[
 ];
 
 /// Pages (besides each provider's "get a key" page) the setup window may open.
-const EXTRA_EXTERNAL_URLS: &[&str] = &["https://ollama.com/download", "https://lmstudio.ai"];
+const EXTRA_EXTERNAL_URLS: &[&str] = &[
+    "https://ollama.com/download",
+    // "See all models that can use tools" on the Set Up Ollama screen.
+    "https://ollama.com/search?c=tools",
+    "https://lmstudio.ai",
+];
 
 /// URLs the setup window may ask the app to open in the browser. Only these
 /// exact addresses: the page can't make the app open anything else.

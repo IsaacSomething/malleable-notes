@@ -10,6 +10,7 @@ pub mod commands;
 pub mod config;
 pub mod db;
 pub mod jail;
+pub mod libraries;
 pub mod mcp;
 pub mod menu;
 pub mod nudges;
@@ -17,10 +18,13 @@ pub mod onboarding;
 pub mod paths;
 pub mod protocol;
 pub mod reload;
+pub mod reminders;
+pub mod shortcuts;
 pub mod snapshot;
 pub mod state;
 pub mod usage;
 pub mod watcher;
+pub mod webview_args;
 pub mod welcome_note;
 
 use std::sync::Arc;
@@ -145,8 +149,13 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
             }
             "ai.setup" => onboarding::open(app, onboarding::Step::Ai)?,
             "help.welcome" => onboarding::open(app, onboarding::Step::Welcome)?,
+            // A small dialog over the page that is showing, not a screen of its own.
+            "help.shortcuts" => shortcuts::show(app, &state.config.hotkeys)?,
             "help.about" => onboarding::open(app, onboarding::Step::About)?,
+            "help.ollama" => onboarding::open(app, onboarding::Step::Ollama)?,
             "help.usage" => onboarding::open(app, onboarding::Step::Usage)?,
+            "help.ideas" => onboarding::open(app, onboarding::Step::Ideas)?,
+            "ui.libraries" => onboarding::open(app, onboarding::Step::Libraries)?,
             menu::ALL_CHANGES_ID => onboarding::open(app, onboarding::Step::History)?,
             "ui.tidy" => {
                 // Older UIs lack the feature registry the request relies on.
@@ -284,6 +293,7 @@ fn try_run() -> anyhow::Result<()> {
             command_bar::dock_width,
             command_bar::acp_prompt,
             command_bar::acp_cancel,
+            command_bar::acp_undo_stopped,
             command_bar::acp_new_session,
             command_bar::acp_permission_respond,
             command_bar::acp_status,
@@ -342,6 +352,7 @@ fn try_run() -> anyhow::Result<()> {
             app.manage(state.clone());
             app.manage(Arc::new(usage::DiskCache::default())); // the size readout's kept disk figures
             backup::start(state.clone()); // a daily copy of the notes database
+            reminders::start(state.clone(), app.config().identifier.clone()); // desktop notifications
             let hub = acp::AgentHub::new(handle.clone(), state.clone());
             // When an AI asks for notes it may not read yet, the panel asks the user. (A weak
             // reference: the hub holds the state, and the state holds this hook.)
@@ -396,7 +407,11 @@ fn try_run() -> anyhow::Result<()> {
                 .min_inner_size(520.0, 380.0)
                 // Force the frame (title bar, menu bar) to the chosen look; None follows the system.
                 .theme(base.window_theme())
+                .initialization_script_for_all_frames(webview_args::NO_WEBRTC)
                 .initialization_script(bootstrap_script(&config))
+                // No route to the network: the first is for Windows, the second for macOS and Linux.
+                .additional_browser_args(webview_args::BROWSER_ARGS)
+                .proxy_url(webview_args::dead_proxy())
                 .on_navigation(move |url| {
                     let ok = allow_navigation(url, setup_mode.is_active());
                     if !ok {

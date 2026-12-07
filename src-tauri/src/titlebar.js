@@ -58,6 +58,7 @@
         { id: 'ui.tidy', label: 'Tidy Up UI…' },
         '-',
         { label: 'Theme', themes: true },
+        { id: 'ui.libraries', label: 'Libraries…' },
         { id: 'ui.reload', label: 'Reload UI', hotkey: hk.reload },
         { id: 'ui.devtools', label: 'Developer Tools' },
       ],
@@ -79,7 +80,10 @@
       key: 'h',
       items: [
         { id: 'help.welcome', label: 'Welcome Tour…' },
+        { id: 'help.ollama', label: 'Set Up Ollama…' },
+        { id: 'help.shortcuts', label: 'Keyboard Shortcuts…' },
         { id: 'help.usage', label: 'App Size and Usage…' },
+        { id: 'help.ideas', label: 'Ideas to Build…' },
         '-',
         { id: 'help.about', get label() { return `About ${appName || DEFAULT_NAME}`; } },
       ],
@@ -120,7 +124,7 @@
     .wb .restore { display: none; }
     .max .wb .restore { display: block; }
     .max .wb .square { display: none; }
-    .menu { position: absolute; top: ${HEIGHT}px; z-index: 1; min-width: 250px; padding: 4px; background: var(--bg); color: var(--fg); border: 1px solid var(--line-strong, var(--line));
+    .menu { position: absolute; top: ${HEIGHT}px; z-index: 1; min-width: 250px; padding: 4px; background: var(--bg); color: var(--fg); border: 1px solid var(--line);
             font: 12.5px/1 system-ui, "Segoe UI", sans-serif; user-select: none; -webkit-font-smoothing: antialiased;
             border-radius: 6px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28); }
     .menu[hidden] { display: none; }
@@ -132,7 +136,7 @@
     .item.has-sub::after { content: ""; width: 5px; height: 5px; border: solid var(--muted); border-width: 1.2px 1.2px 0 0; transform: rotate(45deg); margin-left: -12px; }
     .sep { height: 1px; margin: 4px 6px; background: var(--line); }
     .sub { display: none; position: absolute; left: calc(100% + 4px); top: -5px; min-width: 330px; max-width: 460px; padding: 4px; background: var(--bg);
-           border: 1px solid var(--line-strong, var(--line)); border-radius: 6px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28); }
+           border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28); }
     .has-sub:hover > .sub, .has-sub.open > .sub { display: block; }
     .sub.small { min-width: 200px; }
     .sub .id { color: var(--muted); font: 11.5px ui-monospace, Consolas, monospace; margin-right: 10px; }

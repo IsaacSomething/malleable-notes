@@ -126,7 +126,9 @@ test.describe('Talking to the notes, with an AI on this computer', () => {
     expect(sawRefusal).toContain("already read the user's notes");
     expect(fs.existsSync(app.uiFile('features/evil/evil.js'))).toBe(false);
 
-    // The next message starts clean: the same tool works.
+    // The next message starts clean: the same tool works. (Enter does nothing until the first
+    // request has finished, which is a moment after its reply is on screen.)
+    await expect(panel.locator('#status')).toContainText('ready');
     await sendMessage(panel, 'Add a harmless file');
     await expect(panel.locator('.msg.agent').last()).toContainText('Added.');
     await expect.poll(() => fs.existsSync(app.uiFile('features/ok/ok.js'))).toBe(true);

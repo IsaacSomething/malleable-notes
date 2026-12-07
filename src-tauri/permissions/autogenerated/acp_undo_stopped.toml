@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-acp-undo-stopped"
+description = "Enables the acp_undo_stopped command without any pre-configured scope."
+commands.allow = ["acp_undo_stopped"]
+
+[[permission]]
+identifier = "deny-acp-undo-stopped"
+description = "Denies the acp_undo_stopped command without any pre-configured scope."
+commands.deny = ["acp_undo_stopped"]

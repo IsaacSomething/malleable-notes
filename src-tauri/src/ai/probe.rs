@@ -295,6 +295,18 @@ pub struct LocalModel {
     pub name: String,
     /// Whether the model advertises tool support (`None` = unknown).
     pub tools: Option<bool>,
+    /// Ollama only: it runs on Ollama's servers, not this computer, though it is reached through
+    /// the local server (see [`is_cloud_entry`]).
+    pub cloud: bool,
+}
+
+/// Whether an entry of Ollama's `/api/tags` is a model that runs elsewhere: the local server lists
+/// it and passes requests on. Ollama says so (`remote_host`, `remote_model`); so does the name
+/// (`…:cloud`, `…-cloud`).
+fn is_cloud_entry(entry: &Value) -> bool {
+    let filled = |key: &str| entry[key].as_str().is_some_and(|s| !s.is_empty());
+    let name = entry["name"].as_str().unwrap_or_default();
+    filled("remote_host") || filled("remote_model") || name.ends_with(":cloud") || name.ends_with("-cloud")
 }
 
 #[derive(Debug, Serialize, Default)]
@@ -358,14 +370,15 @@ async fn detect_ollama() -> LocalServer {
     let Ok(resp) = tags else { return out };
     let Ok(v) = resp.json::<Value>().await else { return out };
     out.running = true;
-    let names: Vec<String> = v["models"]
+    // Each model's name, and whether it is one that runs on Ollama's servers.
+    let found: Vec<(String, bool)> = v["models"]
         .as_array()
-        .map(|a| a.iter().filter_map(|m| m["name"].as_str().map(str::to_string)).collect())
+        .map(|a| a.iter().filter_map(|m| m["name"].as_str().map(|n| (n.to_string(), is_cloud_entry(m)))).collect())
         .unwrap_or_default();
     // Ask each model what it can do, so models that can't use tools are flagged.
-    let shows = names.iter().take(40).map(|name| {
+    let shows = found.iter().take(40).map(|(name, cloud)| {
         let client = client.clone();
-        let name = name.clone();
+        let (name, cloud) = (name.clone(), *cloud);
         async move {
             let tools = async {
                 let r = client
@@ -380,12 +393,12 @@ async fn detect_ollama() -> LocalServer {
                 Some(caps.iter().any(|c| c.as_str() == Some("tools")))
             }
             .await;
-            LocalModel { name, tools }
+            LocalModel { name, tools, cloud }
         }
     });
     out.models = futures::future::join_all(shows).await;
-    for name in names.iter().skip(40) {
-        out.models.push(LocalModel { name: name.clone(), tools: None });
+    for (name, cloud) in found.iter().skip(40) {
+        out.models.push(LocalModel { name: name.clone(), tools: None, cloud: *cloud });
     }
     sort_models(&mut out.models);
     out
@@ -406,7 +419,7 @@ async fn detect_lmstudio() -> LocalServer {
     let Ok(body) = resp.text().await else { return out };
     if let Ok(ids) = parse_models(&body) {
         out.running = true;
-        out.models = ids.into_iter().map(|name| LocalModel { name, tools: None }).collect();
+        out.models = ids.into_iter().map(|name| LocalModel { name, tools: None, cloud: false }).collect();
     }
     out
 }
@@ -488,12 +501,33 @@ mod tests {
     }
 
     #[test]
+    fn models_that_run_on_ollamas_servers_are_recognised() {
+        for cloud in [
+            json!({ "name": "gemma4:cloud" }),
+            json!({ "name": "gpt-oss:120b-cloud" }),
+            // Renamed: only the server's own marks are left.
+            json!({ "name": "mine:latest", "remote_host": "https://ollama.com:443" }),
+            json!({ "name": "mine:latest", "remote_model": "gpt-oss:120b" }),
+        ] {
+            assert!(is_cloud_entry(&cloud), "{cloud}");
+        }
+        for local in [
+            json!({ "name": "qwen3.5:9b" }),
+            json!({ "name": "cloudy-model:latest" }),
+            json!({ "name": "qwen3.5:9b", "remote_host": "", "remote_model": "" }),
+        ] {
+            assert!(!is_cloud_entry(&local), "{local}");
+        }
+    }
+
+    #[test]
     fn tool_capable_models_sort_first() {
+        let model = |name: &str, tools| LocalModel { name: name.into(), tools, cloud: false };
         let mut m = vec![
-            LocalModel { name: "z-chat".into(), tools: Some(false) },
-            LocalModel { name: "b-unknown".into(), tools: None },
-            LocalModel { name: "c-tools".into(), tools: Some(true) },
-            LocalModel { name: "a-tools".into(), tools: Some(true) },
+            model("z-chat", Some(false)),
+            model("b-unknown", None),
+            model("c-tools", Some(true)),
+            model("a-tools", Some(true)),
         ];
         sort_models(&mut m);
         let names: Vec<_> = m.iter().map(|m| m.name.as_str()).collect();

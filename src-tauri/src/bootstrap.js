@@ -123,12 +123,8 @@
     }
   };
 
-  // 3. Block WebRTC: data channels can reach the network around CSP.
-  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel']) {
-    try {
-      Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false });
-    } catch (_) {}
-  }
+  // 3. WebRTC (data channels reach the network around CSP) is taken out by a script of its own,
+  // because it has to run in every frame: webview_args::NO_WEBRTC.
 
   // 4. Error telemetry → runtime_errors.log → MCP tool results.
   let reports = 0;

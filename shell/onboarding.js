@@ -62,9 +62,9 @@ function setStep(step) {
 }
 
 // The step to show for a name sent by the core: the numbered ones, or the
-// separate "Start over", "Reset to the default interface", "About", "All changes", HTTP and
-// "App size and usage" screens.
-const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage'].includes(name) ? name : 'welcome');
+// separate "Start over", "Reset to the default interface", "About", "All changes", HTTP,
+// "App size and usage", "Ideas to build", "Set up Ollama" and "Libraries" screens.
+const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries'].includes(name) ? name : 'welcome');
 
 // Set by a screen that keeps working while it is showing (the usage screen measures every couple of
 // seconds): called when another screen takes its place, so it stops.
@@ -73,14 +73,14 @@ let stopView = null;
 function render() {
   stopView?.();
   stopView = null;
-  const n = STEPS.indexOf(state.step) + 1; // 0 for the "Start over", "About", "All changes", HTTP and usage screens
+  const n = STEPS.indexOf(state.step) + 1; // 0 for the screens that are not part of the welcome flow
   document.getElementById('step-label').textContent = n ? `Step ${n} of ${STEPS.length}` : '';
   const progress = document.getElementById('progress');
   progress.style.width = `${(n / STEPS.length) * 100}%`;
   progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
   onLookChange = null;
-  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView }[state.step]();
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView }[state.step]();
   view.replaceChildren(page);
   document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }
@@ -522,7 +522,7 @@ function aboutView() {
 // ---------------------------------------------------------------- all changes
 
 // The commit message of each version starts with a tag saying where it came from.
-const VERSION_KINDS = { agent: 'AI change', manual: 'Edited by hand', restore: 'Restored', reset: 'Reset', auto: 'Automatic snapshot' };
+const VERSION_KINDS = { agent: 'AI change', manual: 'Edited by hand', restore: 'Restored', reset: 'Reset', auto: 'Automatic snapshot', library: 'Library' };
 
 function describeVersion(v) {
   const m = /^\[([a-z]+)\]\s*(.*)$/.exec(v.summary || '');
@@ -771,6 +771,375 @@ function usageView() {
     status,
     body,
     actions,
+  );
+}
+
+// ---------------------------------------------------------------- ideas to build
+
+// Help, Ideas to Build…: things the app could become that it is not yet. Each is a change to the
+// interface, so each can be built by describing it to the AI, or by someone writing it by hand. A
+// fixed list: add a line here to add an idea.
+const IDEAS = [
+  ['Markdown, with or without a preview', 'Write notes in Markdown with a live preview beside the editor, or turn the preview off and work in plain text. One switch decides which, per note or for all of them.'],
+  ['A tier list', 'Rank anything into tiers from S down to D. The items of a note become cards that you drag between the tier rows, and the tiers are kept with the note.'],
+  ['Diff and snapshot time machine', 'Show how a single note evolved across Git snapshots. Scrub through its structural changes, from a rough brain dump to a clean outline or an interactive widget.'],
+  ['Spaced-repetition deck', 'Highlight key concepts, vocabulary or technical takeaways inside a study note and morph the layout into an interactive flashcard drill. What you missed is tracked in the note’s JSON metadata.'],
+  ['Photos, video and other media', 'Let a note hold more than text: paste or drop in a photo, or embed a video from a link, and have it shown in the note where it was added.'],
+  ['Decision matrix and trade-off grid', 'Drop in the raw pros, cons and constraints of a choice, such as comparing hardware specs or project architectures, and let the interface morph into a weighted scoring grid. Sliders test different priorities.'],
+  ['Whiteboard scratch pad', 'A freehand canvas for quick sketches and rough diagrams, kept next to your notes and saved with the note it belongs to.'],
+  ['Reminders and a focus timer', 'Give a note a date and time and get a desktop notification when it comes, or run a Pomodoro timer that tells you when to take a break. The app can already send the notifications while it is open, and shows the ones you missed the next time you start it.'],
+];
+
+function ideasView() {
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'Ideas to build'),
+    h(
+      'p',
+      { class: 'lead' },
+      `Things ${state.appName} could do that it doesn’t yet. Each one is a change to the interface: describe it to your AI from the AI menu, or build it yourself.`,
+    ),
+    h('div', { class: 'facts' }, IDEAS.map(([title, text]) => fact(title, text))),
+    h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),
+  );
+}
+
+// ---------------------------------------------------------------- set up Ollama
+
+// Help, Set Up Ollama…: running a model on this computer, step by step, with where each step stands
+// now. It asks the core for nothing new: it looks, tests and saves the way "connect an AI" does.
+
+const OLLAMA_DOWNLOAD = 'https://ollama.com/download';
+const OLLAMA_MODELS = 'https://ollama.com/search?c=tools'; // both are on the core's list of pages it may open
+// Models to suggest: the command, who it suits, the download size (from ollama.com, December 2026).
+// Newer ones will come: change them here.
+const OLLAMA_SUGGESTIONS = [
+  ['ollama pull qwen3.5:4b', 'Small, for a laptop without a graphics card', '3.3 GB'],
+  ['ollama pull qwen3.5:9b', 'Medium, a good place to start', '6.6 GB'],
+  ['ollama pull qwen3.5:27b', 'Large, for a strong graphics card and plenty of memory', '17 GB'],
+];
+
+// Set while the screen is showing: draws it again where it is, without jumping back to the top.
+let refreshOllama = null;
+const ollamaAi = window.AiConnect.create({
+  call,
+  rerender: () => refreshOllama?.(),
+  onConnected: () => {
+    toast('Ollama is your AI now');
+    refreshOllama?.();
+  },
+});
+
+function ollamaView() {
+  const status = h('div');
+  const body = h('div', {}, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
+  const back = () => call('close').catch((e) => toast(String(e)));
+  const open = (url) => call('open_external', { url }).catch((e) => toast(String(e)));
+  const copy = (text) =>
+    navigator.clipboard.writeText(text).then(
+      () => toast('Copied'),
+      () => toast('Couldn’t copy it. Select the command and copy it by hand.'),
+    );
+  const checkAgain = linkBtn('Check again', () => load());
+  const actions = h('div', { class: 'actions' }, checkAgain, h('span', { class: 'spacer' }), btn('Back to my notes', back, 'primary'));
+
+  const badge = (kind, text) => h('span', { class: `badge ${kind}` }, text);
+  const part = (title, mark, ...content) =>
+    h('div', { class: 'panel found' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', { class: 'title' }, title, mark))), ...content);
+  const text = (...content) => h('div', { class: 'extra muted' }, ...content);
+  const suggestion = ([command, suits, size]) =>
+    h(
+      'div',
+      { class: 'extra row' },
+      h('div', { class: 'grow' }, h('code', {}, command), h('div', { class: 'muted small' }, `${suits}. ${size} to download.`)),
+      btn('Copy', () => copy(command), 'small'),
+    );
+
+  function draw(found, overview) {
+    const server = found.ollama || {};
+    const installed = server.installed || server.running; // just installed, it may not be on our PATH yet
+    const models = server.models || [];
+    const local = models.filter((m) => !m.cloud);
+    const inUse = overview.providers.find((p) => p.active && p.protocol === 'ollama');
+    const inUseIsCloud = !!inUse && models.some((m) => m.cloud && m.name === inUse.model);
+
+    body.replaceChildren(
+      part(
+        '1. Install Ollama',
+        installed ? badge('ok', 'installed') : badge('warn', 'not found'),
+        installed ? null : text('It installs like any other program. Then come back here.'),
+        installed ? null : h('div', { class: 'extra' }, btn('Download Ollama', () => open(OLLAMA_DOWNLOAD), 'small primary')),
+      ),
+      part(
+        '2. Start Ollama',
+        server.running ? badge('ok', 'running') : badge('warn', 'not running'),
+        server.running ? null : text('Open the Ollama app (on Linux, run ', h('code', {}, 'ollama serve'), '), then Check again.'),
+      ),
+      part(
+        '3. Download a model',
+        // Without a running server there is no telling what is installed.
+        server.running ? (local.length ? badge('ok', `${local.length} on this computer`) : badge('warn', 'none yet')) : null,
+        text('Run one of these in a terminal, then Check again. Bigger models do better work, but need more memory and answer more slowly. Small ones struggle with bigger changes to the interface.'),
+        OLLAMA_SUGGESTIONS.map(suggestion),
+        h('div', { class: 'extra' }, linkBtn('See all models that can use tools', () => open(OLLAMA_MODELS))),
+      ),
+      part(
+        `4. Use it in ${state.appName}`,
+        inUse ? (inUseIsCloud ? badge('warn', 'in use, not on this computer') : badge('ok', 'in use')) : null,
+        inUse ? text(inUseIsCloud ? `${inUse.model} runs on Ollama’s servers. Pick a model below to keep things here.` : `Your AI is ${inUse.model}.`) : null,
+        local.length ? ollamaAi.ollamaPicker({ ...server, models: local }, inUse?.model) : text('Finish the steps above first.'),
+      ),
+      h(
+        'div',
+        { class: 'note' },
+        'A model on this computer is free to use, and what you send it stays here. Ollama also offers models that run on its own servers, with names ending in “cloud”. Those aren’t private, so they aren’t listed here.',
+      ),
+    );
+
+    actions.replaceChildren(
+      checkAgain,
+      h('span', { class: 'spacer' }),
+      ...(inUse ? [linkBtn('Back to my notes', back), btn('Open the AI panel', () => finish(true), 'primary')] : [btn('Back to my notes', back, 'primary')]),
+    );
+  }
+
+  async function load() {
+    checkAgain.disabled = true;
+    try {
+      const [found, overview] = await Promise.all([call('detect'), ollamaAi.load()]);
+      status.className = '';
+      status.replaceChildren();
+      draw(found, overview);
+    } catch (e) {
+      body.replaceChildren();
+      setStatus(status, 'bad', `Couldn’t check for Ollama: ${e}`);
+    }
+    checkAgain.disabled = false;
+  }
+
+  refreshOllama = load;
+  stopView = () => {
+    refreshOllama = null;
+  };
+  load();
+
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'Set up Ollama'),
+    h('p', { class: 'lead' }, `Ollama runs AI models on your own computer. ${state.appName} can use one to change its interface and answer questions about your notes.`),
+    status,
+    body,
+    actions,
+  );
+}
+
+// ---------------------------------------------------------------- libraries
+
+// UI menu, Libraries…: code libraries from npm for the AI to use. The core does the downloading, and
+// only for this screen (libraries.rs). What a package says about itself was written by a stranger:
+// it is only ever inserted as text.
+const FEW_DOWNLOADS = 1000; // a week
+const NEW_PACKAGE_DAYS = 90;
+const NEW_VERSION_DAYS = 3; // a tampered release does its harm before anyone has noticed it
+const youngerThan = (iso, days) => Date.now() - new Date(iso) < days * 86400000;
+
+const day = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { dateStyle: 'medium' });
+};
+const problemLine = (a) => h('p', { class: 'status bad' }, `Known security problem (${a.severity}): ${a.title}`);
+const UNCHECKED = 'Known security problems could not be checked.';
+
+function librariesView() {
+  const lookStatus = h('div');
+  const found = h('div'); // the package that was looked up
+  const listStatus = h('div');
+  const list = h('div', {}, h('div', { class: 'skeleton' }));
+  const input = h('input', { class: 'big', placeholder: 'Package name', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Package name' });
+  const look = h('button', { class: 'btn', type: 'submit' }, 'Look up');
+  let have = { libraries: [], other_files: [] };
+  let updates = new Map(); // name -> what "Check for updates" found
+
+  const clear = (el) => {
+    el.className = '';
+    el.replaceChildren();
+  };
+
+  async function lookUp(name) {
+    if (!name) return;
+    input.value = name;
+    look.disabled = true;
+    found.replaceChildren();
+    setStatus(lookStatus, 'busy', `Looking up ${name} on npm…`);
+    try {
+      found.replaceChildren(card(await call('library_lookup', { name })));
+      clear(lookStatus);
+      found.scrollIntoView({ block: 'nearest' });
+    } catch (e) {
+      setStatus(lookStatus, 'bad', String(e));
+    }
+    look.disabled = false;
+  }
+
+  function card(info) {
+    const facts = [
+      info.publisher && `Published by ${info.publisher}`,
+      info.released && `this version ${day(info.released)}`,
+      info.first_released && `on npm since ${day(info.first_released)}`,
+      info.weekly_downloads != null && `${info.weekly_downloads.toLocaleString()} downloads last week`,
+      info.license && `${info.license} licence`,
+    ].filter(Boolean).join(' · ');
+    const warnings = [];
+    if (info.weekly_downloads != null && info.weekly_downloads < FEW_DOWNLOADS) warnings.push('Few people use this. Check that the name is exactly the one you meant.');
+    if (youngerThan(info.first_released, NEW_PACKAGE_DAYS)) warnings.push('This package is new on npm.');
+    if (youngerThan(info.released, NEW_VERSION_DAYS)) warnings.push('This version came out in the last few days. Tampered releases are often caught within days, so waiting is safer.');
+    if (info.advisories == null) warnings.push(UNCHECKED);
+    const same = info.installed === info.version;
+    const add = btn(info.installed ? `Change to ${info.version}` : `Add ${info.name} ${info.version}`, () => addIt(info, add), 'primary');
+    return h(
+      'div',
+      { class: 'panel found' },
+      h('h3', {}, `${info.name} ${info.version}`),
+      info.description ? h('p', {}, info.description) : null,
+      h('p', { class: 'hint' }, facts),
+      (info.advisories || []).map(problemLine),
+      warnings.map((w) => h('p', { class: 'status warn' }, w)),
+      info.problem ? h('p', { class: 'status bad' }, `This one can’t be added: ${info.problem}.`) : null,
+      same ? h('p', { class: 'status ok' }, 'This version is already in your app.') : null,
+      info.problem || same
+        ? null
+        : [
+            h('p', { class: 'hint' }, `Adds ${info.files.length} ${info.files.length === 1 ? 'file' : 'files'} (${formatBytes(info.bytes)}).`),
+            h('div', { class: 'note' }, 'A library runs inside your app, where it can read and change your notes. The app keeps it off the internet. Add only ones you trust.'),
+            h('div', { class: 'inline' }, add, linkBtn('Cancel', () => found.replaceChildren())),
+          ],
+    );
+  }
+
+  async function addIt(info, button) {
+    button.disabled = true;
+    setStatus(lookStatus, 'busy', 'Adding…');
+    try {
+      have = await call('library_add', { name: info.name, version: info.version });
+      updates.delete(info.name);
+      found.replaceChildren();
+      input.value = '';
+      setStatus(lookStatus, 'ok', `Added ${info.name} ${info.version}. Now ask your AI to use it.`);
+      draw();
+    } catch (e) {
+      setStatus(lookStatus, 'bad', String(e));
+      button.disabled = false;
+    }
+  }
+
+  async function removeIt(library, button) {
+    button.disabled = true;
+    try {
+      have = await call('library_remove', { name: library.name });
+      updates.delete(library.name);
+      setStatus(listStatus, 'ok', `Removed ${library.name}. UI, Revert Last UI Change brings it back.`);
+      draw();
+    } catch (e) {
+      setStatus(listStatus, 'bad', String(e));
+      button.disabled = false;
+    }
+  }
+
+  function row(l) {
+    const u = updates.get(l.name);
+    const newer = u?.latest && u.latest !== l.version;
+    const badge = !u?.latest ? null : h('span', { class: `badge ${newer ? 'warn' : 'ok'}` }, newer ? `${u.latest} is out` : 'up to date');
+    const remove = btn('Remove', () => removeIt(l, remove), 'small danger');
+    return h(
+      'div',
+      { class: 'panel library' },
+      h(
+        'div',
+        { class: 'row' },
+        h(
+          'div',
+          { class: 'grow' },
+          h('div', { class: 'title' }, `${l.name} ${l.version}`, badge),
+          h('div', { class: 'detail', title: l.entry }, `Added ${day(l.added_at)} · ${formatBytes(l.bytes)} · ${l.entry}`),
+        ),
+        newer ? btn('Update…', () => lookUp(l.name), 'small primary') : null,
+        remove,
+      ),
+      l.changed ? h('p', { class: 'status bad' }, 'Its files have changed since you added it. Unless you changed them, add it again to put it right.') : null,
+      u?.error ? h('p', { class: 'status warn' }, `Couldn’t check: ${u.error}`) : null,
+      (u?.advisories || []).map(problemLine),
+      u && u.advisories == null ? h('p', { class: 'status warn' }, UNCHECKED) : null,
+    );
+  }
+
+  const check = btn('Check for updates', async () => {
+    check.disabled = true;
+    setStatus(listStatus, 'busy', 'Asking npm…');
+    try {
+      const results = await call('library_updates');
+      updates = new Map(results.map((u) => [u.name, u]));
+      const newer = results.filter((u) => u.latest && u.latest !== u.current).length;
+      if (results.some((u) => !u.latest)) setStatus(listStatus, 'warn', 'Some libraries couldn’t be checked.');
+      else setStatus(listStatus, 'ok', newer ? `${newer} ${newer === 1 ? 'library has' : 'libraries have'} a newer version.` : 'Everything is up to date.');
+      draw();
+    } catch (e) {
+      setStatus(listStatus, 'bad', String(e));
+    }
+    check.disabled = false;
+  });
+
+  function draw() {
+    const { libraries, other_files: others } = have;
+    list.replaceChildren(
+      ...(libraries.length ? libraries.map(row) : [h('p', { class: 'muted' }, 'None added yet.')]),
+      ...(libraries.length ? [h('p', {}, check)] : []),
+      ...(others.length
+        ? [
+            h('h2', {}, 'Other files in vendor'),
+            h('p', { class: 'hint' }, 'These did not come from this screen: you, your AI or another program put them there.'),
+            ...others.map((path) => h('div', { class: 'panel' }, h('code', {}, path))),
+          ]
+        : []),
+    );
+  }
+
+  call('libraries').then(
+    (answer) => {
+      have = answer;
+      draw();
+    },
+    (e) => {
+      list.replaceChildren();
+      setStatus(listStatus, 'bad', `Couldn’t load the libraries: ${e}`);
+    },
+  );
+
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'Libraries'),
+    h('p', { class: 'lead' }, `Add a code library, such as three.js for 3D graphics, for your AI to use. ${state.appName} fetches it from npm, a public collection, only when you ask here.`),
+    h(
+      'form',
+      {
+        class: 'inline',
+        onsubmit: (e) => {
+          e.preventDefault();
+          lookUp(input.value.trim());
+        },
+      },
+      input,
+      look,
+    ),
+    h('p', { class: 'hint' }, 'The name as npm spells it, such as three or chart.js. Not every library works: it has to run in a browser as it comes.'),
+    lookStatus,
+    found,
+    h('h2', {}, 'In your app'),
+    listStatus,
+    list,
+    h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),
   );
 }
 

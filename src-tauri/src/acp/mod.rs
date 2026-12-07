@@ -149,6 +149,9 @@ pub struct AgentHub {
     accepts_images: Mutex<Option<bool>>,
     /// How the latest start went or is going, for the panel (`None` before any, and after New session).
     startup: Mutex<Option<startup::Startup>>,
+    /// Set when the user stopped a request that had already changed the app: the version before
+    /// it and the version after, for the panel's offer to revert.
+    stopped: Mutex<Option<(git2::Oid, git2::Oid)>>,
 }
 
 impl AgentHub {
@@ -166,6 +169,7 @@ impl AgentHub {
             events: event_prefix(),
             accepts_images: Mutex::new(None),
             startup: Mutex::new(None),
+            stopped: Mutex::new(None),
         })
     }
 
@@ -484,6 +488,39 @@ impl AgentHub {
         }
     }
 
+    /// `group_turn` for a request the user stopped. True when it had changed the app, which is
+    /// when the panel offers to revert (see `undo_stopped`). Called before "done" is sent, so
+    /// that "done" can say so and nothing new starts in between.
+    async fn group_stopped_turn(&self, base: Option<git2::Oid>, title: &str) -> bool {
+        self.group_turn(base, title).await;
+        let snapshots = &self.state.snapshots;
+        let changed = base
+            .zip(snapshots.head_id())
+            .filter(|&(before, after)| !snapshots.same_files(before, after).unwrap_or(true));
+        *self.stopped.lock().unwrap() = changed;
+        changed.is_some()
+    }
+
+    /// Put the app back as it was before the request the user stopped. Restored as a new
+    /// version, so what the AI had done stays in the history.
+    pub async fn undo_stopped(&self) -> anyhow::Result<()> {
+        let Some((before, after)) = self.stopped.lock().unwrap().take() else {
+            anyhow::bail!("There is nothing to revert.");
+        };
+        self.state
+            .blocking(move |state| {
+                // Something else has changed the app since (a menu undo, say): leave it alone.
+                if state.snapshots.head_id() != Some(after) {
+                    anyhow::bail!(
+                        "The app has changed since you stopped, so nothing was reverted. \
+                         Earlier versions are under UI, Restore Version."
+                    );
+                }
+                state.restore(&before.to_string())
+            })
+            .await
+    }
+
     // ------------------------------------------------ built-in API agent
 
     fn chat_event(&self, ev: ChatEvent) {
@@ -619,7 +656,10 @@ impl AgentHub {
                 Outcome::Done(Err(e)) => self.emit("done", serde_json::json!({ "error": format!("{e:#}") })),
                 Outcome::Cancelled => {
                     session.rollback_with_images(mark, &prompt.text, &prompt.images);
-                    self.emit("done", serde_json::json!({ "stopReason": "cancelled" }));
+                    let undoable = self.group_stopped_turn(base, &prompt.title()).await;
+                    self.emit("done", serde_json::json!({ "stopReason": "cancelled", "undoable": undoable }));
+                    self.set_session_status(epoch, "ready", None);
+                    continue;
                 }
                 Outcome::Shutdown => return Ok(()),
             }
@@ -922,23 +962,28 @@ impl AgentHub {
                 let deadline = give_up_at; // a copy, so the branch below doesn't borrow `give_up_at`
                 tokio::select! {
                     res = &mut fut => {
-                        match res {
-                            Ok(r) => self.emit("done", serde_json::json!({ "stopReason": r.stop_reason })),
-                            Err(e) => self.emit("done", serde_json::json!({ "error": e.to_string() })),
+                        let mut done = match res {
+                            Ok(r) => serde_json::json!({ "stopReason": r.stop_reason }),
+                            Err(e) => serde_json::json!({ "error": e.to_string() }),
+                        };
+                        if give_up_at.is_some() {
+                            // Stop was pressed, however the agent ended the request.
+                            done["undoable"] = self.group_stopped_turn(base, &title).await.into();
                         }
+                        self.emit("done", done);
                         break;
                     }
                     // Stop was pressed and the agent still has not answered: it is not going to.
                     // Without this the panel would wait for it forever.
                     _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
                         tracing::warn!("{name} did not stop within {CANCEL_GRACE:?} of being asked to; disconnecting it");
-                        self.emit("done", serde_json::json!({ "stopReason": "cancelled" }));
+                        // What it changed before it stopped is still one undo step.
+                        let undoable = self.group_stopped_turn(base, &title).await;
+                        self.emit("done", serde_json::json!({ "stopReason": "cancelled", "undoable": undoable }));
                         self.emit(
                             "notice",
                             format!("{name} did not stop when asked, so it was disconnected. Your next message starts it again."),
                         );
-                        // What it changed before it stopped is still one undo step.
-                        self.group_turn(base, &title).await;
                         return Ok(());
                     }
                     cmd = rx.recv() => match cmd {
@@ -956,7 +1001,10 @@ impl AgentHub {
                     }
                 }
             }
-            self.group_turn(base, &title).await;
+            // A stopped request was grouped already.
+            if give_up_at.is_none() {
+                self.group_turn(base, &title).await;
+            }
             self.set_session_status(epoch, "ready", None);
         }
         Ok(())

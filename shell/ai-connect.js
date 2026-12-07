@@ -124,7 +124,7 @@
     // and in the card the AI panel shows the first time an AI needs it (command-bar.js). The core
     // checks the choice every time a note is read (mcp/tools.rs), so nothing has to restart.
     const NOTES_CHOICES = [
-      ['ask', 'An AI on this computer can; any other asks me first'],
+      ['ask', 'Ask first, except local AI'],
       ['allow', 'Any AI I connect'],
       ['deny', 'No AI'],
     ];
@@ -302,8 +302,6 @@
     }
 
     function localServerCard(label, server, templateId) {
-      const t = template(templateId);
-      const status = h('div');
       if (!server.models.length) {
         return foundCard(
           label,
@@ -318,10 +316,22 @@
           ),
         );
       }
+      return foundCard(
+        label,
+        [h('span', { class: 'badge ok' }, 'running'), h('span', { class: 'badge local' }, 'private & free')],
+        localPicker(label, server, templateId),
+      );
+    }
+
+    /** The server's models and a button that tests the chosen one, then saves it as the AI to use. */
+    function localPicker(label, server, templateId, selected) {
+      const t = template(templateId);
+      const status = h('div');
+      const note = (m) => (m.cloud ? '  (runs on Ollama’s servers)' : m.tools === false ? '  (no tool support)' : '');
       const select = h(
         'select',
-        {},
-        server.models.map((m) => h('option', { value: m.name }, m.name + (m.tools === false ? '  (no tool support)' : ''))),
+        { 'aria-label': `${label} model`, value: server.models.some((m) => m.name === selected) ? selected : null },
+        server.models.map((m) => h('option', { value: m.name }, m.name + note(m))),
       );
       const use = btn(`Use ${label}`, () =>
         connect(
@@ -331,11 +341,7 @@
         ),
         'small primary',
       );
-      return foundCard(
-        label,
-        [h('span', { class: 'badge ok' }, 'running'), h('span', { class: 'badge local' }, 'private & free')],
-        h('div', { class: 'extra' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, select), use), status),
-      );
+      return h('div', { class: 'extra' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, select), use), status);
     }
 
     function cliCard(cli) {
@@ -603,7 +609,10 @@
       );
     }
 
-    return { view, load, reset, active };
+    // For the Set Up Ollama screen, which has its own page around the same model list.
+    const ollamaPicker = (server, selected) => localPicker('Ollama', server, 'ollama', selected);
+
+    return { view, load, reset, active, ollamaPicker };
   }
 
   Object.defineProperty(window, 'AiConnect', {

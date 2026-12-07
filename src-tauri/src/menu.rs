@@ -66,6 +66,7 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
         .item(&MenuItemBuilder::with_id("ui.tidy", "Tidy &Up UI…").build(app)?)
         .separator()
         .item(&theme)
+        .item(&MenuItemBuilder::with_id("ui.libraries", "L&ibraries…").build(app)?)
         .item(
             &MenuItemBuilder::with_id("ui.reload", "Re&load UI")
                 .accelerator(&hk.reload)
@@ -90,7 +91,10 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
     let about = MenuItemBuilder::with_id("help.about", about_label(&state.ai.app_name())).build(app)?;
     let help = SubmenuBuilder::new(app, "&Help")
         .item(&MenuItemBuilder::with_id("help.welcome", "&Welcome Tour…").build(app)?)
+        .item(&MenuItemBuilder::with_id("help.ollama", "Set Up &Ollama…").build(app)?)
+        .item(&MenuItemBuilder::with_id("help.shortcuts", "&Keyboard Shortcuts…").build(app)?)
         .item(&MenuItemBuilder::with_id("help.usage", "App &Size and Usage…").build(app)?)
+        .item(&MenuItemBuilder::with_id("help.ideas", "&Ideas to Build…").build(app)?)
         .separator()
         .item(&about)
         .build()?;

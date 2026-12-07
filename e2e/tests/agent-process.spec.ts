@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { isRunning } from '../support/app';
 import { test, expect, sendMessage } from '../support/fixtures';
 
@@ -56,6 +57,8 @@ test.describe('A command-line AI that obeys Stop', () => {
     await expect(panel.locator('#status')).toContainText('ready');
     await expect(panel.locator('#send')).toBeEnabled();
     await expect(panel.locator('.msg.notice', { hasText: 'did not stop' })).toHaveCount(0);
+    // It had changed nothing, so there is nothing to ask about.
+    await expect(panel.locator('#stopped-pane')).toBeHidden();
 
     // The same AI answers the next message: it was not restarted.
     await sendMessage(panel, 'Again');
@@ -63,6 +66,31 @@ test.describe('A command-line AI that obeys Stop', () => {
     expect(app.agentPids()).toHaveLength(1);
     expect(firstStart(app.agentPids()).every(isRunning)).toBe(true);
   });
+});
+
+test.describe('Stopping an AI that had already changed the app', () => {
+  test.use({ cliAgent: 'editor' });
+
+  for (const choice of ['Revert', 'Keep changes']) {
+    test(`offers to revert, and ${choice} does that`, async ({ app }) => {
+      const panel = await app.openPanel();
+      await expect(panel.locator('#status')).toContainText('ready');
+      await sendMessage(panel, 'Change something');
+      await expect(panel.locator('.msg.agent').last()).toContainText('Working on it');
+      await expect(panel.locator('#send')).toHaveText('Stop');
+      await panel.locator('#send').click();
+
+      const ask = panel.locator('#stopped-pane');
+      await expect(ask).toBeVisible();
+      await expect(ask.getByRole('button', { name: 'Keep changes' })).toBeFocused();
+      expect(fs.existsSync(app.uiFile('half-done.js'))).toBe(true);
+
+      await ask.getByRole('button', { name: choice }).click();
+      await expect(ask).toBeHidden();
+      await expect.poll(() => fs.existsSync(app.uiFile('half-done.js'))).toBe(choice === 'Keep changes');
+      await expect(panel.locator('#send')).toHaveText('Send');
+    });
+  }
 });
 
 test.describe('Closing the app', () => {

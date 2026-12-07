@@ -213,6 +213,14 @@ impl Snapshots {
         self.repo().ok()?.head().ok()?.target()
     }
 
+    /// Whether two versions hold exactly the same files.
+    pub fn same_files(&self, a: Oid, b: Oid) -> Result<bool> {
+        let repo = self.repo()?;
+        let a = repo.find_commit(a)?.tree_id();
+        let b = repo.find_commit(b)?.tree_id();
+        Ok(a == b)
+    }
+
     /// Fold every commit made since `base` into one commit titled `title`
     /// (used to make one command-bar request one undo step).
     pub fn squash_since(&self, base: Oid, title: &str) -> Result<Option<Oid>> {

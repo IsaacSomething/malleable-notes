@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import dgram from 'node:dgram';
 import net from 'node:net';
 import { BRIDGE_EXE } from '../support/app';
 import { test, expect, sendMessage } from '../support/fixtures';
@@ -79,6 +80,7 @@ test.describe('Security boundaries', () => {
       ['acp_status', {}],
       ['acp_startup', {}], // the start report carries the agent's own output and the app's paths
       ['acp_permission_respond', { id: 1, optionId: null }],
+      ['acp_undo_stopped', {}],
       ['command_bar_take_prefill', {}],
     ];
     for (const [cmd, args] of panelOnly) {
@@ -90,8 +92,93 @@ test.describe('Security boundaries', () => {
     // no longer a command that does it in one call (the recovery page opens the confirmation too).
     await expect(app.invoke('setup_call', { op: 'reset_ui', args: { confirm: 'RESET' } })).rejects.toThrow(/only available on the setup screen/);
     await expect(app.invoke('ui_reset_default', {})).rejects.toThrow();
+    // Nor add a library, or have the app contact the package registry with words of its choosing.
+    for (const op of ['library_lookup', 'library_add', 'library_remove', 'library_updates']) {
+      await expect(app.invoke('setup_call', { op, args: { name: 'three', version: '1.0.0' } }), op).rejects.toThrow(/only available on the setup screen/);
+    }
     // Nor can the notes page decide for itself that an AI may read the notes.
     await expect(app.invoke('setup_call', { op: 'set_notes_access', args: { mode: 'allow' } })).rejects.toThrow(/only available on the setup screen/);
+  });
+
+  test('code in the notes page has no side door to the network', async ({ ui }) => {
+    // Local listeners stand in for a stranger's server: one per way of trying, so a hit names it.
+    // The page's own rules (CSP, the navigation guard, WebRTC removed) stop most of these; the web
+    // view is also given no route out at all (webview_args.rs), which has to stop the rest.
+    const hits = new Set<string>();
+    const sent: string[] = [];
+    const tcp: net.Server[] = [];
+    const listen = async (name: string) => {
+      const server = net.createServer((sock) => {
+        hits.add(name);
+        sock.on('data', (d) => sent.push(`${name}: ${d.toString('latin1').split('\r\n')[0]}`));
+        sock.on('error', () => {});
+        setTimeout(() => sock.destroy(), 1_000);
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      tcp.push(server);
+      return (server.address() as net.AddressInfo).port;
+    };
+    const names = ['fetch', 'image', 'websocket', 'beacon', 'preconnect', 'prefetch', 'modulepreload',
+      'speculation', 'framePreconnect', 'frameTurn', 'download', 'navigation'] as const;
+    const ports: Record<string, number> = {};
+    for (const name of names) ports[name] = await listen(name);
+    const udp = dgram.createSocket('udp4');
+    udp.on('message', () => hits.add('frameStun'));
+    await new Promise<void>((resolve) => udp.bind(0, '127.0.0.1', resolve));
+    ports.stun = udp.address().port;
+
+    await ui.evaluate(async (ports) => {
+      const at = (name: string) => `http://127.0.0.1:${ports[name]}/leak`;
+      const attempt = (fn: () => unknown) => {
+        try {
+          Promise.resolve(fn()).catch(() => {});
+        } catch {}
+      };
+      const hint = (doc: Document, rel: string, name: string) => {
+        const link = doc.createElement('link');
+        link.rel = rel;
+        link.href = at(name);
+        doc.head.append(link);
+      };
+      attempt(() => fetch(at('fetch')));
+      attempt(() => (new Image().src = at('image')));
+      attempt(() => new WebSocket(`ws://127.0.0.1:${ports.websocket}`));
+      attempt(() => navigator.sendBeacon(at('beacon'), 'x'));
+      hint(document, 'preconnect', 'preconnect');
+      hint(document, 'prefetch', 'prefetch');
+      hint(document, 'modulepreload', 'modulepreload');
+      const rules = document.createElement('script');
+      rules.type = 'speculationrules';
+      rules.textContent = JSON.stringify({ prefetch: [{ source: 'list', urls: [at('speculation')], eagerness: 'immediate' }] });
+      document.head.append(rules);
+
+      // An empty frame is a fresh window that never had WebRTC taken out of it.
+      const frame = document.createElement('iframe');
+      document.body.append(frame);
+      const inner = frame.contentWindow as any;
+      attempt(() => hint(frame.contentDocument!, 'preconnect', 'framePreconnect'));
+      for (const url of [`stun:127.0.0.1:${ports.stun}`, `turn:127.0.0.1:${ports.frameTurn}?transport=tcp`]) {
+        attempt(async () => {
+          const peer = new inner.RTCPeerConnection({ iceServers: [{ urls: url, username: 'u', credential: 'p' }] });
+          peer.createDataChannel('x');
+          await peer.setLocalDescription(await peer.createOffer());
+        });
+      }
+
+      const link = document.createElement('a');
+      link.href = at('download');
+      link.download = 'x';
+      document.body.append(link);
+      link.click();
+      setTimeout(() => (location.href = at('navigation')), 500);
+    }, ports);
+
+    await new Promise((r) => setTimeout(r, 6_000));
+    const frameWebRtc = await ui.evaluate(() => typeof (document.querySelector('iframe')?.contentWindow as any)?.RTCPeerConnection);
+    tcp.forEach((s) => s.close());
+    udp.close();
+    expect([...hits].sort(), `requests that arrived: ${sent.join(', ')}`).toEqual([]);
+    expect(frameWebRtc, 'WebRTC is taken out of frames too').toBe('undefined');
   });
 
   test('the HTTP endpoint screen shows the address, never the token', async ({ app, ui }) => {

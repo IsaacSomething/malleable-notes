@@ -188,6 +188,9 @@ fn ensure_panel(app: &AppHandle) -> Result<Webview> {
     let look = crate::appearance::current(app);
     let mut builder = WebviewBuilder::new(BAR, WebviewUrl::App("command-bar.html".into()))
         .initialization_script(crate::appearance::script(look))
+        // The same as the main web view's, which it has to be: they share a data folder.
+        .additional_browser_args(crate::webview_args::BROWSER_ARGS)
+        .proxy_url(crate::webview_args::dead_proxy())
         // Images are dropped on the panel to send them to the AI. Tauri's own drop handler would
         // take the drop away from the page on Windows (it replaces WebView2's), so the page
         // handles drops itself, and refuses every drop that isn't an image it can attach.
@@ -362,6 +365,13 @@ pub async fn acp_prompt(hub: Hub<'_>, text: String, images: Option<Vec<Image>>) 
 pub async fn acp_cancel(hub: Hub<'_>) -> Result<(), String> {
     hub.cancel();
     Ok(())
+}
+
+/// Put the app back as it was before the request the user just stopped. The panel offers this
+/// when a stopped request had already changed something.
+#[tauri::command]
+pub async fn acp_undo_stopped(hub: Hub<'_>) -> Result<(), String> {
+    hub.undo_stopped().await.map_err(err)
 }
 
 #[tauri::command]

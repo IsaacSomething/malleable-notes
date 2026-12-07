@@ -10,7 +10,7 @@ export interface Options {
   /** `mock-vision` (can see images), `mock-text` (can't), or null for no AI. */
   aiModel: string | null;
   /** Connect the mock command-line AI (support/mock-agent.js) instead: it ignores Stop, obeys it, never answers, or fails to start. */
-  cliAgent: 'stubborn' | 'polite' | 'hang' | 'broken' | null;
+  cliAgent: 'stubborn' | 'polite' | 'editor' | 'hang' | 'broken' | null;
 }
 
 export const test = base.extend<Options & { mock: MockOllama; app: App; ui: Page }>({

@@ -53,8 +53,22 @@ thiserror = "2"
 schemars = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Desktop notifications for reminders (reminders.rs). Only the core sends them.
+notify-rust = "4.19"
+# Libraries the user adds to the interface (libraries.rs): unpacking a package, checking its checksum.
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+sha2 = "0.10"
+base64 = "0.23"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# WebKit takes a proxy only from macOS 14. Without it the web views would keep their route to the
+# network (webview_args.rs).
+tauri = { version = "2.12", features = ["macos-proxy"] }
 
 [target.'cfg(windows)'.dependencies]
+# Registers the app's name and icon for its notifications (reminders.rs).
+windows-registry = "0.6"
 # A job object ends a command-line AI's whole process tree together with it (acp/process.rs); the process
 # list and memory counters are for the size readout (usage.rs).
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

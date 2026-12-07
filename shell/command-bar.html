@@ -47,10 +47,11 @@
         <button id="send" class="send" title="Send (Enter)">Send</button>
       </div>
     </footer>
-    <!-- A modal inside the panel: it holds the AI settings or the model and level, one at a time
-         (see command-bar.js). Both panes are filled in by the script. -->
+    <!-- A modal inside the panel: it holds the AI settings, the model and level, or the offer to
+         revert after Stop, one at a time (see command-bar.js). The panes are filled in by the script. -->
     <div id="modal" class="modal" hidden>
       <div class="modal-card" role="dialog" aria-modal="true">
+        <section id="stopped-pane" class="settings" hidden></section>
         <section id="model-pane" class="settings" hidden></section>
         <section id="settings" class="settings" hidden>
           <div id="settings-body"></div>

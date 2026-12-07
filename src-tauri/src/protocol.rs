@@ -34,6 +34,8 @@ fn response(status: StatusCode, mime: &str, body: Vec<u8>) -> Response<Vec<u8>> 
         .header(header::PRAGMA, "no-cache")
         .header("Content-Security-Policy", CSP)
         .header("X-Content-Type-Options", "nosniff")
+        // A name looked up ahead of time would carry data out; the page cannot turn this back on.
+        .header("X-DNS-Prefetch-Control", "off")
         .body(body)
         .unwrap()
 }

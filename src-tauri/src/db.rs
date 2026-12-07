@@ -17,6 +17,8 @@ pub use notes::{
     fit, NoteBrief, NoteFilter, NoteHit, NoteList, NoteSlice, NoteSort, SearchOutcome, DEFAULT_READ_CHARS,
     MAX_READ_CHARS,
 };
+mod reminders;
+pub use reminders::Reminder;
 
 pub const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_META_BYTES: usize = 256 * 1024;
@@ -71,6 +73,16 @@ CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE OF title, body ON items
 WHEN old.title IS NOT new.title OR old.body IS NOT new.body BEGIN
     INSERT INTO items_fts(items_fts, rowid, title, body) VALUES ('delete', old.rid, old.title, old.body);
     INSERT INTO items_fts(rowid, title, body) VALUES (new.rid, new.title, new.body);
+END;
+
+-- The reminder time already announced for an item (see reminders.rs). One row per item, so a new
+-- time is announced again. Kept outside `items`, so announcing a reminder never edits a note.
+CREATE TABLE IF NOT EXISTS reminders_sent (
+    item_id TEXT PRIMARY KEY,
+    due     TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS items_reminder_ad AFTER DELETE ON items BEGIN
+    DELETE FROM reminders_sent WHERE item_id = old.id;
 END;
 "#;
 

@@ -79,6 +79,10 @@ button.chip:hover { text-decoration: underline; text-decoration-color: var(--lin
 .row .title { font-weight: 600; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .row .detail { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .found .extra { margin-top: 12px; }
+.panel.found { margin-top: 18px; }
+.panel.found > h3 + p { margin-bottom: 2px; }
+.panel.library > .status { margin-top: 8px; }
+form.inline > input { flex: 1; min-width: 0; }
 .badge { font: 400 12px var(--mono); color: var(--muted); }
 .badge.ok { color: var(--ok); }
 .badge.ok::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 7px 1px 0; border-radius: 50%; background: currentColor; }

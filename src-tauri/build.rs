@@ -25,6 +25,7 @@ fn main() {
             "dock_width",
             "acp_prompt",
             "acp_cancel",
+            "acp_undo_stopped",
             "acp_new_session",
             "acp_permission_respond",
             "acp_status",

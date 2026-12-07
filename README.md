@@ -27,7 +27,9 @@ agent such as Claude Code, Gemini CLI or Codex.
   the left edge of the window for its full height (on Windows it covers the left end of the title bar and the
   logo and menus move over beside it), and the notes UI narrows to make room, like Claude
   Code's side panel in VS Code. Drag its right edge to resize; **Close** or Ctrl+K inside it closes it;
-  Esc stops a running request. It is a second web view inside the main window that loads the bundled
+  Esc stops a running request, as does **Send**, which reads **Stop** while the AI works. If the stopped
+  request had already changed the app, the panel asks whether to keep the change or revert to the
+  version before it. It is a second web view inside the main window that loads the bundled
   shell page, so a broken AI-written UI can't break it and the UI's own code never gets its commands.
   The core tells the UI page how many pixels the panel covers (`--mn-dock`) and the page keeps a left
   margin of that size on `<body>`; layouts anchored with `position: fixed; left: 0` or `100vw` don't get it.
@@ -261,6 +263,28 @@ features/<name>/        one folder per feature: its script and its stylesheet
   program files). It measures again every 2 seconds while open, and Refresh measures the disk again.
   Memory is read on Windows only; sizes are of the files themselves, so they read lower than Explorer's
   "Size on disk".
+* **Keyboard shortcuts.** **Help, Keyboard Shortcuts…** opens a small dialog over the page you are on (Esc or
+  Close puts it away) listing the shortcuts: the AI panel, undo and reload (as set under `[hotkeys]` in
+  `config.toml`), new note, the AI panel's own keys and, on Windows, the menu keys. The core fills the list
+  in and runs `src-tauri/src/shortcuts.js` in the page, so it also works from the native menu and over the
+  setup screens or a broken interface.
+* **Set up Ollama.** **Help, Set Up Ollama…** walks through running a model on your own computer: install,
+  start, download a model (commands to copy), then pick one and use it, with where each step stands now.
+  Models that run on Ollama's own servers (names ending in `cloud`) are left out of its list. The suggested
+  models are `OLLAMA_SUGGESTIONS` in `shell/onboarding.js`.
+* **Ideas to build.** **Help, Ideas to Build…** opens a list of things the app could become (Markdown with
+  or without a preview, a tier list, a snapshot time machine, a spaced-repetition deck, media in notes, a
+  decision matrix, a whiteboard, reminders and a focus timer). Each is a change to the interface, so each
+  can be asked of the AI or built by hand. The list is the `IDEAS` array in `shell/onboarding.js`; add a
+  line there to add an idea.
+* **Libraries.** **UI → Libraries…** adds a code library from npm (three.js, Chart.js) for the AI to use.
+  You type the package name and are shown who publishes it, how much it is used, when it was released
+  and any known security problem before adding it. The version stays as added; **Check for updates**
+  says when a newer one exists or yours has a known problem, and **Update…** shows the new one before
+  changing to it. Adding, updating and removing are each a version you can undo. Files go in
+  `ui/vendor/<name>/`, and `vendor/LIBRARIES.md` tells the AI how to load them. The screen also flags a
+  library whose files have changed, and lists anything else in `vendor/`. Only libraries with a file
+  that runs in a browser as it comes can be added: no build step, and no other packages to fetch.
 * **Map file.** Agents are told (server instructions, guidelines and the first prompt) to read
   `FEATURES.md` first and update it with every change.
 * **Housekeeping nudges.** Every `ui_write_file` / `ui_patch_file` / `ui_delete_file` result may end with
@@ -274,7 +298,8 @@ features/<name>/        one folder per feature: its script and its stylesheet
 
 ## Run
 
-Requirements: Rust 1.90+, plus WebView2 on Windows (already installed on Windows 11).
+Requirements: Rust 1.90+, plus WebView2 on Windows (already installed on Windows 11). macOS needs
+version 14 or newer.
 
 ```sh
 cargo build                      # builds the app and the MCP bridge
@@ -316,6 +341,25 @@ these:
   folder.
 - **Start Over** with *Erase my notes* also deletes the backups, because copies must not outlive
   the notes you asked to erase. Exports you made yourself stay where they are.
+
+## Reminders and desktop notifications
+
+An interface asks for a reminder by storing a time in an item's `meta.remind_at` (ISO-8601, or the value
+of a `datetime-local` input) with `notesApi.upsert`; there is no other API. The core
+(`src-tauri/src/reminders.rs`) looks every 5 seconds and shows a desktop notification with the item's
+title and the start of its text. The default interface has no reminder controls: ask the AI to add them.
+
+- Each time is announced once. A new time is announced again; removing the field or archiving the item
+  cancels it. The core records what it announced in its own table and never edits the item.
+- Nothing is sent while the app is closed. What came due meanwhile is announced after the next start,
+  as one notification if there are more than three.
+- Since the interface is AI-written, notifications are short plain text and at most 6 a minute.
+  `notifications = false` in `config.toml` turns them off (restart afterwards), as does the app's entry
+  under Windows Settings, Notifications.
+- Clicking a notification does not open the item.
+- On Windows the app registers its name and icon under
+  `HKCU\Software\Classes\AppUserModelId\<identifier>`, so notifications carry the name you gave the app,
+  also in a build that was never installed.
 
 ## Connect an external agent (MCP)
 
@@ -446,6 +490,16 @@ header is the same height as the title bar and drags the window like it (double-
   allows no network access beyond the app and Tauri IPC. Navigation away from the UI
   origin and new windows are blocked, and WebRTC is disabled. Only the Rust core talks to
   an AI provider, and only the one you configured.
+- **The web views have no route to the network** (`src/webview_args.rs`): all traffic goes to a proxy
+  that does not exist. The page rules above are not enough on their own: on Windows a download link, a
+  redirect the guard cancels and a speculation-rules prefetch each still sent a request, and a preconnect
+  hint opened a connection. `e2e/tests/security.spec.ts` tries each of these. **It is tested on Windows
+  only.** macOS (14 or newer) and Linux are given the same proxy, but that has never been run, so don't
+  rely on it there yet.
+- **Libraries** (`src/libraries.rs`) run in the notes page with its access to your notes. Only the core
+  downloads them, from the npm registry, only for the Libraries screen, checked against the registry's
+  checksum. The record of what was added is kept outside the UI folder. None of this can tell whether a
+  library is honest.
 - No shell or SQL tools. All data access goes through typed, validated Rust
   commands. `data_inspect_shape` returns structure only, never note text; the note tools return note text
   only when `notes_access` allows it for that caller (see *Talking to your notes*), in small pieces, and every
