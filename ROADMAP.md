@@ -42,7 +42,7 @@ one-line note; commit that item alone (never push); then stop and wait.
 
 ### B. Losing work
 
-- [ ] **B1. A save that fails is thrown away when you switch notes** (title over 2,000 characters, full disk, note over 5 MB). Block switching while unsaved and cap the title (`notes.js`).
+- [x] ~~**B1. A save that fails is thrown away when you switch notes** (title over 2,000 characters, full disk, note over 5 MB). Block switching while unsaved and cap the title (`notes.js`).~~ Done: the note stays open, with the reason shown, until it saves; the title box stops at 2,000 characters; saving moved to `save.js` (`e2e/tests/saving.spec.ts`).
 - [ ] **B2. The last words are lost on reload or close.** The save waits for a 400 ms pause, so continuous typing is never saved, and nothing saves on quit. Save at least every 2 seconds and on `pagehide`; test Quit, Alt+F4 and reload.
 - [ ] **B3. Ctrl+Shift+Z removes the undone version from every list,** though About says Restore Version brings any back. Keep a reference to what undo removed, list it under View All Changes, and ignore key repeat (`snapshot.rs`).
 - [ ] **B4. Only the newest 1,000 notes are listed,** while import allows 5,000.

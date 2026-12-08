@@ -39,16 +39,16 @@ Features.register({
         <template x-if="current">
           <div class="editor-inner" @paste="onPaste($event)" @dragover="onDragOver($event)" @drop="onDrop($event)">
             <div class="toolbar">
-              <span class="save-state" :class="attachError ? 'error' : saveState" x-text="attachError || saveLabel"></span>
+              <span class="save-state" :class="attachError ? 'error' : saveState" x-text="attachError || saveLabel()" :title="saveState === 'error' ? saveError : ''"></span>
               <div class="toolbar-actions">
                 <button class="ghost" @mousedown.prevent @click="$refs.picker.click()" title="Add a picture or another file">Attach</button>
                 <input type="file" multiple hidden x-ref="picker" @change="addFiles($event.target.files); $event.target.value = ''">
-                <button class="ghost" @click="flushSave().then(() => notesApi.showHistory(current.id))">History</button>
+                <button class="ghost" @click="keepSaved().then((ok) => ok && notesApi.showHistory(current.id))">History</button>
                 <button class="ghost" @click="togglePin()" x-text="current.pinned ? 'Unpin' : 'Pin'"></button>
                 <button class="ghost danger" @click="deleteCurrent()" x-text="confirmDelete ? 'Click again to delete' : 'Delete'"></button>
               </div>
             </div>
-            <input class="title-input" placeholder="Untitled" x-model="current.title" @input="scheduleSave()">
+            <input class="title-input" placeholder="Untitled" maxlength="2000" x-model="current.title" @input="scheduleSave()">
             <div class="body-input" id="editor-body" data-placeholder="Start writing…"
                  x-init="NoteText($el)" x-effect="current && $el.show(current.id, current.body)"
                  @input="current.body = $el.value; scheduleSave()" @focusout="flushSave()"></div>
@@ -73,13 +73,12 @@ function notesFeature() {
   return {
     ...noteAttachments(), // attach.js
     ...noteFormat(), // format.js
+    ...noteSaving(), // save.js
     notes: [],
     results: null,
     query: uiState.get('query', ''),
     selectedId: uiState.get('selectedId', null),
     current: null,
-    saveState: 'saved',
-    saveTimer: null,
     confirmDelete: false,
 
     async init() {
@@ -124,10 +123,6 @@ function notesFeature() {
       return text ? text.split(/\s+/).length : 0;
     },
 
-    get saveLabel() {
-      return { saved: 'Saved', dirty: 'Editing…', saving: 'Saving…', error: 'Not saved, retrying' }[this.saveState];
-    },
-
     async runSearch() {
       const q = this.query.trim();
       if (!q) return (this.results = null);
@@ -149,52 +144,26 @@ function notesFeature() {
     },
 
     async select(id, { restoreCaret = false } = {}) {
-      if (this.current && this.current.id !== id) await this.flushSave();
+      // Already open: the editor holds the newest text, which the list may not have yet.
+      if (this.current?.id === id) return;
+      if (!(await this.keepSaved())) return;
       const note = this.notes.find((n) => n.id === id) || (await notesApi.get(id));
       if (!note) return this.deselect();
       this.selectedId = id;
       uiState.set('selectedId', id);
       this.current = { ...note };
-      this.saveState = 'saved';
+      this.nothingToSave();
       this.confirmDelete = false;
       if (restoreCaret) this.$nextTick(() => this.restoreCaret());
     },
 
     async createNote() {
-      await this.flushSave();
+      if (!(await this.keepSaved())) return;
       this.clearSearch();
       const note = await notesApi.upsert({ kind: 'note', title: '', body: '' });
       this.notes.unshift(note);
       await this.select(note.id);
       this.$nextTick(() => document.querySelector('.title-input')?.focus());
-    },
-
-    scheduleSave() {
-      this.saveState = 'dirty';
-      clearTimeout(this.saveTimer);
-      this.saveTimer = setTimeout(() => this.flushSave(), 400);
-    },
-
-    async flushSave() {
-      clearTimeout(this.saveTimer);
-      if (!this.current || this.saveState === 'saved') return;
-      const { id, title, body } = this.current;
-      this.saveState = 'saving';
-      try {
-        const saved = await notesApi.upsert({ id, title, body });
-        this.replace(saved);
-        if (this.current && this.current.id === id) {
-          this.current.updated_at = saved.updated_at;
-          // Keep anything typed while the save was in flight.
-          const unchanged = this.current.title === title && this.current.body === body;
-          this.saveState = unchanged ? 'saved' : 'dirty';
-          if (!unchanged) this.scheduleSave();
-        }
-      } catch (err) {
-        console.error('Saving note failed', err);
-        this.saveState = 'error';
-        this.saveTimer = setTimeout(() => this.flushSave(), 2000);
-      }
     },
 
     replace(item) {
@@ -208,7 +177,7 @@ function notesFeature() {
     },
 
     async togglePin() {
-      await this.flushSave();
+      if (!(await this.keepSaved())) return;
       const saved = await notesApi.upsert({ id: this.current.id, pinned: !this.current.pinned });
       this.current.pinned = saved.pinned;
       this.replace(saved);

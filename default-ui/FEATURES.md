@@ -26,9 +26,11 @@ This file is the map of the app's interface. **Read it first; update it with eve
 
 ### notes: `features/notes/`
 - Files: `notes.js` (markup + the `notesFeature()` Alpine component), `attach.js` (`noteAttachments()`, part of
-  that component: attaching files), `format.js` (`noteFormat()`, also part of it: the list's text), `notes.css`.
+  that component: attaching files), `format.js` (`noteFormat()`, also part of it: the list's text), `save.js`
+  (`noteSaving()`, also part of it: saving the open note), `notes.css`.
 - Slot: `content`.
 - What it does: note list with search, pin and delete; a plain-text title and body editor with autosave.
+  A note that can't be saved stays open until it can be: call `keepSaved()` before leaving one.
   Delete moves the note to the app's Trash; History opens the app's screen of its earlier versions
   (`notesApi.showHistory(id)`).
   Files are attached with the Attach button, by pasting or by dropping them on the editor (`notesApi.attach`);
