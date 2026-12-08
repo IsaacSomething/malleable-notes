@@ -247,6 +247,15 @@ struct SecretsFile {
     keys: BTreeMap<String, String>,
 }
 
+/// What a change to the settings does to the saved API keys.
+#[derive(Clone, Copy)]
+enum KeyChange<'a> {
+    Keep,
+    Set(&'a str, &'a str),
+    Forget(&'a str),
+    ForgetAll,
+}
+
 #[derive(Clone)]
 struct Inner {
     welcome_done: bool,
@@ -348,7 +357,7 @@ impl AiSettings {
         }
         let before = inner.clone();
         inner.appearance = appearance;
-        self.commit(&mut inner, before)
+        self.commit(&mut inner, before, KeyChange::Keep)
     }
 
     /// Whether an AI may read the text of the user's notes. Like the look, it lives here and not in
@@ -364,7 +373,7 @@ impl AiSettings {
         }
         let before = inner.clone();
         inner.notes_access = access;
-        self.commit(&mut inner, before)
+        self.commit(&mut inner, before, KeyChange::Keep)
     }
 
     /// The name to show for the app: the user's own, or the default.
@@ -389,7 +398,7 @@ impl AiSettings {
         if inner.app_name != name {
             let before = inner.clone();
             inner.app_name = name;
-            self.commit(&mut inner, before)?;
+            self.commit(&mut inner, before, KeyChange::Keep)?;
         }
         Ok(Self::display_name(&inner))
     }
@@ -423,9 +432,9 @@ impl AiSettings {
             let keep = inner.agent.auto_approve_app_tools;
             inner.agent = AgentConfig::default();
             inner.agent.auto_approve_app_tools = keep;
-            inner.keys.clear();
         }
-        self.commit(&mut inner, before)
+        let keys = if forget_ai { KeyChange::ForgetAll } else { KeyChange::Keep };
+        self.commit(&mut inner, before, keys)
     }
 
     pub fn auto_approve_app_tools(&self) -> bool {
@@ -452,7 +461,7 @@ impl AiSettings {
             return Ok(());
         }
         api.model = model.to_string();
-        self.commit(&mut inner, before)
+        self.commit(&mut inner, before, KeyChange::Keep)
     }
 
     /// Remember a pick from the AI panel so the next session starts with it.
@@ -464,7 +473,7 @@ impl AiSettings {
             return Ok(());
         }
         slot.insert(id.to_string(), value.to_string());
-        self.commit(&mut inner, before)
+        self.commit(&mut inner, before, KeyChange::Keep)
     }
 
     pub fn set_welcome_done(&self, done: bool) -> Result<()> {
@@ -474,7 +483,7 @@ impl AiSettings {
         }
         let before = inner.clone();
         inner.welcome_done = done;
-        self.commit(&mut inner, before)
+        self.commit(&mut inner, before, KeyChange::Keep)
     }
 
     /// Resolve the stored key for provider `name`, falling back to the
@@ -592,6 +601,7 @@ impl AiSettings {
         }
         let mut inner = self.inner.write().unwrap();
         let before = inner.clone();
+        let mut typed_key = None;
         match input.kind.as_str() {
             "api" => {
                 if inner.agent.presets.contains_key(&name) {
@@ -631,9 +641,7 @@ impl AiSettings {
                     name.clone(),
                     ApiProvider { label, base_url, model, protocol, context_length, api_key_env: env },
                 );
-                if let Some(key) = input.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-                    inner.keys.insert(name.clone(), key.to_string());
-                }
+                typed_key = input.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_string);
             }
             "cli" => {
                 if inner.agent.apis.contains_key(&name) {
@@ -655,16 +663,19 @@ impl AiSettings {
             other => bail!("unknown provider kind {other:?}"),
         }
         if input.activate {
-            inner.agent.preset = name;
+            inner.agent.preset = name.clone();
         }
-        self.commit(&mut inner, before)
+        let keys = match &typed_key {
+            Some(key) => KeyChange::Set(&name, key),
+            None => KeyChange::Keep,
+        };
+        self.commit(&mut inner, before, keys)
     }
 
     pub fn remove(&self, name: &str) -> Result<()> {
         let mut inner = self.inner.write().unwrap();
         let before = inner.clone();
         let had_api = inner.agent.apis.remove(name).is_some();
-        inner.keys.remove(name);
         inner.agent.choices.remove(name);
         // Built-in agents can't be removed (they are re-added from defaults);
         // custom ones can.
@@ -675,7 +686,7 @@ impl AiSettings {
         if inner.agent.preset == name {
             inner.agent.preset.clear();
         }
-        self.commit(&mut inner, before)
+        self.commit(&mut inner, before, KeyChange::Forget(name))
     }
 
     pub fn set_active(&self, name: &str) -> Result<()> {
@@ -685,34 +696,52 @@ impl AiSettings {
         }
         let before = inner.clone();
         inner.agent.preset = name.to_string();
-        self.commit(&mut inner, before)
+        self.commit(&mut inner, before, KeyChange::Keep)
     }
 
     /// Save a change to the settings. If it can't be saved it is taken back, so the app never goes
     /// on doing something it has just said it could not do (reading notes, say).
-    fn commit(&self, inner: &mut Inner, before: Inner) -> Result<()> {
-        self.persist(inner).inspect_err(|_| *inner = before)
+    fn commit(&self, inner: &mut Inner, before: Inner, keys: KeyChange) -> Result<()> {
+        self.persist(inner, keys).inspect_err(|_| *inner = before)
     }
 
     /// Write `config.toml` (re-reading it first so edits made by hand to other
     /// sections survive) and `secrets.toml`. A file that can't be read is never written
     /// over: whatever is in it, hotkeys or API keys, would be lost.
-    fn persist(&self, inner: &Inner) -> Result<()> {
+    ///
+    /// The keys written are those in the file together with those in use, then `change`. The file
+    /// may hold some that were never loaded: it could not be read at startup and has been mended
+    /// since.
+    fn persist(&self, inner: &mut Inner, change: KeyChange) -> Result<()> {
         let unsaved = |e: anyhow::Error| anyhow!("{e}, so nothing was saved. Fix the file (File, Open Data Folder) and try again.");
         let mut cfg: Config = read_toml(&self.config_path).map_err(unsaved)?.unwrap_or_default();
-        read_toml::<SecretsFile>(&self.secrets_path).map_err(unsaved)?;
+        let in_file = read_toml::<SecretsFile>(&self.secrets_path).map_err(unsaved)?.unwrap_or_default();
+        let mut keys = inner.keys.clone();
+        keys.extend(in_file.keys);
+        match change {
+            KeyChange::Keep => {}
+            KeyChange::Set(name, key) => {
+                keys.insert(name.to_string(), key.to_string());
+            }
+            KeyChange::Forget(name) => {
+                keys.remove(name);
+            }
+            KeyChange::ForgetAll => keys.clear(),
+        }
         cfg.welcome_done = inner.welcome_done;
         cfg.appearance = inner.appearance;
         cfg.app_name = inner.app_name.clone();
         cfg.notes_access = inner.notes_access;
         cfg.agent = inner.agent.clone();
         write_atomic(&self.config_path, &cfg.to_toml()?)?;
-        let secrets = SecretsFile { keys: inner.keys.clone() };
+        let secrets = SecretsFile { keys };
         let body = toml::to_string_pretty(&secrets)?;
         write_atomic(
             &self.secrets_path,
             &format!("# API keys for Malleable Notes AI providers. Keep this file private.\n\n{body}"),
-        )
+        )?;
+        inner.keys = secrets.keys;
+        Ok(())
     }
 }
 
@@ -1067,6 +1096,45 @@ mod tests {
             std::fs::remove_file(dir.path().join(file)).unwrap();
             ai.set_notes_access(NotesAccess::Allow).unwrap();
             assert_eq!(ai.notes_access(), NotesAccess::Allow);
+        }
+    }
+
+    /// Settings as the app has them when it started on a keys file with a typo, since mended.
+    fn started_on_a_typo_and_mended() -> (AiSettings, tempfile::TempDir) {
+        let (ai, dir) = settings();
+        ai.save(api("ollama", Some("sk-secret-123"), true)).unwrap();
+        let paths = Paths::at(dir.path());
+        let cfg = Config::load_or_create(&paths.config_path).unwrap();
+        let good = std::fs::read_to_string(&paths.secrets_path).unwrap();
+        std::fs::write(&paths.secrets_path, good.replace("sk-secret-123\"", "sk-secret-123")).unwrap();
+        assert!(secrets_problem(&paths.secrets_path).is_some());
+        let ai = AiSettings::new(&cfg, &paths);
+        std::fs::write(&paths.secrets_path, good).unwrap();
+        (ai, dir)
+    }
+
+    #[test]
+    fn keys_that_were_never_loaded_are_not_written_over_once_the_file_is_mended() {
+        let (ai, dir) = started_on_a_typo_and_mended();
+        let secrets = || std::fs::read_to_string(dir.path().join("secrets.toml")).unwrap();
+        ai.set_appearance(Appearance::Dark).unwrap();
+        assert!(secrets().contains("sk-secret-123"), "{}", secrets());
+        assert!(ai.overview().providers[0].has_key, "and the app uses it from then on");
+
+        // Another AI's key joins it, and a new key for the same AI replaces the old one.
+        ai.save(api("other", Some("sk-two"), false)).unwrap();
+        ai.save(api("ollama", Some("sk-new"), true)).unwrap();
+        assert!(secrets().contains("sk-two") && secrets().contains("sk-new"), "{}", secrets());
+        assert!(!secrets().contains("sk-secret-123"));
+    }
+
+    #[test]
+    fn forgetting_a_key_works_even_if_it_was_never_loaded() {
+        for forget in [|ai: &AiSettings| ai.remove("ollama"), |ai: &AiSettings| ai.start_over(true)] {
+            let (ai, dir) = started_on_a_typo_and_mended();
+            forget(&ai).unwrap();
+            let secrets = std::fs::read_to_string(dir.path().join("secrets.toml")).unwrap();
+            assert!(!secrets.contains("sk-secret-123"), "{secrets}");
         }
     }
 
