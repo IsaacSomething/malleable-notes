@@ -27,6 +27,15 @@ const PROTECTED: &[&str] = &["index.html", "vendor/alpine.min.js"];
 
 pub type Hook = Arc<dyn Fn() + Send + Sync>;
 
+/// Who was refused the notes, so that the card asking the user can say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asker {
+    /// The AI in the panel: the app's own agent, or the command-line agent it started.
+    Panel,
+    /// A tool the user connected themselves. The name is what it calls itself, which nothing proves.
+    Outside(Option<String>),
+}
+
 pub struct AppState {
     pub paths: Paths,
     pub config: Config,
@@ -39,7 +48,7 @@ pub struct AppState {
     pub on_ui_change: Hook,
     /// Called when an AI asks to read the notes and is not allowed to yet, so the AI panel can ask
     /// the user. Set once, after the agent host (which needs this state) exists.
-    pub on_notes_refused: OnceLock<Hook>,
+    pub on_notes_refused: OnceLock<Arc<dyn Fn(&Asker) + Send + Sync>>,
     /// Called when a tool from outside is held back from changing the app, so the AI panel can ask
     /// the user. Set once, like `on_notes_refused`.
     pub on_change_held: OnceLock<Hook>,
@@ -154,17 +163,18 @@ impl AppState {
         Ok(())
     }
 
-    /// An AI was refused the notes because the user has not allowed it yet: have the panel ask,
-    /// once per request (once every few seconds for a tool used from outside, which has no request).
-    pub fn notes_refused(&self) {
-        let first = if self.request.active.load(Ordering::SeqCst) {
-            !self.request.asked.swap(true, Ordering::SeqCst)
-        } else {
-            self.throttle("notes_refused", Duration::from_secs(5))
+    /// An AI was refused the notes because the user has not allowed it yet: have the panel ask.
+    /// For the panel's own AI, once per request; for a tool used from outside, which has no
+    /// requests the app can see (and must not use up the panel's), once every few seconds.
+    pub fn notes_refused(&self, asker: Asker) {
+        let first = match asker {
+            Asker::Panel if self.request.active.load(Ordering::SeqCst) => !self.request.asked.swap(true, Ordering::SeqCst),
+            Asker::Panel => self.throttle("notes_refused", Duration::from_secs(5)),
+            Asker::Outside(_) => self.throttle("notes_refused_outside", Duration::from_secs(5)),
         };
         if first {
             if let Some(hook) = self.on_notes_refused.get() {
-                hook();
+                hook(&asker);
             }
         }
     }

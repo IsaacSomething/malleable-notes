@@ -381,9 +381,9 @@ fn try_run() -> anyhow::Result<()> {
             // When an AI asks for notes it may not read yet, the panel asks the user. (A weak
             // reference: the hub holds the state, and the state holds this hook.)
             let asker = Arc::downgrade(&hub);
-            let _ = state.on_notes_refused.set(Arc::new(move || {
+            let _ = state.on_notes_refused.set(Arc::new(move |who| {
                 if let Some(hub) = asker.upgrade() {
-                    hub.notes_consent_needed();
+                    hub.notes_consent_needed(who);
                 }
             }));
             // When a tool from outside is held back from changing the app, open the panel and ask.

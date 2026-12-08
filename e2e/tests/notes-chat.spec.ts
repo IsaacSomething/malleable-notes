@@ -156,12 +156,30 @@ test.describe('Talking to the notes, with a cloud model behind the local Ollama 
     await card.getByRole('button', { name: 'Allow' }).click();
     await expect(panel.locator('.msg.agent').last()).toContainText('they squeak');
   });
+
+  test('a connected tool and the AI in the panel are each asked about, by name', async ({ app, mock }) => {
+    await addNote(app, 'Car', 'The Honda brakes squeak when it is cold.');
+    mock.reply = (req) =>
+      toolResultsThisRequest(req).length === 0 ? { toolCall: { name: 'data_list_notes', arguments: {} } } : { text: 'Waiting.' };
+    const panel = await app.openPanel();
+    const bridge = await new Bridge(app.home).start();
+    try {
+      await bridge.tool('data_list_notes', {});
+      await expect(panel.locator('.consent-card')).toContainText('Let a connected tool read your notes?');
+      // The question about the tool does not stand in for the one about the panel's AI.
+      await sendMessage(panel, 'List my notes');
+      await expect(panel.locator('.consent-card')).toHaveCount(2);
+      await expect(panel.locator('.consent-card').last()).toContainText('the cloud model mock-big:120b-cloud');
+    } finally {
+      bridge.close();
+    }
+  });
 });
 
 test.describe('Talking to the notes, with an AI from outside the app', () => {
   test.use({ aiModel: 'mock-vision' });
 
-  test('it is refused and the panel asks; Allow lets it carry on, and the choice is kept', async ({ app }) => {
+  test('it is refused and the panel asks about that tool; Allow lets it in, and the choice is kept', async ({ app, mock }) => {
     await addNote(app, 'Car', 'The Honda brakes squeak when it is cold.');
     const panel = await app.openPanel();
     const bridge = await new Bridge(app.home).start();
@@ -172,17 +190,24 @@ test.describe('Talking to the notes, with an AI from outside the app', () => {
       expect(refused.text).not.toContain('Honda');
 
       const card = panel.locator('.consent-card');
-      await expect(card).toBeVisible();
-      await expect(card).toContainText('read your notes?');
-      await expect(card).toContainText('is sent to');
+      // Who is asking is the tool, by the name it gave, not the AI connected to the panel. And Allow
+      // is not for that tool alone, which the card has to say.
+      await expect(card).toContainText('Let a connected tool read your notes?');
+      await expect(card).toContainText('It calls itself “e2e”');
+      await expect(card).toContainText('goes to that tool');
+      await expect(card).toContainText('every AI');
+      await expect(card).not.toContainText('Mock AI');
 
       await card.getByRole('button', { name: 'Allow' }).click();
-      await expect(card).toContainText('can read your notes now');
+      await expect(card).toContainText('Ask your tool to try again');
       await expect.poll(() => fs.readFileSync(`${app.home}/config.toml`, 'utf8')).toContain('notes_access = "allow"');
 
       const allowed = await bridge.tool('data_search_notes', { query: 'brakes' });
       expect(allowed.refused).toBe(false);
       expect(allowed.text).toContain('Honda');
+      // The AI in the panel asked for nothing, so nothing was said to it.
+      await expect(panel.locator('.msg.user')).toHaveCount(0);
+      expect(mock.requests).toHaveLength(0);
     } finally {
       bridge.close();
     }

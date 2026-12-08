@@ -49,7 +49,7 @@ use crate::ai::probe::{is_cloud_name, is_local};
 use crate::ai::{cli_label, Active, ResolvedApi};
 use crate::config::AgentPreset;
 use crate::mcp::NotesMcp;
-use crate::state::AppState;
+use crate::state::{AppState, Asker};
 
 /// Label of the AI panel's web view (the panel keeps its old "command bar" name internally).
 pub const BAR: &str = "command-bar";
@@ -257,7 +257,12 @@ impl AgentHub {
 
     /// An AI asked to read the notes and the user has not allowed that yet (see `NotesAccess`):
     /// the panel shows a card asking them. Called by the state's `on_notes_refused` hook.
-    pub fn notes_consent_needed(&self) {
+    pub fn notes_consent_needed(&self, asker: &Asker) {
+        // A tool of the user's own is not whichever AI the panel has.
+        if let Asker::Outside(name) = asker {
+            self.emit("consent", serde_json::json!({ "outside": true, "name": name }));
+            return;
+        }
         let who = match self.state.ai.active() {
             // "Ollama" alone would read as "on this computer", which a cloud model is not.
             Some(Active::Api(a)) if is_local(&a.base_url) && is_cloud_name(&a.model) => {
