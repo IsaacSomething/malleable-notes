@@ -7,10 +7,15 @@
 //! address and make this app contact it (which would let a rogue UI send note text
 //! anywhere, defeating the CSP), and they change which AI is used. Tauri scopes
 //! command access per window, not per page, and here both pages share one window.
-//! So all of it goes through the single [`setup_call`] command, whose first line
-//! refuses unless the window is showing the setup page *and* setup is active.
-//! The AI-written UI is never loaded while that is true, and the navigation guard
-//! only lets the window reach the setup page when the core asked for it.
+//! So all of it goes through the single [`setup_call`] command.
+//!
+//! What the window is showing does not say who sent a request: the notes page can
+//! ask for a screen and still have requests on their way when it arrives. So the
+//! core puts a random key in the setup page's address ([`SetupMode::url`]), which
+//! the notes page has no way to read, and the command's first line refuses a request
+//! from the main window without it. It also wants the window to be showing the setup
+//! page *and* setup to be active, and the navigation guard only lets the window reach
+//! that page, by that address, when the core asked for it.
 //!
 //! The one other caller is the AI panel's own settings view (`shell/command-bar.js`),
 //! which connects, switches and removes an AI without leaving the panel. It is a separate
@@ -149,25 +154,43 @@ impl Intent {
     }
 }
 
-/// True while the main window is meant to be showing the setup page. Shared
-/// with the navigation guard.
+/// Whether the main window is meant to be showing the setup page, and the key that
+/// page is given. Shared with the navigation guard.
 #[derive(Clone)]
-pub struct SetupMode(Arc<Mutex<bool>>);
+pub struct SetupMode {
+    active: Arc<Mutex<bool>>,
+    /// Made afresh each time the app starts, and only ever put in the setup page's address.
+    key: Arc<str>,
+}
 
 impl SetupMode {
     pub fn new(active: bool) -> Self {
-        SetupMode(Arc::new(Mutex::new(active)))
+        SetupMode { active: Arc::new(Mutex::new(active)), key: uuid::Uuid::new_v4().simple().to_string().into() }
     }
     pub fn is_active(&self) -> bool {
-        *self.0.lock().unwrap()
+        *self.active.lock().unwrap()
     }
     pub fn set(&self, active: bool) {
-        *self.0.lock().unwrap() = active;
+        *self.active.lock().unwrap() = active;
+    }
+    /// The address the core loads the setup page by: the bundled page and the key.
+    pub fn url(&self) -> Url {
+        let mut url = bare_setup_url();
+        url.query_pairs_mut().append_pair("key", &self.key);
+        url
+    }
+    /// Whether `key` is the one in that address.
+    fn holds(&self, key: Option<&str>) -> bool {
+        key == Some(&*self.key)
+    }
+    /// Whether the main window may go to `url` as the setup page.
+    pub fn admits(&self, url: &Url) -> bool {
+        self.is_active() && *url == self.url()
     }
     /// Run `work` only while setup is off, holding back [`set`](Self::set) until it returns.
     /// `work` must not wait for the main thread, which may be the one waiting in `set`.
     fn unless_active(&self, work: impl FnOnce()) {
-        let active = self.0.lock().unwrap();
+        let active = self.active.lock().unwrap();
         if !*active {
             work();
         }
@@ -195,7 +218,7 @@ pub fn reload_notes(app: &AppHandle) {
 }
 
 /// Where the bundled setup page is served from.
-pub fn setup_url() -> Url {
+fn bare_setup_url() -> Url {
     let text = if cfg!(any(windows, target_os = "android")) {
         format!("http://tauri.localhost/{PAGE}")
     } else {
@@ -204,10 +227,13 @@ pub fn setup_url() -> Url {
     Url::parse(&text).expect("valid setup url")
 }
 
-/// True only for the bundled setup page. The mutable UI's own origin never
-/// matches, whatever path it serves.
-pub fn is_setup_url(url: &Url) -> bool {
-    is_bundled_page(url, PAGE)
+/// True only for the bundled setup page, whatever key its address carries: this says what is
+/// showing, not who may do anything. The mutable UI's own origin never matches, whatever path it
+/// serves.
+fn is_setup_url(url: &Url) -> bool {
+    let mut bare = url.clone();
+    bare.set_query(None);
+    is_bundled_page(&bare, PAGE)
 }
 
 /// True only for the bundled AI panel page.
@@ -245,7 +271,7 @@ pub fn open(app: &AppHandle, step: Step) -> Result<()> {
         // Already there: just switch step.
         app.emit_to("main", "setup:goto", step)?;
     } else {
-        main.navigate(setup_url())?;
+        main.navigate(mode.url())?;
     }
     Ok(())
 }
@@ -419,13 +445,15 @@ struct Finish {
 }
 
 /// Whether `op` may be run by the web view `label` showing `url`. The setup page (the main
-/// window's web view, while setup is active) may run anything. The AI panel's bundled page may
-/// run only [`PANEL_OPS`]. The AI-written UI is the main window's web view too, but it never
-/// shows the setup page while setup is active, and it cannot take the panel's label.
-fn caller_allowed(label: &str, url: Option<&Url>, setup_active: bool, op: &str) -> bool {
+/// window's web view, while setup is active) may run anything, if it sent the key from its
+/// address (`keyed`). The AI-written UI is that web view too, and a request of its can be looked
+/// at after the setup page has taken its place, so the key is what tells them apart. The AI
+/// panel's bundled page may run only [`PANEL_OPS`]; it has a web view to itself, whose label the
+/// UI cannot take.
+fn caller_allowed(label: &str, url: Option<&Url>, setup_active: bool, keyed: bool, op: &str) -> bool {
     let Some(url) = url else { return false };
     if label == "main" {
-        setup_active && is_setup_url(url)
+        keyed && setup_active && is_setup_url(url)
     } else if label == BAR {
         is_panel_url(url) && PANEL_OPS.contains(&op)
     } else {
@@ -434,9 +462,9 @@ fn caller_allowed(label: &str, url: Option<&Url>, setup_active: bool, op: &str) 
 }
 
 /// Refuse unless the caller is allowed to run `op` (see [`caller_allowed`]).
-fn require_caller(webview: &Webview, mode: &SetupMode, op: &str) -> Result<(), String> {
+fn require_caller(webview: &Webview, mode: &SetupMode, key: Option<&str>, op: &str) -> Result<(), String> {
     let url = webview.url().ok();
-    if caller_allowed(webview.label(), url.as_ref(), mode.is_active(), op) {
+    if caller_allowed(webview.label(), url.as_ref(), mode.is_active(), mode.holds(key), op) {
         Ok(())
     } else {
         Err("that is only available on the setup screen".into())
@@ -456,8 +484,10 @@ pub async fn setup_call(
     disk_cache: State<'_, Arc<crate::usage::DiskCache>>,
     op: String,
     args: Option<Value>,
+    // From the setup page's address. The AI panel has none to send.
+    key: Option<String>,
 ) -> Result<Value, String> {
-    require_caller(&webview, &mode, &op)?;
+    require_caller(&webview, &mode, key.as_deref(), &op)?;
     let a = args.unwrap_or(Value::Null);
     match op.as_str() {
         "context" => out(json!({
@@ -827,7 +857,7 @@ mod tests {
     fn only_the_bundled_page_counts_as_the_setup_page() {
         assert!(is_setup_url(&url("http://tauri.localhost/onboarding.html")));
         assert!(is_setup_url(&url("tauri://localhost/onboarding.html")));
-        assert!(is_setup_url(&setup_url()));
+        assert!(is_setup_url(&SetupMode::new(true).url()));
         for bad in [
             // The AI-written UI's own origin, even at the same path.
             "http://ui.localhost/onboarding.html",
@@ -836,7 +866,6 @@ mod tests {
             "http://tauri.localhost.evil.com/onboarding.html",
             "https://tauri.localhost/onboarding.html",
             "http://tauri.localhost:8080/onboarding.html",
-            "http://tauri.localhost/onboarding.html?x=1",
             "http://tauri.localhost/other.html",
             "http://tauri.localhost/onboarding.html/../index.html",
             "file:///C:/onboarding.html",
@@ -866,7 +895,7 @@ mod tests {
     fn the_panel_may_run_only_the_connection_operations() {
         let panel = url("http://tauri.localhost/command-bar.html");
         for op in PANEL_OPS {
-            assert!(caller_allowed(BAR, Some(&panel), false, op), "{op}");
+            assert!(caller_allowed(BAR, Some(&panel), false, false, op), "{op}");
         }
         // Not the welcome flow, the look, Start Over, or leaving the screen.
         for op in [
@@ -875,38 +904,50 @@ mod tests {
             "library_updates", "import_pick", "import_run", "backups", "backup_restore", "nope",
         ] {
             assert!(!PANEL_OPS.contains(&op), "{op} must stay on the setup page");
-            assert!(!caller_allowed(BAR, Some(&panel), true, op), "{op}");
+            assert!(!caller_allowed(BAR, Some(&panel), true, true, op), "{op}");
         }
         // The panel label alone is not enough: the page has to be the bundled panel.
         let other = url("http://ui.localhost/index.html");
-        assert!(!caller_allowed(BAR, Some(&other), false, "save_provider"));
-        assert!(!caller_allowed(BAR, None, false, "save_provider"));
+        assert!(!caller_allowed(BAR, Some(&other), false, false, "save_provider"));
+        assert!(!caller_allowed(BAR, None, false, false, "save_provider"));
     }
 
     #[test]
     fn the_notes_ui_never_gets_setup_operations() {
-        let setup = url("http://tauri.localhost/onboarding.html");
+        let setup = SetupMode::new(true).url();
         let ui = url("http://ui.localhost/index.html");
         let panel = url("http://tauri.localhost/command-bar.html");
-        // The setup page, while setup is active, may run anything.
-        assert!(caller_allowed("main", Some(&setup), true, "start_over"));
-        assert!(caller_allowed("main", Some(&setup), true, "reset_ui"));
-        assert!(caller_allowed("main", Some(&setup), true, "set_notes_access"));
-        assert!(caller_allowed("main", Some(&setup), true, "save_provider"));
-        // Not when setup is off, and not from the UI's own page.
-        assert!(!caller_allowed("main", Some(&setup), false, "save_provider"));
-        assert!(!caller_allowed("main", Some(&ui), true, "save_provider"));
-        assert!(!caller_allowed("main", Some(&ui), false, "save_provider"));
-        // The reset in particular: only the confirmation screen can run it, never the notes page.
-        assert!(!caller_allowed("main", Some(&ui), true, "reset_ui"));
-        assert!(!caller_allowed("main", Some(&ui), false, "reset_ui"));
-        // Nor can it decide for itself whether an AI may read the notes.
-        assert!(!caller_allowed("main", Some(&ui), true, "set_notes_access"));
-        assert!(!caller_allowed("main", Some(&ui), false, "set_notes_access"));
+        // The setup page, with its key, while setup is active, may run anything.
+        assert!(caller_allowed("main", Some(&setup), true, true, "start_over"));
+        assert!(caller_allowed("main", Some(&setup), true, true, "reset_ui"));
+        assert!(caller_allowed("main", Some(&setup), true, true, "set_notes_access"));
+        assert!(caller_allowed("main", Some(&setup), true, true, "save_provider"));
+        // A request the notes page sent, looked at once the setup page has taken its place: the
+        // window and the mode say yes, and it is the missing key that says no.
+        for op in ["start_over", "reset_ui", "set_notes_access", "save_provider"] {
+            assert!(!caller_allowed("main", Some(&setup), true, false, op), "{op}");
+        }
+        // Not when setup is off, and not from the UI's own page, whatever it sent.
+        assert!(!caller_allowed("main", Some(&setup), false, true, "save_provider"));
+        assert!(!caller_allowed("main", Some(&ui), true, true, "save_provider"));
+        assert!(!caller_allowed("main", Some(&ui), false, false, "save_provider"));
         // The main web view showing the panel's address is still not the panel.
-        assert!(!caller_allowed("main", Some(&panel), true, "save_provider"));
+        assert!(!caller_allowed("main", Some(&panel), true, true, "save_provider"));
         // Any other web view is refused.
-        assert!(!caller_allowed("other", Some(&setup), true, "save_provider"));
+        assert!(!caller_allowed("other", Some(&setup), true, true, "save_provider"));
+    }
+
+    #[test]
+    fn the_setup_page_gets_a_key_of_this_run() {
+        let mode = SetupMode::new(true);
+        let key = mode.url().query_pairs().find(|(name, _)| name == "key").unwrap().1.into_owned();
+        assert_eq!(key.len(), 32);
+        assert!(mode.holds(Some(&key)));
+        for wrong in [None, Some(""), Some(&key[1..]), Some("0")] {
+            assert!(!mode.holds(wrong), "{wrong:?}");
+        }
+        // The next start of the app has another one.
+        assert!(!SetupMode::new(true).holds(Some(&key)));
     }
 
     #[test]

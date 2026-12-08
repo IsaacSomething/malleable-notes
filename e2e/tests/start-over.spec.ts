@@ -106,9 +106,10 @@ test.describe('Start Over', () => {
 
   test('the core refuses without the word', async ({ app, ui }) => {
     await openStartOver(app, ui);
+    const key = new URL(ui.url()).searchParams.get('key'); // as the screen itself sends it
     for (const confirm of ['', 'yes']) {
       const args = { confirm, erase_notes: true, reset_ui: true, forget_ai: true };
-      await expect(app.invoke('setup_call', { op: 'start_over', args })).rejects.toThrow(/Type RESET to confirm/);
+      await expect(app.invoke('setup_call', { op: 'start_over', args, key })).rejects.toThrow(/Type RESET to confirm/);
     }
     await ui.getByRole('button', { name: 'Cancel' }).click();
     await expect(ui).toHaveURL(/ui\.localhost/, { timeout: 15_000 });

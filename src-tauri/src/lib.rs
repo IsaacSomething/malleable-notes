@@ -66,12 +66,12 @@ pub fn is_ui_url(url: &Url) -> bool {
 }
 
 /// Navigation guard for the main window: the AI-written UI's origin, plus the
-/// bundled setup page, but only while the core has asked for setup (so the
-/// mutable UI can never navigate itself onto the setup page).
-pub fn allow_navigation(url: &Url, setup_active: bool) -> bool {
+/// bundled setup page, but only by the core's own address and only while the core
+/// has asked for setup (so the mutable UI can never navigate itself onto it).
+pub fn allow_navigation(url: &Url, setup: &onboarding::SetupMode) -> bool {
     // An attached file is something a page shows, never a page itself.
     (is_ui_url(url) && attachments::requested(url.path()).is_none())
-        || (setup_active && onboarding::is_setup_url(url))
+        || setup.admits(url)
 }
 
 fn bootstrap_script(config: &Config) -> String {
@@ -456,7 +456,7 @@ fn try_run() -> anyhow::Result<()> {
             }
 
             let start = if setup_mode.is_active() {
-                WebviewUrl::App(onboarding::PAGE.into())
+                WebviewUrl::External(setup_mode.url())
             } else {
                 WebviewUrl::CustomProtocol(Url::parse(ui_base_url())?.join("index.html")?)
             };
@@ -473,7 +473,7 @@ fn try_run() -> anyhow::Result<()> {
                 .additional_browser_args(webview_args::BROWSER_ARGS)
                 .proxy_url(webview_args::dead_proxy())
                 .on_navigation(move |url| {
-                    let ok = allow_navigation(url, setup_mode.is_active());
+                    let ok = allow_navigation(url, &setup_mode);
                     if !ok {
                         tracing::warn!("blocked navigation to {url}");
                     }
@@ -533,11 +533,16 @@ mod tests {
 
     #[test]
     fn setup_page_is_reachable_only_when_the_core_asked_for_it() {
-        let setup = onboarding::setup_url();
-        assert!(allow_navigation(&setup, true));
-        assert!(!allow_navigation(&setup, false), "the UI can't send itself to the setup page");
+        let (on, off) = (onboarding::SetupMode::new(true), onboarding::SetupMode::new(false));
+        assert!(allow_navigation(&on.url(), &on));
+        assert!(!allow_navigation(&off.url(), &off), "the UI can't send itself to the setup page");
+        let mut bare = on.url();
+        bare.set_query(None);
+        assert!(!allow_navigation(&bare, &on), "only by the address the core made");
+        bare.set_query(Some("key=guess"));
+        assert!(!allow_navigation(&bare, &on));
         let ui = Url::parse("http://ui.localhost/index.html").unwrap();
-        assert!(allow_navigation(&ui, false) && allow_navigation(&ui, true));
+        assert!(allow_navigation(&ui, &off) && allow_navigation(&ui, &on));
         for bad in [
             "https://example.com/",
             "http://tauri.localhost/command-bar.html",
@@ -546,7 +551,7 @@ mod tests {
             "ui://localhost/%5Fattachments/abc",
         ] {
             let u = Url::parse(bad).unwrap();
-            assert!(!allow_navigation(&u, true), "{bad}");
+            assert!(!allow_navigation(&u, &on), "{bad}");
         }
     }
 

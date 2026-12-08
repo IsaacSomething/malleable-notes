@@ -4,9 +4,10 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
-// Every privileged operation goes through one command that the core only honours
-// while this page is showing (see onboarding.rs).
-const call = (op, args) => invoke('setup_call', { op, args: args ?? {} });
+// Every privileged operation goes through one command. The core honours it only with the key it put
+// in this page's address, which the notes page has no way to read (see onboarding.rs).
+const key = new URLSearchParams(location.search).get('key');
+const call = (op, args) => invoke('setup_call', { op, args: args ?? {}, key });
 
 const view = document.getElementById('view');
 const STEPS = ['welcome', 'name', 'appearance', 'ai', 'try'];
