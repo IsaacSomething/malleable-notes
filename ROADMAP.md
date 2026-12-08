@@ -49,7 +49,7 @@ one-line note; commit that item alone (never push); then stop and wait.
 - [x] ~~**B5. Saved API keys can be overwritten with nothing** (typo in `secrets.toml` at startup, fixed, then any setting changed before a restart). Merge with the file (`ai/mod.rs:700`).~~ Done: what is written to `secrets.toml` is merged with what it holds; removing an AI or Start Over still removes its key.
 - [x] ~~**B6. Start Over can erase the notes but keep every backup** if removing an attached file fails first. Remove the backups regardless (`onboarding.rs:521`).~~ Done: once the notes are erased, every removal is tried, backups included, and the screen says if a file was left (test on Windows only).
 - [x] ~~**B7.** *Reported:* a leftover `ui/.git/index.lock` disables Revert, Restore and Reset. Clear it at startup.~~ Done: confirmed (all three failed with the lock there); leftover `*.lock` files in `ui/.git` are removed at startup.
-- [ ] **B8. Low.** For notes of several megabytes, the 20 MB history cap can delete earlier days.
+- [x] ~~**B8. Low.** For notes of several megabytes, the 20 MB history cap can delete earlier days.~~ Done: over the 20 MB, the first copy of each of the last 7 days that have one now stays (a 5 MB note can keep about 55 MB).
 
 ### C. Things that fail without a word
 

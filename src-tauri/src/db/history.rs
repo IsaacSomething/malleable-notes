@@ -60,6 +60,9 @@ const MAX_VERSIONS_PER_NOTE: i64 = 200;
 const MAX_VERSION_BYTES: i64 = 20 * 1024 * 1024;
 /// The newest copies are kept even if they are over [`MAX_VERSION_BYTES`].
 const MIN_VERSIONS_KEPT: i64 = 5;
+/// So is the first copy of each of this many days (the latest that have one): how the note was when
+/// that day's changes began. Without this, a few copies of a big note would leave only today's.
+const DAYS_KEPT: i64 = 7;
 
 /// How much of an earlier version the history screen is given to show.
 const PREVIEW_CHARS: usize = 4_000;
@@ -204,12 +207,14 @@ fn keep(conn: &Connection, item: &Item, at: &str) -> DbResult<()> {
              SELECT vid FROM (
                  SELECT vid,
                         ROW_NUMBER() OVER newest AS n,
-                        SUM(length(CAST(body AS BLOB)) + length(CAST(meta AS BLOB))) OVER newest AS bytes
+                        SUM(length(CAST(body AS BLOB)) + length(CAST(meta AS BLOB))) OVER newest AS bytes,
+                        vid = MIN(vid) OVER (PARTITION BY substr(saved_at, 1, 10)) AS first_of_day,
+                        DENSE_RANK() OVER (ORDER BY substr(saved_at, 1, 10) DESC) AS days_back
                  FROM item_versions WHERE item_id = ?1
                  WINDOW newest AS (ORDER BY vid DESC)
-             ) WHERE n > ?2 OR (bytes > ?3 AND n > ?4)
+             ) WHERE n > ?2 OR (bytes > ?3 AND n > ?4 AND NOT (first_of_day AND days_back <= ?5))
          )",
-        params![item.id, MAX_VERSIONS_PER_NOTE, MAX_VERSION_BYTES, MIN_VERSIONS_KEPT],
+        params![item.id, MAX_VERSIONS_PER_NOTE, MAX_VERSION_BYTES, MIN_VERSIONS_KEPT, DAYS_KEPT],
     )?;
     Ok(())
 }
@@ -494,6 +499,54 @@ mod tests {
         assert_eq!(all.last().unwrap(), "what was written long ago");
         // The newest copy is still the last thing that was there.
         assert_eq!(all[0], "noise number 99 noise");
+    }
+
+    /// A text of 4 MB, so that a few copies are over the byte limit.
+    fn big(letter: char) -> String {
+        letter.to_string().repeat(4 * 1024 * 1024)
+    }
+
+    /// As if the newest copy had been put aside on `day`.
+    fn dated(db: &Db, day: &str) {
+        db.conn()
+            .execute(
+                "UPDATE item_versions SET saved_at = ?1 WHERE vid = (SELECT MAX(vid) FROM item_versions)",
+                [format!("{day}T12:00:00.000Z")],
+            )
+            .unwrap();
+    }
+
+    /// The copies kept of a note made of [`big`] texts, newest first, by letter.
+    fn letters(db: &Db, id: &str) -> String {
+        kept(db, id).iter().filter_map(|body| body.chars().next()).collect()
+    }
+
+    #[test]
+    fn big_copies_do_not_push_out_earlier_days() {
+        let db = db();
+        let n = note(&db, "Big", &big('a'));
+        write(&db, &n.id, &big('b'));
+        dated(&db, "2000-01-01");
+        write(&db, &n.id, &big('c'));
+        dated(&db, "2000-01-02");
+        for letter in "defghij".chars() {
+            write(&db, &n.id, &big(letter));
+        }
+        // The newest five, how today began (c), and one from each earlier day (b, a).
+        assert_eq!(letters(&db, &n.id), "ihgfecba");
+    }
+
+    #[test]
+    fn big_copies_are_kept_for_so_many_days_and_no_more() {
+        let db = db();
+        let n = note(&db, "Big", &big('a'));
+        for (day, letter) in "bcdefghijk".chars().enumerate() {
+            write(&db, &n.id, &big(letter));
+            dated(&db, &format!("2000-01-{:02}", day + 1));
+        }
+        write(&db, &n.id, &big('z'));
+        // Today and the six days before it that have a copy.
+        assert_eq!(letters(&db, &n.id), "kjihgfe");
     }
 
     #[test]
