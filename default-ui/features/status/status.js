@@ -92,8 +92,7 @@
 
       get notesLabel() {
         const n = this.notes.count;
-        const shown = n >= 1000 ? '1000+' : n;
-        return `${shown} ${n === 1 ? 'note' : 'notes'}`;
+        return `${n} ${n === 1 ? 'note' : 'notes'}`;
       },
 
       ago(iso) {

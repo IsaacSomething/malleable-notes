@@ -94,4 +94,26 @@ test.describe('Notes', () => {
     await del.click();
     await expect(ui.locator('.list-empty')).toHaveText('No notes yet');
   });
+
+  test('every note is listed, however many there are', async ({ app, ui }) => {
+    await ui.evaluate(async () => {
+      const api = (window as any).notesApi;
+      await api.upsert({ kind: 'note', title: 'The very first', body: 'made before all the others' });
+      await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i < 1099; i += 100) {
+        const batch = Array.from({ length: Math.min(100, 1099 - i) }, (_, n) => i + n);
+        await Promise.all(batch.map((n) => api.upsert({ kind: 'note', title: `Note ${n}`, body: 'x' })));
+      }
+    });
+    await app.reloadUi();
+    await expect(ui.locator('.statusbar')).toContainText('1100 notes');
+    // Rows are drawn as the list is scrolled, down to the last one.
+    await expect
+      .poll(async () => {
+        await ui.locator('#note-list').evaluate((list) => (list.scrollTop = list.scrollHeight));
+        return ui.locator('.note-row').count();
+      })
+      .toBe(1100);
+    await expect(ui.locator('.note-row .row-title').last()).toHaveText('The very first');
+  });
 });

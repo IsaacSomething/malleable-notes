@@ -19,8 +19,8 @@ Features.register({
           </button>
         </header>
 
-        <ul class="note-list" id="note-list">
-          <template x-for="note in visibleNotes" :key="note.id">
+        <ul class="note-list" id="note-list" @scroll="drawMore($el)">
+          <template x-for="note in visibleNotes.slice(0, drawn)" :key="note.id">
             <li class="note-row" :class="{ active: note.id === selectedId }" @click="select(note.id)">
               <div class="row-top">
                 <span class="row-title" x-text="displayTitle(note)"></span>
@@ -80,6 +80,7 @@ function notesFeature() {
     selectedId: uiState.get('selectedId', null),
     current: null,
     confirmDelete: false,
+    drawn: 300, // rows of the list on the page; scrolling down adds more
 
     async init() {
       await this.load();
@@ -110,8 +111,22 @@ function notesFeature() {
 
     async load() {
       // There is no archive here, so a note marked archived (imported, or by an interface that had
-      // one) is listed like any other.
-      this.notes = await notesApi.list({ archived: null, order_by: 'updated_at' });
+      // one) is listed like any other. All of them, a page at a time: oldest first, so that a note
+      // made meanwhile does not push another over the edge of a page.
+      const all = [];
+      const wanted = { archived: null, order_by: 'created_at', order: 'asc', limit: 1000 };
+      let page;
+      do {
+        page = await notesApi.list({ ...wanted, offset: all.length });
+        all.push(...page);
+      } while (page.length === wanted.limit);
+      this.notes = all.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    },
+
+    // Thousands of rows on the page at once would make it stall at every save.
+    drawMore(list) {
+      const nearEnd = list.scrollTop + list.clientHeight > list.scrollHeight - 1000;
+      if (nearEnd && this.drawn < this.visibleNotes.length) this.drawn += 300;
     },
 
     get visibleNotes() {
