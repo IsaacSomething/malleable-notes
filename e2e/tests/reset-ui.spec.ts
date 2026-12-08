@@ -26,7 +26,7 @@ test.describe('Reset to Default UI', () => {
     await expect(ui.locator('h1')).toHaveText('Reset to the default interface');
     expect(uiTitle(app)).toBe(CUSTOM_TITLE);
 
-    const word = ui.locator('#reset-word');
+    const word = ui.locator('#confirm-word');
     const button = ui.locator('.actions .btn.erase');
     await expect(word).toBeFocused();
     await expect(button).toBeDisabled();
@@ -80,7 +80,7 @@ test.describe('Reset to Default UI', () => {
   test('changing the word takes the first click back, and so does waiting', async ({ app, ui }) => {
     await customiseUi(app, ui);
     await app.menu('ui.reset');
-    const word = ui.locator('#reset-word');
+    const word = ui.locator('#confirm-word');
     const button = ui.locator('.actions .btn.erase');
 
     await word.fill('RESET');
@@ -106,7 +106,7 @@ test.describe('Reset to Default UI', () => {
   test('Cancel leaves the interface as it is', async ({ app, ui }) => {
     await customiseUi(app, ui);
     await app.menu('ui.reset');
-    await ui.locator('#reset-word').fill('reset');
+    await ui.locator('#confirm-word').fill('reset');
     await ui.locator('.actions .btn.erase').click(); // armed, but not confirmed
     await ui.getByRole('button', { name: 'Cancel' }).click();
     await expect(ui).toHaveURL(/ui\.localhost/, { timeout: 15_000 });
@@ -124,7 +124,7 @@ test.describe('Reset to Default UI', () => {
     await expect(ui.locator('h1')).toHaveText('Reset to the default interface');
     expect(fs.readFileSync(app.uiFile('index.html'), 'utf8')).toBe(''); // asking changed nothing
 
-    await ui.locator('#reset-word').fill('reset');
+    await ui.locator('#confirm-word').fill('reset');
     const button = ui.locator('.actions .btn.erase');
     await button.click();
     await ui.waitForTimeout(900);
@@ -136,7 +136,7 @@ test.describe('Reset to Default UI', () => {
   test('the reset is one undo step: the interface from before it comes back', async ({ app, ui }) => {
     await customiseUi(app, ui);
     await app.menu('ui.reset');
-    await ui.locator('#reset-word').fill('RESET');
+    await ui.locator('#confirm-word').fill('RESET');
     const button = ui.locator('.actions .btn.erase');
     await button.click();
     await ui.waitForTimeout(900);

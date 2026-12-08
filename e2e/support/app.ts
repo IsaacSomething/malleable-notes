@@ -32,6 +32,10 @@ export interface AppOptions {
   /** Use this text as `config.toml` instead of one made from the options above. For a broken one:
    * the app is then expected to open on a setup screen. */
   config?: string;
+  /** Put files in the home folder before the app starts. */
+  seed?: (home: string) => void;
+  /** The app is expected to open on a setup screen, not on the notes. */
+  opensSetup?: boolean;
 }
 
 export function freePort(): Promise<number> {
@@ -107,6 +111,7 @@ export class App {
     const httpPort = await freePort();
     const cdpPort = await freePort();
     fs.writeFileSync(path.join(home, 'config.toml'), options.config ?? configToml(options, httpPort, path.join(dir, 'agent-pids.txt')));
+    options.seed?.(home);
     const logPath = path.join(dir, 'app.log');
     const log = fs.openSync(logPath, 'w');
     const proc = spawn(APP_EXE, [], {
@@ -142,7 +147,7 @@ export class App {
     await expect.poll(() => context.pages().some(isMain), { timeout: 30_000, message: 'the main window to load' }).toBe(true);
     const main = app.main();
     await main.waitForLoadState('domcontentloaded');
-    if (options.firstRun || options.config !== undefined) await expect(main).toHaveURL(/onboarding\.html/);
+    if (options.firstRun || options.opensSetup || options.config !== undefined) await expect(main).toHaveURL(/onboarding\.html/);
     else await app.notesReady();
     return app;
   }

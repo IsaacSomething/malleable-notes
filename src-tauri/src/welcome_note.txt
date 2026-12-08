@@ -8,8 +8,10 @@ Writing notes
 
 - Press Ctrl+N, or the plus button above the list, to start a new note. Type a title and the text. It saves by itself a moment after you stop typing, and the toolbar shows “Saved”.
 - The search box finds words in the titles and text of all your notes as you type. Esc clears it.
-- Pin keeps a note at the top of the list. Archive moves it into the Archive tab, where Restore brings it back. Delete asks you to click twice and cannot be undone.
+- Pin keeps a note at the top of the list. Archive moves it into the Archive tab, where Restore brings it back. Delete asks you to click twice and moves the note to the Trash (File menu, Trash…), where you can bring it back.
+- History, above the note, shows earlier versions of it and brings one back. The app puts them aside as you edit. Note History…, in the File menu, lists every note that has some.
 - The status bar along the bottom shows how many notes you have, and the word count and last save time of the note you have open.
+- To add a picture or another file to a note, paste it, drop it on the note, or use Attach. A picture shows in the note where your cursor was; double-click it to open it in another program. Other files are listed under the text; click one to open it. The app asks first. Files of up to 50 MB.
 - Notes are plain text, and may use Markdown. Preview, above the note, shows it formatted: [words](https://example.com) or a bare web address becomes a link. Before a link opens in your web browser, the app shows you the address and asks.
 
 Changing the app with AI
@@ -36,10 +38,11 @@ Look and name
 
 Keeping your notes safe
 
-- Backups: while the app is open it keeps a copy of your notes for each day, in the backups folder inside the data folder, and keeps the newest seven.
-- Export Notes, in the File menu, writes every note to a new folder as one Markdown file per note, plus a file called items.json with everything in it, and opens that folder. Any editor can read them.
-- Open Data Folder, in the File menu, shows where everything is kept: notes.db (your notes), config.toml (settings), the ui folder (the interface your AI edits) and backups.
-- Start Over…, in the File menu, takes the app back to how it was the first time you opened it. It lists what will be cleared (your notes, the interface your AI built, the saved AI connections) and nothing happens until you confirm.
+- Backups: while the app is open it keeps a copy of your notes for each day, in the backups folder inside the data folder, and keeps the newest seven. Restore a Backup…, in the File menu, takes your notes back to one of those days, and keeps what you had just before so you can undo it.
+- Export Notes, in the File menu, writes every note to a new folder as one Markdown file per note, plus your attached files and a file called items.json with everything in it, and opens that folder. Any editor can read them.
+- Import Notes…, in the File menu, brings such a folder back in, or turns Markdown and text files from elsewhere into notes. It only adds: the notes you have are not replaced.
+- Open Data Folder, in the File menu, shows where everything is kept: notes.db (your notes), the attachments folder (your files), config.toml (settings), the ui folder (the interface your AI edits) and backups.
+- Start Over…, in the File menu, takes the app back to how it was the first time you opened it. It lists what will be cleared (your notes, the interface your AI built, the saved AI connections) and nothing happens until you confirm. That screen can export your notes first.
 
 Using other AI tools with the app
 

@@ -2,22 +2,27 @@
 //! interface can ever touch them:
 //!
 //! * a rolling daily backup of the database (`<home>/backups/notes-YYYY-MM-DD.db`, the
-//!   newest [`KEEP_BACKUPS`] kept), and
+//!   newest [`KEEP_BACKUPS`] kept), with the attached files they list (`backups/attachments/`,
+//!   see `attachments::back_up`), and
 //! * an export to plain files (`<home>/exports/notes-<time>/`: `items.json` with
 //!   everything, plus one Markdown file per item) that opens in any editor.
 //!
-//! To restore a backup: quit the app, delete `notes.db` (and `notes.db-wal` / `notes.db-shm`
-//! if present) in the data folder, and copy the backup there as `notes.db`.
+//! A backup is put back from File, Restore a Backup… ([`restore`]), which first keeps the notes as
+//! they are (`backups/before-restore-<time>.db`), so that can be undone. A database too damaged to
+//! open is set aside at startup ([`open_notes`]), so the app can still get that far. By hand: quit
+//! the app, delete `notes.db` (and `notes.db-wal` / `notes.db-shm` if present) in the data folder,
+//! and copy the backup there as `notes.db`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use chrono::Local;
+use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Local, NaiveDateTime};
+use serde::Serialize;
 
-use crate::db::{Db, Item};
+use crate::db::{Db, Difference, Item};
 use crate::state::AppState;
 
 /// How many daily backups are kept.
@@ -121,10 +126,153 @@ pub fn start(state: Arc<AppState>) {
             Ok(None) => {}
             Err(e) => tracing::warn!("backup failed: {e:#}"),
         }
+        // After the copy of the database, so what it lists is covered.
+        if let Err(e) = crate::attachments::back_up(&state.db, &state.paths.home) {
+            tracing::warn!("backing up attached files failed: {e:#}");
+        }
         std::thread::sleep(CHECK_EVERY);
     });
     if let Err(e) = spawned {
         tracing::warn!("could not start the backup thread: {e}");
+    }
+}
+
+// ------------------------------------------------------------------ restore
+
+/// How many copies made by restoring are kept.
+pub const KEEP_BEFORE_RESTORE: usize = 10;
+const BEFORE_PREFIX: &str = "before-restore-";
+const BEFORE_STAMP: &str = "%Y-%m-%d-%H%M%S-%3f";
+
+/// `before-restore-YYYY-MM-DD-HHMMSS-mmm.db`: the notes as they were before a restore.
+fn is_before_restore_name(name: &str) -> bool {
+    name.strip_prefix(BEFORE_PREFIX)
+        .and_then(|rest| rest.strip_suffix(BACKUP_EXT))
+        .is_some_and(|stamp| {
+            stamp.len() == 21
+                && stamp
+                    .char_indices()
+                    .all(|(i, c)| if matches!(i, 4 | 7 | 10 | 17) { c == '-' } else { c.is_ascii_digit() })
+        })
+}
+
+/// A copy of the database that can be put back: a daily backup, or one made by restoring.
+pub(crate) fn is_copy_name(name: &str) -> bool {
+    is_backup_name(name) || is_before_restore_name(name)
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()
+}
+
+/// A copy as the Restore screen lists it.
+#[derive(Debug, Serialize)]
+pub struct SavedCopy {
+    pub name: String,
+    /// `2026-12-08`.
+    pub date: String,
+    /// When it was made, if that is known.
+    pub taken_at: Option<String>,
+    pub before_restore: bool,
+    /// What putting it back would change. `None`: it can't be read.
+    pub holds: Option<Difference>,
+}
+
+/// Every copy that can be put back: the daily backups, then those made by restoring, newest first.
+pub fn copies(db: &Db, home: &Path) -> Vec<SavedCopy> {
+    let dir = backups_dir(home);
+    let mut names: Vec<String> = file_names(&dir).into_iter().filter(|n| is_copy_name(n)).collect();
+    names.sort_by_key(|n| (is_before_restore_name(n), std::cmp::Reverse(n.clone())));
+    names.into_iter().map(|name| describe(db, &dir, name)).collect()
+}
+
+fn describe(db: &Db, dir: &Path, name: String) -> SavedCopy {
+    let path = dir.join(&name);
+    let before_restore = is_before_restore_name(&name);
+    let prefix = if before_restore { BEFORE_PREFIX } else { BACKUP_PREFIX };
+    let stamp = &name[prefix.len()..name.len() - BACKUP_EXT.len()];
+    let date = stamp[..10].to_string();
+    let taken_at = if before_restore {
+        NaiveDateTime::parse_from_str(stamp, BEFORE_STAMP).ok().and_then(|t| t.and_local_timezone(Local).earliest())
+    } else {
+        // The file's own time, unless the file was copied here since.
+        std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .map(DateTime::<Local>::from)
+            .filter(|t| t.format("%Y-%m-%d").to_string() == date)
+    };
+    let holds = db.compare_with(&path).map_err(|e| tracing::warn!("reading {name}: {e}")).ok();
+    SavedCopy { name, date, taken_at: taken_at.map(|t| t.to_rfc3339()), before_restore, holds }
+}
+
+/// Put the copy called `name` in place of the notes. The notes as they are now are copied first
+/// (unless there are none), and the name of that copy is returned.
+pub fn restore(db: &Db, home: &Path, name: &str) -> Result<Option<String>> {
+    let dir = backups_dir(home);
+    let source = dir.join(name);
+    if !is_copy_name(name) || !source.is_file() {
+        bail!("that backup is no longer there");
+    }
+    Db::check_copy(&source)?; // before anything else, so a bad one costs nothing
+    // The files the notes have now get their names among the backups, for the copy about to be made.
+    if let Err(e) = crate::attachments::back_up(db, home) {
+        tracing::warn!("backing up attached files failed: {e:#}");
+    }
+    let kept = keep_current(db, &dir).context("keeping a copy of your notes as they are now")?;
+    db.restore_from(&source)?;
+    let mut older: Vec<String> = file_names(&dir).into_iter().filter(|n| is_before_restore_name(n)).collect();
+    older.sort();
+    let excess = older.len().saturating_sub(KEEP_BEFORE_RESTORE);
+    for name in older.into_iter().take(excess) {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    Ok(kept)
+}
+
+fn keep_current(db: &Db, dir: &Path) -> Result<Option<String>> {
+    // A database that can't even be counted may hold anything, so it is copied.
+    if db.holds_nothing().unwrap_or(false) {
+        return Ok(None);
+    }
+    let name = format!("{BEFORE_PREFIX}{}{BACKUP_EXT}", Local::now().format(BEFORE_STAMP));
+    let partial = dir.join(format!("{name}.partial"));
+    let _ = std::fs::remove_file(&partial);
+    if let Err(e) = db.backup_to(&partial) {
+        tracing::warn!("copying the notes failed ({e}); copying the database page by page instead");
+        let _ = std::fs::remove_file(&partial);
+        db.copy_pages_to(&partial)?;
+    }
+    std::fs::rename(&partial, dir.join(&name)).context("saving the copy")?;
+    Ok(Some(name))
+}
+
+/// Open the notes. A database that SQLite says is damaged, which would otherwise stop the app from
+/// starting, is put among the backups as `damaged-<time>.db` and an empty one is started, so that a
+/// backup can be restored. The second value then says so, for the screen.
+pub fn open_notes(home: &Path, db_path: &Path) -> Result<(Db, Option<String>)> {
+    match Db::open(db_path) {
+        Ok(db) => Ok((db, None)),
+        Err(e) if e.is_damage() => {
+            let dir = backups_dir(home);
+            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+            let aside = dir.join(format!("damaged-{}{BACKUP_EXT}", Local::now().format(BEFORE_STAMP)));
+            // The write-ahead log goes with it, or it would be applied to the new database.
+            for end in ["", "-wal", "-shm"] {
+                let beside = |p: &Path| PathBuf::from(format!("{}{end}", p.display()));
+                if beside(db_path).exists() {
+                    std::fs::rename(beside(db_path), beside(&aside)).context("setting the damaged database aside")?;
+                }
+            }
+            tracing::error!("notes.db is damaged ({e}); it was moved to {}", aside.display());
+            let said = format!(
+                "Your notes could not be opened: the database file is damaged. It was kept as {}, and the app has started with an empty one.",
+                aside.display()
+            );
+            Ok((Db::open(db_path)?, Some(said)))
+        }
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -138,22 +286,63 @@ pub struct Exported {
     pub items: usize,
     /// Markdown files written (items with neither a title nor a body are skipped).
     pub markdown: usize,
+    /// Attached files copied into `files/`.
+    pub files: usize,
 }
 
 /// Export everything to a new, timestamped folder under `<home>/exports/`.
 pub fn export_now(db: &Db, home: &Path) -> Result<Exported> {
     let stamp = Local::now().format("%Y-%m-%d-%H%M%S").to_string();
-    export_all(db, &exports_dir(home), &stamp)
+    export_all(db, home, &exports_dir(home), &stamp)
 }
 
-/// Write `items.json` (every item of every kind, archived or not, lossless) and one
-/// Markdown file per item into a new folder `root/notes-<stamp>`.
-pub fn export_all(db: &Db, root: &Path, stamp: &str) -> Result<Exported> {
+/// Copy the notes' attached files into `dir/files/` under readable names, with a list of them in
+/// `dir/attachments.json`. Returns each one's id and its new name.
+fn export_files(db: &Db, home: &Path, dir: &Path) -> Result<Vec<(String, String)>> {
+    let attached = db.attachments_in_notes()?;
+    if attached.is_empty() {
+        return Ok(Vec::new());
+    }
+    let files = dir.join("files");
+    std::fs::create_dir_all(&files).with_context(|| format!("creating {}", files.display()))?;
+    let mut used = HashSet::new();
+    let mut named = Vec::new();
+    let mut list = Vec::new();
+    for a in &attached {
+        let Some(source) = crate::attachments::locate(home, &a.sha256) else {
+            tracing::warn!("export: the file of attachment {} is missing", a.id);
+            continue;
+        };
+        // No spaces, so the name works as it is in a Markdown link.
+        let path = Path::new(&a.name);
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext: String = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext: String = ext.chars().filter(|c| c.is_alphanumeric()).collect();
+        let mut name = unique_name(&mut used, &stem);
+        if !ext.is_empty() {
+            name = format!("{name}.{}", ext.to_lowercase());
+        }
+        std::fs::copy(&source, files.join(&name)).with_context(|| format!("copying {}", a.name))?;
+        list.push(serde_json::json!({
+            "id": a.id, "item_id": a.item_id, "name": a.name, "mime": a.mime, "size": a.size,
+            "file": format!("files/{name}"),
+        }));
+        named.push((a.id.clone(), name));
+    }
+    let json = serde_json::to_string_pretty(&list).context("encoding the list of files")?;
+    std::fs::write(dir.join("attachments.json"), json).context("writing attachments.json")?;
+    Ok(named)
+}
+
+/// Write `items.json` (every item of every kind, archived or not, lossless), one Markdown file per
+/// item and the attached files into a new folder `root/notes-<stamp>`.
+pub fn export_all(db: &Db, home: &Path, root: &Path, stamp: &str) -> Result<Exported> {
     let items = db.all_items()?;
     let dir = fresh_dir(root, &format!("notes-{stamp}"))?;
     let json = serde_json::to_string_pretty(&items).context("encoding the notes")?;
     std::fs::write(dir.join("items.json"), json).context("writing items.json")?;
 
+    let files = export_files(db, home, &dir)?;
     let markdown_dir = dir.join("markdown");
     std::fs::create_dir_all(&markdown_dir)
         .with_context(|| format!("creating {}", markdown_dir.display()))?;
@@ -165,11 +354,17 @@ pub fn export_all(db: &Db, root: &Path, stamp: &str) -> Result<Exported> {
         }
         let name = unique_name(&mut used, &item.title);
         let path = markdown_dir.join(format!("{name}.md"));
-        std::fs::write(&path, markdown_for(item))
+        let mut text = markdown_for(item);
+        for (id, file) in &files {
+            let beside = format!("../files/{file}");
+            text = text.replace(&format!("attachment:{id}"), &beside);
+            text = text.replace(&format!("/{}{id}", crate::attachments::URL_PREFIX), &beside);
+        }
+        std::fs::write(&path, text)
             .with_context(|| format!("writing {}", path.display()))?;
         markdown += 1;
     }
-    Ok(Exported { dir, items: items.len(), markdown })
+    Ok(Exported { dir, items: items.len(), markdown, files: files.len() })
 }
 
 /// Create `root/name`, or `root/name-2`, `-3`… if that exists, so one export never mixes
@@ -188,7 +383,7 @@ fn fresh_dir(root: &Path, name: &str) -> Result<PathBuf> {
 }
 
 /// Names Windows will not accept for a file, whatever its extension.
-const RESERVED: &[&str] = &[
+pub(crate) const RESERVED: &[&str] = &[
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
     "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
@@ -348,6 +543,96 @@ mod tests {
         );
     }
 
+    fn titles(db: &Db) -> Vec<String> {
+        db.all_items().unwrap().into_iter().map(|i| i.title).collect()
+    }
+
+    #[test]
+    fn a_restore_can_be_undone_and_keeps_the_attached_files() {
+        let home = tempfile::tempdir().unwrap();
+        let db = Db::open(&home.path().join("notes.db")).unwrap();
+        let dir = backups_dir(home.path());
+        add(&db, "old note", "");
+        run_if_due(&db, &dir, "2026-11-15", 7).unwrap();
+        let note = add(&db, "newer note", "");
+        let a = crate::attachments::add(&db, home.path(), &note.id, "a.txt", "", b"hello").unwrap();
+        let sha = db.attachment(&a.id).unwrap().unwrap().sha256;
+
+        let listed = copies(&db, home.path());
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].date.as_str(), listed[0].before_restore), ("2026-11-15", false));
+        assert_eq!(listed[0].holds, Some(Difference { notes: 1, gone: 1, back: 0, older: 0 }));
+
+        let kept = restore(&db, home.path(), "notes-2026-11-15.db").unwrap().expect("a copy of what was there");
+        assert_eq!(titles(&db), ["old note"]);
+        let listed = copies(&db, home.path());
+        assert_eq!(listed.len(), 2);
+        assert!(listed[1].before_restore && listed[1].taken_at.is_some(), "{:?}", listed[1]);
+        assert_eq!(listed[1].name, kept);
+        // Only that copy lists the file now, and it is enough to keep it.
+        std::fs::remove_file(home.path().join("attachments").join(&sha)).unwrap();
+        crate::attachments::back_up(&db, home.path()).unwrap();
+
+        restore(&db, home.path(), &kept).unwrap();
+        assert_eq!(titles(&db), ["old note", "newer note"]);
+        assert!(crate::attachments::locate(home.path(), &sha).is_some());
+    }
+
+    #[test]
+    fn only_a_sound_copy_among_the_backups_is_restored() {
+        let home = tempfile::tempdir().unwrap();
+        let db = Db::open(&home.path().join("notes.db")).unwrap();
+        add(&db, "mine", "");
+        let dir = backups_dir(home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes-2026-11-15.db"), "junk".repeat(500)).unwrap();
+        db.backup_to(&dir.join("someone-else.db")).unwrap();
+        for name in ["notes-2026-11-15.db", "notes-2026-11-16.db", "someone-else.db", "../notes.db"] {
+            assert!(restore(&db, home.path(), name).is_err(), "{name}");
+        }
+        assert_eq!(titles(&db), ["mine"]);
+        let listed = copies(&db, home.path());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].holds, None);
+        assert_eq!(file_names(&dir).len(), 2, "nothing was copied for a restore that did not happen");
+    }
+
+    #[test]
+    fn restoring_keeps_only_so_many_copies_and_none_of_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let db = Db::open(&home.path().join("notes.db")).unwrap();
+        let dir = backups_dir(home.path());
+        add(&db, "a note", "");
+        run_if_due(&db, &dir, "2026-11-15", 7).unwrap();
+        for n in 0..KEEP_BEFORE_RESTORE + 3 {
+            std::fs::write(dir.join(format!("before-restore-2020-01-01-000000-{n:03}.db")), "").unwrap();
+        }
+        db.erase_all().unwrap();
+        assert_eq!(restore(&db, home.path(), "notes-2026-11-15.db").unwrap(), None);
+        let made = file_names(&dir).into_iter().filter(|n| is_before_restore_name(n)).count();
+        assert_eq!(made, KEEP_BEFORE_RESTORE);
+    }
+
+    #[test]
+    fn a_damaged_database_is_set_aside_so_the_app_can_start() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("notes.db");
+        let junk = "this is not a database".repeat(500);
+        std::fs::write(&path, &junk).unwrap();
+
+        let (db, said) = open_notes(home.path(), &path).unwrap();
+        assert_eq!(db.count().unwrap(), 0);
+        assert!(said.unwrap().contains("damaged-"));
+        let aside: Vec<String> =
+            file_names(&backups_dir(home.path())).into_iter().filter(|n| n.starts_with("damaged-")).collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read_to_string(backups_dir(home.path()).join(&aside[0])).unwrap(), junk);
+        assert!(copies(&db, home.path()).is_empty(), "it is not offered as a backup");
+
+        drop(db);
+        assert!(open_notes(home.path(), &path).unwrap().1.is_none(), "a good one is just opened");
+    }
+
     #[test]
     fn removing_all_backups_is_complete_and_idempotent() {
         let dir = tempfile::tempdir().unwrap();
@@ -424,7 +709,7 @@ mod tests {
         add(&db, "", ""); // nothing to write as Markdown
 
         let root = dir.path().join("exports");
-        let first = export_all(&db, &root, "2026-11-15-120000").unwrap();
+        let first = export_all(&db, dir.path(), &root, "2026-11-15-120000").unwrap();
         assert_eq!(first.items, 5);
         assert_eq!(first.markdown, 4);
         assert_eq!(first.dir, root.join("notes-2026-11-15-120000"));
@@ -443,7 +728,25 @@ mod tests {
         );
 
         // The same moment again does not overwrite the first export.
-        let second = export_all(&db, &root, "2026-11-15-120000").unwrap();
+        let second = export_all(&db, dir.path(), &root, "2026-11-15-120000").unwrap();
         assert_eq!(second.dir, root.join("notes-2026-11-15-120000-2"));
+    }
+
+    #[test]
+    fn an_export_takes_the_attached_files_and_points_the_markdown_at_them() {
+        let home = tempfile::tempdir().unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let note = add(&db, "Trip", "");
+        let a = crate::attachments::add(&db, home.path(), &note.id, "Sea View.PNG", "", b"png").unwrap();
+        let body = format!("![the sea]({})", a.reference);
+        db.upsert(ItemUpsertInput { id: Some(note.id), body: Some(body), ..Default::default() }).unwrap();
+
+        let out = export_all(&db, home.path(), &home.path().join("exports"), "x").unwrap();
+        assert_eq!(out.files, 1);
+        assert_eq!(std::fs::read(out.dir.join("files/sea-view.png")).unwrap(), b"png");
+        let md = std::fs::read_to_string(out.dir.join("markdown/trip.md")).unwrap();
+        assert!(md.contains("![the sea](../files/sea-view.png)"), "{md}");
+        let list = std::fs::read_to_string(out.dir.join("attachments.json")).unwrap();
+        assert!(list.contains("\"file\": \"files/sea-view.png\""), "{list}");
     }
 }

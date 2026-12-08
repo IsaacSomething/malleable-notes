@@ -1,13 +1,36 @@
 //! The data side of reminders (see `crate::reminders`): which items ask for one, and which
 //! times have been announced.
 
-use rusqlite::params;
+use chrono::Utc;
+use rusqlite::{params, Connection};
 use serde_json::Value;
 
 use super::{Db, DbResult};
 
 /// The field of an item's `meta` that asks for a reminder.
 const REMINDER_FIELD: &str = "remind_at";
+
+/// Record the item's reminder as announced if its time is past: it is not news when a note is
+/// brought in or put back from an earlier copy.
+pub(super) fn quiet_if_past(conn: &Connection, item_id: &str, meta: &Value) -> DbResult<()> {
+    let Some(due) = meta.get(REMINDER_FIELD).and_then(Value::as_str) else { return Ok(()) };
+    if crate::reminders::parse_time(due).is_some_and(|time| time <= Utc::now()) {
+        conn.execute("INSERT OR REPLACE INTO reminders_sent (item_id, due) VALUES (?1, ?2)", params![item_id, due])?;
+    }
+    Ok(())
+}
+
+/// [`quiet_if_past`] for every item there is.
+pub(super) fn quiet_all_past(conn: &Connection) -> DbResult<()> {
+    let mut stmt = conn.prepare("SELECT id, meta FROM items WHERE instr(meta, ?1) > 0")?;
+    let rows = stmt
+        .query_map([format!("\"{REMINDER_FIELD}\"")], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, meta) in rows {
+        quiet_if_past(conn, &id, &serde_json::from_str(&meta).unwrap_or_default())?;
+    }
+    Ok(())
+}
 
 /// An item asking for a reminder that has not been announced.
 #[derive(Debug, Clone)]

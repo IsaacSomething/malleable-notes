@@ -4,11 +4,13 @@
 pub mod acp;
 pub mod ai;
 pub mod appearance;
+pub mod attachments;
 pub mod backup;
 pub mod command_bar;
 pub mod commands;
 pub mod config;
 pub mod db;
+pub mod import;
 pub mod jail;
 pub mod libraries;
 pub mod links;
@@ -37,7 +39,6 @@ use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::config::Config;
-use crate::db::Db;
 use crate::paths::{ui_base_url, Paths};
 use crate::reload::ReloadBus;
 use crate::snapshot::Snapshots;
@@ -68,7 +69,9 @@ pub fn is_ui_url(url: &Url) -> bool {
 /// bundled setup page, but only while the core has asked for setup (so the
 /// mutable UI can never navigate itself onto the setup page).
 pub fn allow_navigation(url: &Url, setup_active: bool) -> bool {
-    is_ui_url(url) || (setup_active && onboarding::is_setup_url(url))
+    // An attached file is something a page shows, never a page itself.
+    (is_ui_url(url) && attachments::requested(url.path()).is_none())
+        || (setup_active && onboarding::is_setup_url(url))
 }
 
 fn bootstrap_script(config: &Config) -> String {
@@ -117,14 +120,20 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
             "file.export" => {
                 let done = backup::export_now(&state.db, &state.paths.home)?;
                 tracing::info!(
-                    "exported {} items ({} Markdown files) to {}",
+                    "exported {} items ({} Markdown files, {} attached files) to {}",
                     done.items,
                     done.markdown,
+                    done.files,
                     done.dir.display()
                 );
                 open_folder(&done.dir); // opening the folder is the confirmation
             }
+            "file.import" => onboarding::open(app, onboarding::Step::Import)?,
+            "file.backups" => onboarding::open(app, onboarding::Step::Backups)?,
             "file.start_over" => onboarding::open(app, onboarding::Step::Reset)?,
+            // Screens of the core: opening one changes nothing, so an interface may ask for it.
+            "file.history" => onboarding::open_note_history(app, None)?,
+            "file.trash" => onboarding::open(app, onboarding::Step::Trash)?,
             "file.quit" => app.exit(0),
             "ui.revert" => {
                 if state.throttle("revert", std::time::Duration::from_millis(400)) {
@@ -172,6 +181,8 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
             other => {
                 if let Some(commit) = other.strip_prefix("ui.restore:") {
                     state.restore(commit)?;
+                } else if let Some(note) = other.strip_prefix("file.history:") {
+                    onboarding::open_note_history(app, Some(note))?;
                 } else if let Some(name) = other.strip_prefix(menu::THEME_PREFIX) {
                     // UI, Theme: the same choice the welcome flow's Appearance step makes.
                     let chosen = appearance::Appearance::parse(name)
@@ -271,11 +282,18 @@ fn try_run() -> anyhow::Result<()> {
             }
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
-        .register_asynchronous_uri_scheme_protocol("ui", move |_ctx, request, responder| {
+        .register_asynchronous_uri_scheme_protocol("ui", move |ctx, request, responder| {
             let root = protocol_root.clone();
             let look = protocol_look.get();
+            let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(protocol::handle(&root, &request, look));
+                // `/_attachments/<id>` is a file of the user's; everything else, the interface's.
+                let attached = attachments::requested(request.uri().path())
+                    .zip(app.try_state::<Arc<AppState>>());
+                responder.respond(match attached {
+                    Some((id, state)) => attachments::serve(&state.db, &state.paths.home, &id, &request),
+                    None => protocol::handle(&root, &request, look),
+                });
             });
         })
         .invoke_handler(tauri::generate_handler![
@@ -284,6 +302,8 @@ fn try_run() -> anyhow::Result<()> {
             commands::items_upsert,
             commands::items_delete,
             commands::items_search,
+            commands::attachment_add,
+            commands::attachments_list,
             commands::ui_revert,
             commands::ui_reload,
             commands::ui_ready,
@@ -295,6 +315,7 @@ fn try_run() -> anyhow::Result<()> {
             commands::ui_history,
             commands::window_control,
             links::link_open,
+            links::attachment_open,
             links::link_pending,
             links::link_answer,
             command_bar::command_bar_hide,            command_bar::command_bar_resize,
@@ -333,23 +354,13 @@ fn try_run() -> anyhow::Result<()> {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
-            let db = Db::open(&paths.db_path).context("opening notes.db")?;
+            // A damaged database is set aside rather than stopping the app (backup.rs).
+            let (db, damaged) = backup::open_notes(&paths.home, &paths.db_path).context("opening notes.db")?;
             let snapshots = Arc::new(Snapshots::open_or_init(&paths.ui_dir)?);
 
             let reload_handle = handle.clone();
             let reload = ReloadBus::new(
-                Arc::new(move || {
-                    // While the setup screen is showing, the window holds a bundled page, not the
-                    // UI: reloading it for a UI file change would only throw away the user's step.
-                    if reload_handle.try_state::<onboarding::SetupMode>().is_some_and(|m| m.is_active()) {
-                        return;
-                    }
-                    if let Some(w) = reload_handle.get_webview("main") {
-                        if let Err(e) = w.reload() {
-                            tracing::warn!("reload failed: {e}");
-                        }
-                    }
-                }),
+                Arc::new(move || onboarding::reload_notes(&reload_handle)),
                 paths.errors_log.clone(),
             );
             let menu_handle = handle.clone();
@@ -394,17 +405,27 @@ fn try_run() -> anyhow::Result<()> {
             app.manage(hub);
             app.manage(look.clone());
             // A settings file that could not be read is said so on screen, before anything else.
-            let problems: Vec<String> =
+            let mut problems: Vec<String> =
                 config_problem.into_iter().chain(ai::secrets_problem(&paths.secrets_path)).collect();
             let intent = onboarding::Intent::new();
             if !problems.is_empty() {
+                // Both at once is rare: the settings screen then also says where the notes are.
+                if let Some(said) = &damaged {
+                    problems.push(format!("{said} Choose File, Restore a Backup to get your notes back."));
+                }
                 tracing::warn!("{}", problems.join(" "));
                 *intent.0.lock().unwrap() = onboarding::Step::Problem;
+            } else if damaged.is_some() {
+                *intent.0.lock().unwrap() = onboarding::Step::Backups;
             }
             // First launch starts on the welcome screen, inside the main window.
-            let setup_mode = onboarding::SetupMode::new(!state.ai.welcome_done() || !problems.is_empty());
+            let setup_mode = onboarding::SetupMode::new(
+                !state.ai.welcome_done() || !problems.is_empty() || damaged.is_some(),
+            );
             app.manage(intent);
             app.manage(onboarding::Problem(std::sync::Mutex::new(problems.join("\n\n"))));
+            app.manage(onboarding::Damaged(std::sync::Mutex::new(damaged)));
+            app.manage(onboarding::HistoryNote::default());
             app.manage(command_bar::PendingPrefill::default());
             app.manage(command_bar::Dock::default());
             app.manage(links::Pending::default());
@@ -517,7 +538,13 @@ mod tests {
         assert!(!allow_navigation(&setup, false), "the UI can't send itself to the setup page");
         let ui = Url::parse("http://ui.localhost/index.html").unwrap();
         assert!(allow_navigation(&ui, false) && allow_navigation(&ui, true));
-        for bad in ["https://example.com/", "http://tauri.localhost/command-bar.html", "http://ipc.localhost/x"] {
+        for bad in [
+            "https://example.com/",
+            "http://tauri.localhost/command-bar.html",
+            "http://ipc.localhost/x",
+            "http://ui.localhost/_attachments/abc",
+            "ui://localhost/%5Fattachments/abc",
+        ] {
             let u = Url::parse(bad).unwrap();
             assert!(!allow_navigation(&u, true), "{bad}");
         }

@@ -131,6 +131,20 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The backups: the copies of the database, and the attached files only they still hold. (A
+/// backup's name for a file that is also attached takes no room of its own: `attachments::back_up`.)
+fn backups_size(home: &Path) -> (u64, u64) {
+    let (mut bytes, mut files) = dir_size(&crate::backup::backups_dir(home), &["attachments"]);
+    let live = crate::attachments::dir(home);
+    for entry in std::fs::read_dir(crate::attachments::backup_dir(home)).into_iter().flatten().flatten() {
+        if !live.join(entry.file_name()).exists() {
+            bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+            files += 1;
+        }
+    }
+    (bytes, files)
+}
+
 /// Add up what the app keeps on disk. Rows with nothing in them are left out.
 pub fn disk(inputs: &DiskInputs<'_>) -> Disk {
     let p = inputs.paths;
@@ -149,7 +163,10 @@ pub fn disk(inputs: &DiskInputs<'_>) -> Disk {
         files_size(&[with_suffix(&p.db_path, "-wal"), with_suffix(&p.db_path, "-shm")]),
         true,
     );
-    add("backups", "Backups", dir_size(&crate::backup::backups_dir(&p.home), &[]), false);
+    let (files, opened) = (crate::attachments::dir(&p.home), crate::attachments::opened_dir(&p.home));
+    let attached = [dir_size(&files, &[]), dir_size(&opened, &[])];
+    add("attachments", "Attached files", (attached[0].0 + attached[1].0, attached[0].1 + attached[1].1), false);
+    add("backups", "Backups", backups_size(&p.home), false);
     add("exports", "Exports", dir_size(&crate::backup::exports_dir(&p.home), &[]), false);
     if let Some(dir) = &inputs.web_view_data {
         add("web_view_data", "Web view data", dir_size(dir, &[]), false);

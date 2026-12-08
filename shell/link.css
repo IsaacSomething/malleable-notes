@@ -13,7 +13,8 @@ h1 { margin: 0; font-size: 16px; font-weight: 650; }
 }
 .note { margin: 0; font-size: 12.5px; color: var(--muted); }
 .note.error { color: var(--bad); }
-.actions { display: flex; justify-content: flex-end; gap: 8px; }
+.address.short { flex: none; } /* a file: one line, not a long address */
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: auto; }
 .actions button {
   min-height: 32px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent;
 }

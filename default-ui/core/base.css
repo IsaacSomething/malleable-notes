@@ -101,3 +101,15 @@ kbd {
   border-radius: 4px;
   border: 1px solid var(--border);
 }
+
+/* core/note-text.js: a text box with pictures in it. */
+.note-text { position: relative; overflow-y: auto; cursor: text; }
+.note-text > div { min-height: 100%; outline: 0; white-space: pre-wrap; overflow-wrap: break-word; }
+.note-text img { max-width: 100%; max-height: 420px; vertical-align: bottom; border-radius: var(--radius-sm); }
+.note-text.empty::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  color: var(--text-muted);
+  opacity: 0.6;
+  pointer-events: none;
+}

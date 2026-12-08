@@ -49,6 +49,8 @@ pub struct AppState {
     outside: OutsideState,
     /// A library the Libraries screen has looked up and is waiting to be told to add.
     pub library_pending: Mutex<Option<crate::libraries::Prepared>>,
+    /// What the Import screen has read and is waiting to be told to add.
+    pub import_pending: Mutex<Option<crate::import::Plan>>,
     request: RequestState,
     throttle: Mutex<HashMap<&'static str, Instant>>,
 }
@@ -113,6 +115,7 @@ impl AppState {
             panel_key: uuid::Uuid::new_v4().simple().to_string(),
             outside: OutsideState::default(),
             library_pending: Mutex::new(None),
+            import_pending: Mutex::new(None),
             request: RequestState::default(),
             throttle: Mutex::new(HashMap::new()),
         }

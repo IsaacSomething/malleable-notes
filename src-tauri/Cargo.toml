@@ -29,7 +29,7 @@ tauri-plugin-single-instance = "2.5"
 tauri-plugin-clipboard-manager = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.42", features = ["bundled"] }
+rusqlite = { version = "0.42", features = ["bundled", "backup"] }
 git2 = { version = "0.21", default-features = false }
 notify = "8.2"
 rmcp = { version = "3.10", features = ["server", "client", "macros", "transport-async-rw", "transport-streamable-http-server"] }
@@ -60,6 +60,9 @@ flate2 = "1"
 tar = { version = "0.4", default-features = false }
 sha2 = "0.10"
 base64 = "0.23"
+# The system's "choose a folder" dialog, for importing notes (import.rs). Used from the core only:
+# Tauri's dialog plugin would also replace `alert` and `confirm` in the interface.
+rfd = { version = "0.17", default-features = false, features = ["gtk3"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # WebKit takes a proxy only from macOS 14. Without it the web views would keep their route to the

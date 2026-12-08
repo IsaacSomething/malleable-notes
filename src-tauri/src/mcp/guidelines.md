@@ -44,6 +44,8 @@ note in the app).
   as a new message.
 - If a data tool says the user has not allowed it yet, or has turned it off, tell them so in
   one sentence and stop; do not try again. They answer in the AI panel.
+- A note may mention attached files, as `![name](attachment:…)`. You can't open them; say so if
+  asked what is in one.
 - `window.notesApi` (below) is for the UI code you write; it is not a tool you can call.
 
 **A change to the app**: everything below.
@@ -147,11 +149,19 @@ notesApi.list(filter?: {
 }): Promise<Item[]>;
 notesApi.get(id: string): Promise<Item | null>;
 notesApi.upsert(item: Partial<Item>): Promise<Item>; // omitted fields keep stored values; meta is replaced whole
-notesApi.remove(id: string): Promise<boolean>;
+notesApi.remove(id: string): Promise<boolean>;        // moves it to the Trash, which only the user can open
+notesApi.showHistory(id?: string): Promise<void>;     // the app's own screen of a note's earlier versions
 notesApi.search(query: string): Promise<Item[]>;      // full-text over title+body, non-archived
+notesApi.attach(itemId: string, file: File | Blob, name?: string): Promise<Attachment>;  // 50 MB at most
+notesApi.attachments(itemId: string): Promise<Attachment[]>;   // those added to that item
+notesApi.openAttachment(idOrRef: string): Promise<void>;       // the app asks, then opens it outside
 notesApi.revert(steps?: number): Promise<unknown>;    // undo UI changes (rarely needed in UI code)
 notesApi.openLink(url: string): Promise<void>;        // a web link not drawn as <a href> (see "Links")
 ```
+
+The app itself keeps deleted notes (File, Trash) and earlier versions of edited ones (File, Note
+History), so don't build a trash or a version history of your own. A "History" button on a note can
+call `showHistory(item.id)`; save the note first, because the app's screen replaces the page.
 
 Rules:
 - Put feature-specific fields in `meta` (`meta.status = 'in_progress'`,
@@ -161,6 +171,24 @@ Rules:
 - Keep `title` and `body` meaningful so data stays usable when the user switches
   views (Kanban, list, calendar). Never repurpose them for other data.
 - Reorder with fractional `position`: new position = midpoint of the neighbours.
+
+## Attached files (pictures, documents, anything)
+The app keeps them; never put file contents into `body` or `meta` (no base64, no `data:` URLs).
+`type Attachment = { id, item_id, name, mime, size, created_at, url, ref }`.
+- Get a `File` from paste (`event.clipboardData.files`), drop (`event.dataTransfer.files`, with
+  `preventDefault` on `dragover` too) or `<input type="file">`. For something the page drew, pass a
+  `Blob` and a name: `canvas.toBlob(b => notesApi.attach(item.id, b, 'sketch.png'))`.
+- Show one with its `url`, which is `/_attachments/<id>`: `<img>`, `<audio>`, `<video>` or `fetch`.
+- In a note's text, refer to it by its `ref`: `![holiday](attachment:<id>)` for a picture,
+  `[report.pdf](attachment:<id>)` for anything else. Keep that form: exports and other views read it,
+  and `attachment:<id>` is not an address an element can load (use `/_attachments/<id>` there).
+- The user expects to see a picture in the note where it is, while writing. A `<textarea>` can't show
+  one: use `core/note-text.js` if the app has it (see `FEATURES.md`), a text box that does, for every
+  box a picture can go in.
+- To let the user open one, draw `<a href="/_attachments/<id>">` or call `notesApi.openAttachment(id)`
+  from their click. The app asks first. Don't add a confirmation of your own.
+- There is nothing to delete: taking the reference out of the text is enough, and the app removes a
+  file only when the user removes its note for good.
 
 ## Links
 Web links work: draw an ordinary `<a href="https://…">` and the app does the rest. On a click it shows

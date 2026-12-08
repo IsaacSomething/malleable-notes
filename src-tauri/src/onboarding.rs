@@ -17,7 +17,6 @@
 //! web view that only ever loads the bundled panel page, so it is recognised by its label
 //! and its address, and it may run only the connection operations ([`PANEL_OPS`]).
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Context, Result};
@@ -85,6 +84,15 @@ pub enum Step {
     Ollama,
     /// Adding, removing and checking code libraries (UI menu, Libraries…). See `libraries.rs`.
     Libraries,
+    /// Deleted notes: restore them or remove them for good (File menu, Trash…).
+    Trash,
+    /// Earlier versions of notes (File menu, Note History…, or an interface's History button).
+    NoteHistory,
+    /// Bringing notes in from an export or from text files (File menu, Import Notes…).
+    Import,
+    /// Putting a backup of the notes back (File menu, Restore a Backup…). The app also opens here
+    /// when it found its database damaged ([`Damaged`]).
+    Backups,
     /// A settings file could not be read, or written: what happened and what to do ([`Problem`]).
     /// The core opens it itself; there is no menu item.
     Problem,
@@ -101,15 +109,35 @@ pub fn show_problem(app: &AppHandle, message: String) -> Result<()> {
     open(app, Step::Problem)
 }
 
+/// What [`Step::Backups`] says about a database found damaged at startup, until a backup is put back.
+#[derive(Default)]
+pub struct Damaged(pub Mutex<Option<String>>);
+
+/// The note the [`Step::NoteHistory`] screen opens on (`None`: the list of notes).
+#[derive(Default)]
+pub struct HistoryNote(pub Mutex<Option<String>>);
+
+/// Show the note history, for one note or for choosing one.
+pub fn open_note_history(app: &AppHandle, id: Option<&str>) -> Result<()> {
+    let note = app.try_state::<HistoryNote>().context("setup state is missing")?;
+    *note.0.lock().unwrap() = id.map(str::to_string);
+    open(app, Step::NoteHistory)
+}
+
 /// How many versions the "All changes" screen lists at most.
 const HISTORY_PAGE: usize = 500;
 
-/// The word the "Reset to the default interface" screen asks to have typed. Any case, and the
-/// core checks it as well as the page, so the typing step cannot be left out by skipping the page.
-const RESET_UI_WORD: &str = "RESET";
+/// The word the "Start over" and "Reset to the default interface" screens ask to have typed. Any
+/// case, and the core checks it as well as the page, so the typing step cannot be left out by
+/// skipping the page.
+const CONFIRM_WORD: &str = "RESET";
 
-fn reset_ui_confirmed(typed: &str) -> bool {
-    typed.trim().eq_ignore_ascii_case(RESET_UI_WORD)
+fn confirmed(typed: &str) -> Result<(), String> {
+    if typed.trim().eq_ignore_ascii_case(CONFIRM_WORD) {
+        Ok(())
+    } else {
+        Err(format!("Type {CONFIRM_WORD} to confirm."))
+    }
 }
 
 /// The step the page should open on (read by the page when it loads).
@@ -124,18 +152,46 @@ impl Intent {
 /// True while the main window is meant to be showing the setup page. Shared
 /// with the navigation guard.
 #[derive(Clone)]
-pub struct SetupMode(Arc<AtomicBool>);
+pub struct SetupMode(Arc<Mutex<bool>>);
 
 impl SetupMode {
     pub fn new(active: bool) -> Self {
-        SetupMode(Arc::new(AtomicBool::new(active)))
+        SetupMode(Arc::new(Mutex::new(active)))
     }
     pub fn is_active(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        *self.0.lock().unwrap()
     }
     pub fn set(&self, active: bool) {
-        self.0.store(active, Ordering::SeqCst);
+        *self.0.lock().unwrap() = active;
     }
+    /// Run `work` only while setup is off, holding back [`set`](Self::set) until it returns.
+    /// `work` must not wait for the main thread, which may be the one waiting in `set`.
+    fn unless_active(&self, work: impl FnOnce()) {
+        let active = self.0.lock().unwrap();
+        if !*active {
+            work();
+        }
+    }
+}
+
+/// Reload the notes page after a change to the interface, unless one of the app's own screens is
+/// showing or on its way. A reload cancels a navigation that has not arrived yet, so one that
+/// lands just after a screen was opened, or just after leaving one, would undo it.
+pub fn reload_notes(app: &AppHandle) {
+    let (Some(mode), Ok(page)) = (app.try_state::<SetupMode>(), main_window(app)) else { return };
+    // The address is that of the page showing, so just after leaving a screen it is still the
+    // screen's. The notes are loading fresh then anyway. (Asked before `unless_active`: the answer
+    // comes from the main thread.)
+    if page.url().is_ok_and(|u| is_setup_url(&u)) {
+        return;
+    }
+    // A screen can't be opened between this check and the reload being sent, so the reload is
+    // ahead of that screen's navigation, which then wins.
+    mode.unless_active(|| {
+        if let Err(e) = page.reload() {
+            tracing::warn!("reload failed: {e}");
+        }
+    });
 }
 
 /// Where the bundled setup page is served from.
@@ -179,11 +235,13 @@ pub fn open(app: &AppHandle, step: Step) -> Result<()> {
         *intent.0.lock().unwrap() = step;
     }
     let mode = app.try_state::<SetupMode>().context("setup state is missing")?;
+    let was_active = mode.is_active();
     mode.set(true);
     let _ = crate::command_bar::hide(app);
     crate::links::dismiss(app); // a question about a link belongs to the page being left
     let main = main_window(app)?;
-    if main.url().is_ok_and(|u| is_setup_url(&u)) {
+    // Just after leaving, the address still says setup although the notes are on their way.
+    if was_active && main.url().is_ok_and(|u| is_setup_url(&u)) {
         // Already there: just switch step.
         app.emit_to("main", "setup:goto", step)?;
     } else {
@@ -263,6 +321,17 @@ struct VersionId {
     id: String,
 }
 
+/// An entry of the Trash or of a note's history, by the number its screen was given.
+#[derive(Debug, Deserialize)]
+struct Key {
+    key: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct NoteId {
+    id: String,
+}
+
 /// The name the user typed for the app (empty goes back to the default).
 #[derive(Debug, Deserialize)]
 struct AppName {
@@ -310,9 +379,10 @@ fn require_idle_ai(state: &AppState) -> Result<(), String> {
     Ok(())
 }
 
-/// What the "Start over" screen asked to be erased.
+/// What the "Start over" screen asked to be erased, and the word the user typed.
 #[derive(Debug, Deserialize)]
 struct StartOver {
+    confirm: String,
     erase_notes: bool,
     reset_ui: bool,
     forget_ai: bool,
@@ -328,6 +398,18 @@ struct NotesMode {
 #[derive(Debug, Deserialize)]
 struct ResetUi {
     confirm: String,
+}
+
+/// The backup the user asked to have put back: a file name from the list it was given.
+#[derive(Debug, Deserialize)]
+struct CopyName {
+    name: String,
+}
+
+/// Which of the Import screen's two buttons was pressed.
+#[derive(Debug, Deserialize)]
+struct ImportPick {
+    files: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -395,11 +477,26 @@ pub async fn setup_call(
             "version": app.package_info().version.to_string(),
             // What the "problem" screen says (empty unless there is one).
             "problem": app.try_state::<Problem>().map(|p| p.0.lock().unwrap().clone()),
+            // The note the history screen was asked for, if it was asked for one.
+            "history_note": app.try_state::<HistoryNote>().and_then(|n| n.0.lock().unwrap().clone()),
+            // What the Restore a Backup screen says if the database was found damaged.
+            "damaged": app.try_state::<Damaged>().and_then(|d| d.0.lock().unwrap().clone()),
         })),
         // What "Start over" would delete, for the confirmation text.
         "reset_info" => out(json!({ "items": state.db.count().map_err(err)? })),
+        // The copy of the notes that screen offers first: the same export as File, Export Notes.
+        // The folder is not opened here, only when asked for.
+        "export_notes" => {
+            let done = state.inner().blocking(|s| crate::backup::export_now(&s.db, &s.paths.home)).await.map_err(err)?;
+            out(json!({ "items": done.items, "folder": done.dir }))
+        }
+        "show_exports" => {
+            crate::open_folder(&crate::backup::exports_dir(&state.paths.home));
+            Ok(Value::Null)
+        }
         "start_over" => {
             let o: StartOver = parse_args(a)?;
+            confirmed(&o.confirm)?;
             // The only irreversible step goes last, so a failure before it
             // leaves the notes alone. The old interface stays in the history.
             if o.reset_ui {
@@ -422,6 +519,7 @@ pub async fn setup_call(
                     .inner()
                     .blocking(|s| {
                         s.db.erase_all()?;
+                        crate::attachments::remove_all(&s.paths.home)?;
                         // The automatic backups hold the same notes: they must not outlive them.
                         crate::backup::remove_all(&s.paths.home)
                     })
@@ -437,11 +535,95 @@ pub async fn setup_call(
         // page is not showing, so it is not reloaded here: leaving this screen loads it fresh.
         "reset_ui" => {
             let r: ResetUi = parse_args(a)?;
-            if !reset_ui_confirmed(&r.confirm) {
-                return Err(format!("Type {RESET_UI_WORD} to confirm."));
-            }
+            confirmed(&r.confirm)?;
             state.inner().blocking(|s| s.reset_to_default()).await.map_err(err)?;
             Ok(Value::Null)
+        }
+        // The Trash and the note history (db/history.rs). Only these screens can bring notes back
+        // or remove them for good; none of it is for the AI panel or the notes page.
+        "trash" => out(state.inner().blocking(|s| Ok(s.db.trash()?)).await.map_err(err)?),
+        "trash_restore" => {
+            let k: Key = parse_args(a)?;
+            let item = state.inner().blocking(move |s| Ok(s.db.restore_from_trash(k.key)?)).await.map_err(err)?;
+            item.ok_or("That note is no longer in the Trash.")?;
+            Ok(Value::Null)
+        }
+        "trash_delete" => {
+            let k: Key = parse_args(a)?;
+            state
+                .inner()
+                .blocking(move |s| {
+                    s.db.remove_from_trash(k.key)?;
+                    crate::attachments::drop_unused(&s.db, &s.paths.home)
+                })
+                .await
+                .map_err(err)?;
+            Ok(Value::Null)
+        }
+        "trash_empty" => {
+            state
+                .inner()
+                .blocking(|s| {
+                    s.db.empty_trash()?;
+                    crate::attachments::drop_unused(&s.db, &s.paths.home)
+                })
+                .await
+                .map_err(err)?;
+            Ok(Value::Null)
+        }
+        "history_notes" => out(state.inner().blocking(|s| Ok(s.db.notes_with_history()?)).await.map_err(err)?),
+        "note_versions" => {
+            let n: NoteId = parse_args(a)?;
+            out(state.inner().blocking(move |s| Ok(s.db.versions(&n.id)?)).await.map_err(err)?)
+        }
+        "note_restore" => {
+            let k: Key = parse_args(a)?;
+            let item = state.inner().blocking(move |s| Ok(s.db.restore_version(k.key)?)).await.map_err(err)?;
+            item.ok_or("That version is no longer there.")?;
+            Ok(Value::Null)
+        }
+        // The "Restore a backup" screen (backup.rs). A restore replaces every note, so it is for
+        // this screen alone; the copy it makes first lets it be undone.
+        "backups" => out(state.inner().blocking(|s| Ok(crate::backup::copies(&s.db, &s.paths.home))).await.map_err(err)?),
+        "backup_restore" => {
+            let c: CopyName = parse_args(a)?;
+            let kept = state
+                .inner()
+                .blocking(move |s| crate::backup::restore(&s.db, &s.paths.home, &c.name))
+                .await
+                .map_err(err)?;
+            if let Some(damaged) = app.try_state::<Damaged>() {
+                *damaged.0.lock().unwrap() = None;
+            }
+            out(json!({ "kept": kept }))
+        }
+        // The "Import notes" screen. The folder or files are chosen in the system's dialog, opened
+        // from here, so a page never names a path. Nothing is added until `import_run`.
+        "import_pick" => {
+            let p: ImportPick = parse_args(a)?;
+            *state.import_pending.lock().unwrap() = None;
+            let Some(picked) = crate::import::pick(&app, &state.paths.home, p.files).await else {
+                return Ok(Value::Null);
+            };
+            let (plan, found) = state
+                .inner()
+                .blocking(move |s| {
+                    let plan = picked.read()?;
+                    let found = crate::import::preview(&s.db, &s.paths.home, &plan)?;
+                    Ok((plan, found))
+                })
+                .await
+                .map_err(err)?;
+            *state.import_pending.lock().unwrap() = Some(plan);
+            out(found)
+        }
+        "import_run" => {
+            let plan = state.import_pending.lock().unwrap().take().ok_or("Choose what to import again.")?;
+            out(state
+                .inner()
+                .blocking(move |s| crate::import::run(&s.db, &s.paths.home, &plan))
+                .await
+                .map_err(err)?)
         }
         // Leave without changing anything (Cancel on the "Start over" screen).
         "close" => {
@@ -688,9 +870,9 @@ mod tests {
         }
         // Not the welcome flow, the look, Start Over, or leaving the screen.
         for op in [
-            "context", "set_appearance", "set_app_name", "history", "restore_version", "reset_info", "start_over", "reset_ui", "close", "finish",
+            "context", "set_appearance", "set_app_name", "history", "restore_version", "reset_info", "export_notes", "show_exports", "start_over", "reset_ui", "close", "finish",
             "http_info", "copy_http", "usage", "libraries", "library_lookup", "library_add", "library_remove",
-            "library_updates", "nope",
+            "library_updates", "import_pick", "import_run", "backups", "backup_restore", "nope",
         ] {
             assert!(!PANEL_OPS.contains(&op), "{op} must stay on the setup page");
             assert!(!caller_allowed(BAR, Some(&panel), true, op), "{op}");
@@ -738,18 +920,19 @@ mod tests {
         assert_eq!(serde_json::to_value(Step::Ollama).unwrap(), json!("ollama"));
         assert_eq!(serde_json::to_value(Step::Libraries).unwrap(), json!("libraries"));
         assert_eq!(serde_json::to_value(Step::Problem).unwrap(), json!("problem"));
+        assert_eq!(serde_json::to_value(Step::Import).unwrap(), json!("import"));
         assert_eq!(serde_json::to_value(Step::ResetUi).unwrap(), json!("resetui"));
     }
 
     #[test]
-    fn resetting_the_interface_needs_the_word_typed() {
+    fn starting_over_and_resetting_need_the_word_typed() {
         // Any case, and stray spaces around it don't matter.
         for ok in ["RESET", "reset", "Reset", "  reset  ", "rEsEt\n"] {
-            assert!(reset_ui_confirmed(ok), "{ok:?}");
+            assert!(confirmed(ok).is_ok(), "{ok:?}");
         }
         // Nothing else will do: not empty, not part of the word, not with more around it.
         for bad in ["", "   ", "res", "resets", "reset it", "re set", "yes", "RESET RESET", "reset\u{200b}"] {
-            assert!(!reset_ui_confirmed(bad), "{bad:?}");
+            assert!(confirmed(bad).is_err(), "{bad:?}");
         }
     }
 
@@ -760,5 +943,23 @@ mod tests {
         assert!(!b.is_active());
         a.set(true);
         assert!(b.is_active());
+    }
+
+    #[test]
+    fn a_screen_waits_for_a_reload_that_is_being_sent() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let mode = SetupMode::new(false);
+        let (opener, (opened_tx, opened)) = (mode.clone(), channel());
+        mode.unless_active(|| {
+            std::thread::spawn(move || {
+                opener.set(true);
+                opened_tx.send(()).unwrap();
+            });
+            assert!(opened.recv_timeout(Duration::from_millis(200)).is_err(), "opened during the reload");
+        });
+        opened.recv_timeout(Duration::from_secs(5)).expect("opens once the reload is sent");
+        mode.unless_active(|| panic!("reloaded while a screen is open"));
     }
 }

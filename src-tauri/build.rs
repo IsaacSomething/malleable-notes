@@ -2,6 +2,8 @@ fn main() {
     // The seed UI is embedded with include_dir!, which cargo does not track.
     println!("cargo:rerun-if-changed=../default-ui");
     println!("cargo:rerun-if-changed=../shell");
+    // The icon is built into the program, and nothing else watches it.
+    println!("cargo:rerun-if-changed=icons");
     // Listing the app's commands in a manifest makes them subject to the
     // capability files, so each window only gets the commands it needs.
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
@@ -11,6 +13,9 @@ fn main() {
             "items_upsert",
             "items_delete",
             "items_search",
+            "attachment_add",
+            "attachments_list",
+            "attachment_open",
             "ui_revert",
             "ui_reload",
             "ui_ready",

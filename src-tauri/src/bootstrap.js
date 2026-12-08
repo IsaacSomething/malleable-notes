@@ -11,12 +11,29 @@
   // Tauri internals are captured lazily, so load order doesn't matter, and
   // kept once found, so page code overwriting the global can't break us.
   let internals = null;
-  const invoke = (cmd, args) => {
+  const invoke = (cmd, args, options) => {
     internals = internals || window.__TAURI_INTERNALS__;
     if (!internals || typeof internals.invoke !== 'function') {
       return Promise.reject(new Error('Tauri IPC is not available'));
     }
-    return internals.invoke(cmd, args);
+    return internals.invoke(cmd, args, options);
+  };
+
+  // `attachment:<id>` (as a note's text has it) or the bare id.
+  const attachmentId = (ref) => String(ref ?? '').replace(/^attachment:/, '');
+  // The most the core takes (attachments.rs); checked here too, before the file is read.
+  const MAX_ATTACHMENT = 50 * 1024 * 1024;
+  const attach = async (itemId, file, name) => {
+    if (!(file instanceof Blob)) throw new TypeError('attach needs a File or a Blob');
+    if (file.size > MAX_ATTACHMENT) throw new Error("a file over 50 MB can't be attached");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return invoke('attachment_add', bytes, {
+      headers: {
+        'x-item-id': String(itemId),
+        'x-name': encodeURIComponent(name || file.name || ''),
+        'x-type': file.type || '',
+      },
+    });
   };
 
   // 1. Data SDK. Frozen and non-writable so generated code can't clobber it.
@@ -24,9 +41,16 @@
     list: (filter = {}) => invoke('items_list', { filter }),
     get: (id) => invoke('items_get', { id }),
     upsert: (item) => invoke('items_upsert', { item }),
+    // Moves the item to the Trash. Only the app's own Trash screen restores or erases it.
     remove: (id) => invoke('items_delete', { id }),
+    // Shows the app's own screen of a note's earlier versions (with no id, of all notes).
+    showHistory: (id) => invoke('menu_action', { id: id ? `file.history:${id}` : 'file.history' }),
     search: (query) => invoke('items_search', { query: String(query ?? '') }),
     revert: (steps = 1) => invoke('ui_revert', { steps }),
+    // Files kept with a note. A page can add and show them, not remove them.
+    attach,
+    attachments: (itemId) => invoke('attachments_list', { itemId: String(itemId) }),
+    openAttachment: (ref) => invoke('attachment_open', { id: attachmentId(ref) }),
     // Not data, but what code needs when a link isn't an <a href>: see 6, below.
     openLink: (url) => invoke('link_open', { url: String(url ?? '') }),
   });
@@ -231,7 +255,7 @@
 
   // 6. Web links. The page can't leave the app, so a click on a link to a web page is handed to
   // the core, which asks the user (on a card of its own) and opens it in their browser. This works
-  // for any <a href="https://…"> an interface draws.
+  // for any <a href="https://…"> an interface draws. A link to an attached file asks the same way.
   const follow = (e) => {
     if (!e.isTrusted || (e.type === 'auxclick' && e.button !== 1)) return;
     const link = e.composedPath().find((n) => n instanceof Element && n.matches('a[href], area[href]'));
@@ -241,6 +265,16 @@
     try {
       url = new URL(link.getAttribute('href'), document.baseURI);
     } catch (_) {
+      return;
+    }
+    // An attached file, by its reference or its address: the app asks, then opens it outside.
+    const attached =
+      url.protocol === 'attachment:'
+        ? url.pathname
+        : url.host === location.host && (/^\/_attachments\/([^/]+)/.exec(url.pathname) || [])[1];
+    if (attached) {
+      e.preventDefault();
+      api.openAttachment(attached).catch((err) => rawWarn(`[malleable] file not opened: ${fmt(err)}`));
       return;
     }
     // Links within the app ("#", a file of the interface) behave as they always did.

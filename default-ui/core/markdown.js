@@ -1,8 +1,7 @@
 // Markdown for showing text: Markdown.render(text) returns DOM nodes.
 //
 // It builds elements and never parses HTML, so nothing in a note can become markup or script.
-// A [link](https://…) or a bare web address becomes a real link: the app asks before it opens one
-// in the browser. Images show as their description (the app loads nothing from outside).
+// Links, bare web addresses, images and attached files are core/markdown-links.js, loaded first.
 //
 // Supported: paragraphs (a single line break is kept), # headings, **bold**, *italic*, ~~struck~~,
 // `code`, fenced code blocks, - and 1. lists (nested by indentation), > quotes, --- rules and
@@ -13,38 +12,6 @@
     if (cls) e.className = cls;
     return e;
   };
-
-  const BARE = /^(?:https?:\/\/|www\.)[^\s<>"`]+/i;
-
-  // The web address `target` points to, or null if it is not one.
-  const webAddress = (target) => {
-    const first = target.trim().split(/\s+/)[0] || ''; // [words](address "title")
-    if (/^https?:\/\//i.test(first)) return first;
-    return /^www\./i.test(first) ? 'https://' + first : null;
-  };
-
-  const anchor = (address) => {
-    const a = el('a');
-    a.href = address;
-    a.title = address;
-    return a;
-  };
-
-  // Where the ) closing the ( at `open` is, allowing for pairs inside the address, or -1.
-  function closingParen(text, open) {
-    for (let at = open, depth = 0; at < text.length; at++) {
-      if (text[at] === '(') depth++;
-      else if (text[at] === ')' && --depth === 0) return at;
-    }
-    return -1;
-  }
-
-  // A bare address without the punctuation of the sentence around it.
-  function trimAddress(found) {
-    let s = found.replace(/[.,;:!?'*_~\]]+$/, '');
-    while (s.endsWith(')') && s.split('(').length < s.split(')').length) s = s.slice(0, -1);
-    return s;
-  }
 
   const ESCAPABLE = /[\\`*_{}[\]()#+\-.!~|>]/;
   const space = (c) => c === undefined || /\s/.test(c);
@@ -103,14 +70,11 @@
         continue;
       }
       // A web address written as it is.
-      const bare = !inLink && !inWord && (c === 'h' || c === 'w' || c === 'H' || c === 'W') && BARE.exec(text.slice(i));
+      const bare = !inLink && !inWord && (c === 'h' || c === 'w' || c === 'H' || c === 'W') && MarkdownLinks.bare(text.slice(i));
       if (bare) {
-        const found = trimAddress(bare[0]);
         flush();
-        const a = anchor(webAddress(found));
-        a.textContent = found;
-        parent.append(a);
-        i += found.length;
+        parent.append(bare.node);
+        i += bare.length;
         continue;
       }
       // **bold**, __bold__, ~~struck~~ (a __ inside a word is just underscores).
@@ -136,26 +100,11 @@
       }
       // [words](address) and ![description](address).
       if (c === '[' || (c === '!' && next === '[')) {
-        const open = c === '!' ? i + 1 : i;
-        const close = text.indexOf(']', open + 1);
-        const end = close !== -1 && text[close + 1] === '(' ? closingParen(text, close + 1) : -1;
-        if (end !== -1) {
+        const link = MarkdownLinks.written(text, i, inLink, inline);
+        if (link) {
           flush();
-          const label = text.slice(open + 1, close);
-          const target = text.slice(close + 2, end);
-          if (c === '!') {
-            const image = el('em');
-            image.textContent = label ? `Image: ${label}` : 'Image';
-            parent.append(image);
-          } else {
-            // Only web addresses are clickable; anything else shows its words.
-            const address = inLink ? null : webAddress(target);
-            const link = address ? anchor(address) : el('span');
-            if (!address) link.title = target.trim();
-            inline(label, link, true);
-            parent.append(link);
-          }
-          i = end + 1;
+          parent.append(link.node);
+          i = link.end;
           continue;
         }
       }

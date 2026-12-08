@@ -1,6 +1,5 @@
-// Notes: the note list (sidebar) and the editor. Persistence goes through
-// window.notesApi (SQLite via the Rust core); transient view state goes
-// through window.uiState so it survives hot reloads. See FEATURES.md.
+// Notes: the note list (sidebar) and the editor. Persistence goes through window.notesApi (SQLite
+// via the Rust core); view state goes through window.uiState so it survives reloads. See FEATURES.md.
 
 Features.register({
   id: 'notes',
@@ -43,21 +42,30 @@ Features.register({
 
       <main class="editor">
         <template x-if="current">
-          <div class="editor-inner">
+          <div class="editor-inner" @paste="onPaste($event)" @dragover="onDragOver($event)" @drop="onDrop($event)">
             <div class="toolbar">
-              <span class="save-state" :class="saveState" x-text="saveLabel"></span>
+              <span class="save-state" :class="attachError ? 'error' : saveState" x-text="attachError || saveLabel"></span>
               <div class="toolbar-actions">
+                <button class="ghost" @mousedown.prevent @click="$refs.picker.click()" title="Add a picture or another file">Attach</button>
+                <input type="file" multiple hidden x-ref="picker" @change="addFiles($event.target.files); $event.target.value = ''">
                 <button class="ghost" @click="togglePreview()" x-text="preview ? 'Edit' : 'Preview'"></button>
+                <button class="ghost" @click="flushSave().then(() => notesApi.showHistory(current.id))">History</button>
                 <button class="ghost" @click="togglePin()" x-text="current.pinned ? 'Unpin' : 'Pin'"></button>
                 <button class="ghost" @click="toggleArchive()" x-text="current.archived ? 'Restore' : 'Archive'"></button>
                 <button class="ghost danger" @click="deleteCurrent()" x-text="confirmDelete ? 'Click again to delete' : 'Delete'"></button>
               </div>
             </div>
             <input class="title-input" placeholder="Untitled" x-model="current.title" @input="scheduleSave()">
-            <textarea class="body-input" id="editor-body" placeholder="Start writing…" x-show="!preview"
-                      x-model="current.body" @input="scheduleSave()" @blur="flushSave()"></textarea>
+            <div class="body-input" id="editor-body" data-placeholder="Start writing…" x-show="!preview"
+                 x-init="NoteText($el)" x-effect="current && $el.show(current.id, current.body)"
+                 @input="current.body = $el.value; scheduleSave()" @focusout="flushSave()"></div>
             <div class="body-preview" id="preview-body" x-show="preview"
                  x-effect="preview && $el.replaceChildren(Markdown.render(current?.body))"></div>
+            <ul class="attached" x-show="!preview && attached().length">
+              <template x-for="file in attached()" :key="file.id">
+                <li><button :title="file.name" @click="openAttached(file.id)" x-text="file.name"></button></li>
+              </template>
+            </ul>
           </div>
         </template>
         <template x-if="!current">
@@ -72,6 +80,8 @@ Features.register({
 
 function notesFeature() {
   return {
+    ...noteAttachments(), // attach.js
+    ...noteFormat(), // format.js
     notes: [],
     results: null,
     query: uiState.get('query', ''),
@@ -262,7 +272,7 @@ function notesFeature() {
         start: el.selectionStart,
         end: el.selectionEnd,
         scroll: el.scrollTop,
-        focused: document.activeElement === el,
+        focused: el.contains(document.activeElement),
       });
     },
 
@@ -275,26 +285,6 @@ function notesFeature() {
         el.focus();
         el.setSelectionRange(caret.start, caret.end);
       }
-    },
-
-    displayTitle(note) {
-      return note.title.trim() || 'Untitled';
-    },
-
-    snippet(note) {
-      return note.body.replace(/\s+/g, ' ').trim().slice(0, 90) || 'No additional text';
-    },
-
-    relativeTime(iso) {
-      if (!iso) return '';
-      const then = new Date(iso);
-      const mins = Math.round((Date.now() - then.getTime()) / 60000);
-      if (mins < 1) return 'just now';
-      if (mins < 60) return `${mins} min ago`;
-      const hours = Math.round(mins / 60);
-      if (hours < 24) return `${hours} h ago`;
-      if (hours < 48) return 'yesterday';
-      return then.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
     },
   };
 }

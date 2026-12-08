@@ -15,7 +15,7 @@ async function card(app: App): Promise<Page> {
 
 async function noteWith(ui: Page, body: string) {
   await ui.getByRole('button', { name: 'New note', exact: true }).click();
-  await ui.locator('.body-input').fill(body);
+  await ui.locator('.body-input > div').fill(body);
   await ui.locator('.toolbar-actions').getByRole('button', { name: 'Preview' }).click();
 }
 

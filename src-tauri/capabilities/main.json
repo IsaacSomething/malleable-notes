@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
-  "description": "The main window: the mutable, AI-written UI gets the data SDK, error reporting and escape-hatch commands. link_open only puts up a question: the user decides, on a card of its own, whether the address is opened (links.rs). setup_call is also granted because the bundled setup page runs in this window, but the command itself refuses unless that page is showing (see onboarding.rs). Events are listen-only: no page in this window sends one (they use commands), and with emit the AI-written UI could fake the AI panel's events.",
+  "description": "The main window: the mutable, AI-written UI gets the data SDK, error reporting and escape-hatch commands. link_open and attachment_open only put up a question: the user decides, on a card of its own, whether the address or file is opened (links.rs). Attached files can be added and listed here, never removed. setup_call is also granted because the bundled setup page runs in this window, but the command itself refuses unless that page is showing (see onboarding.rs). Events are listen-only: no page in this window sends one (they use commands), and with emit the AI-written UI could fake the AI panel's events.",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",
@@ -13,6 +13,9 @@
     "allow-items-upsert",
     "allow-items-delete",
     "allow-items-search",
+    "allow-attachment-add",
+    "allow-attachments-list",
+    "allow-attachment-open",
     "allow-ui-revert",
     "allow-ui-reload",
     "allow-ui-ready",

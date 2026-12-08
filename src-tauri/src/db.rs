@@ -19,6 +19,14 @@ pub use notes::{
 };
 mod reminders;
 pub use reminders::Reminder;
+mod history;
+pub use history::{NoteVersions, NoteWithHistory, Trash};
+mod attachments;
+pub use attachments::Attachment;
+mod import;
+pub use import::{Incoming, ImportCounts};
+mod restore;
+pub use restore::Difference;
 
 pub const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_META_BYTES: usize = 256 * 1024;
@@ -30,9 +38,19 @@ pub enum DbError {
     Invalid(String),
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("the file could not be saved: {0}")]
+    File(std::io::Error),
 }
 
 pub type DbResult<T> = Result<T, DbError>;
+
+impl DbError {
+    /// Whether SQLite says the file itself is bad, not that it is busy, unreadable or full.
+    pub fn is_damage(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        matches!(self, Self::Sqlite(e) if matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)))
+    }
+}
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS items (
@@ -219,6 +237,52 @@ fn valid_ident(s: &str, max: usize) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// The limits on what an item may hold, whichever way it comes in. Returns `meta` as it is stored
+/// (`None`: none was given).
+fn check(input: &ItemUpsertInput) -> DbResult<Option<String>> {
+    if let Some(kind) = &input.kind {
+        if !valid_ident(kind, 32) {
+            return Err(DbError::Invalid(
+                "kind must be 1-32 chars of letters, digits, '-' or '_'".into(),
+            ));
+        }
+    }
+    if let Some(id) = &input.id {
+        if !valid_ident(id, 64) {
+            return Err(DbError::Invalid(
+                "id must be 1-64 chars of letters, digits, '-' or '_'".into(),
+            ));
+        }
+    }
+    if let Some(t) = &input.title {
+        if t.chars().count() > MAX_TITLE_CHARS {
+            return Err(DbError::Invalid(format!("title longer than {MAX_TITLE_CHARS} chars")));
+        }
+    }
+    if let Some(b) = &input.body {
+        if b.len() > MAX_BODY_BYTES {
+            return Err(DbError::Invalid("body larger than 5 MB".into()));
+        }
+    }
+    let meta_text = match &input.meta {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(_)) => {
+            let text = serde_json::to_string(input.meta.as_ref().unwrap()).unwrap();
+            if text.len() > MAX_META_BYTES {
+                return Err(DbError::Invalid("meta larger than 256 KB".into()));
+            }
+            Some(text)
+        }
+        Some(_) => return Err(DbError::Invalid("meta must be a JSON object".into())),
+    };
+    if let Some(p) = input.position {
+        if !p.is_finite() {
+            return Err(DbError::Invalid("position must be a finite number".into()));
+        }
+    }
+    Ok(meta_text)
+}
+
 impl Db {
     pub fn open(path: &Path) -> DbResult<Self> {
         let conn = Connection::open(path)?;
@@ -230,6 +294,15 @@ impl Db {
     }
 
     fn init(conn: Connection, path: Option<PathBuf>) -> DbResult<Self> {
+        Self::prepare(&conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            path,
+        })
+    }
+
+    /// Settings and tables, for a database just opened or just put back from an earlier copy.
+    fn prepare(conn: &Connection) -> DbResult<()> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -245,10 +318,9 @@ impl Db {
             conn.execute_batch("DROP TRIGGER items_au")?;
         }
         conn.execute_batch(SCHEMA)?;
-        Ok(Self {
-            conn: Mutex::new(conn),
-            path,
-        })
+        conn.execute_batch(history::SCHEMA)?;
+        conn.execute_batch(attachments::SCHEMA)?;
+        Ok(())
     }
 
     /// A read-only connection of its own, for work that reads the whole database (backups,
@@ -338,46 +410,7 @@ impl Db {
     }
 
     pub fn upsert(&self, input: ItemUpsertInput) -> DbResult<Item> {
-        if let Some(kind) = &input.kind {
-            if !valid_ident(kind, 32) {
-                return Err(DbError::Invalid(
-                    "kind must be 1-32 chars of letters, digits, '-' or '_'".into(),
-                ));
-            }
-        }
-        if let Some(id) = &input.id {
-            if !valid_ident(id, 64) {
-                return Err(DbError::Invalid(
-                    "id must be 1-64 chars of letters, digits, '-' or '_'".into(),
-                ));
-            }
-        }
-        if let Some(t) = &input.title {
-            if t.chars().count() > MAX_TITLE_CHARS {
-                return Err(DbError::Invalid(format!("title longer than {MAX_TITLE_CHARS} chars")));
-            }
-        }
-        if let Some(b) = &input.body {
-            if b.len() > MAX_BODY_BYTES {
-                return Err(DbError::Invalid("body larger than 5 MB".into()));
-            }
-        }
-        let meta_text = match &input.meta {
-            None | Some(Value::Null) => None,
-            Some(Value::Object(_)) => {
-                let text = serde_json::to_string(input.meta.as_ref().unwrap()).unwrap();
-                if text.len() > MAX_META_BYTES {
-                    return Err(DbError::Invalid("meta larger than 256 KB".into()));
-                }
-                Some(text)
-            }
-            Some(_) => return Err(DbError::Invalid("meta must be a JSON object".into())),
-        };
-        if let Some(p) = input.position {
-            if !p.is_finite() {
-                return Err(DbError::Invalid("position must be a finite number".into()));
-            }
-        }
+        let meta_text = check(&input)?;
 
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -394,15 +427,20 @@ impl Db {
         };
         let id = match existing {
             Some(old) => {
+                let title = input.title.unwrap_or_else(|| old.title.clone());
+                let body = input.body.unwrap_or_else(|| old.body.clone());
+                let meta = meta_text.unwrap_or_else(|| old.meta.to_string());
+                // A copy of what this replaces, if it is worth keeping (see history.rs).
+                history::before_update(&tx, &old, &title, &body, &meta, &ts)?;
                 tx.execute(
                     "UPDATE items SET kind=?2, title=?3, body=?4, meta=?5, position=?6,
                        pinned=?7, archived=?8, updated_at=?9 WHERE id=?1",
                     params![
                         old.id,
                         input.kind.unwrap_or(old.kind),
-                        input.title.unwrap_or(old.title),
-                        input.body.unwrap_or(old.body),
-                        meta_text.unwrap_or_else(|| old.meta.to_string()),
+                        title,
+                        body,
+                        meta,
                         input.position.unwrap_or(old.position),
                         input.pinned.unwrap_or(old.pinned) as i64,
                         input.archived.unwrap_or(old.archived) as i64,
@@ -451,11 +489,6 @@ impl Db {
         Ok(item)
     }
 
-    pub fn delete(&self, id: &str) -> DbResult<bool> {
-        let conn = self.conn();
-        Ok(conn.execute("DELETE FROM items WHERE id = ?1", [id])? > 0)
-    }
-
     /// How many items are stored, of every kind (what "Start over" would erase).
     pub fn count(&self) -> DbResult<u64> {
         let n: i64 = self.conn().query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))?;
@@ -491,14 +524,17 @@ impl Db {
         Ok(())
     }
 
-    /// Permanently delete every item and its search index; returns how many.
-    /// The delete and the index clear commit together or not at all. Afterwards
+    /// Permanently delete every item, its search index, the Trash, the history and the
+    /// record of attached files (the files are `crate::attachments`' to remove); returns how many items. It all commits together or not at all. Afterwards
     /// the file is compacted and the write-ahead log emptied (best effort), so
     /// the old text is not left lying in the database files.
     pub fn erase_all(&self) -> DbResult<u64> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let removed = tx.execute("DELETE FROM items", [])?;
+        tx.execute("DELETE FROM trash", [])?;
+        tx.execute("DELETE FROM item_versions", [])?;
+        tx.execute("DELETE FROM attachments", [])?;
         // The index mirrors an external table; its own delete markers would
         // otherwise keep the old words until a later merge.
         tx.execute("INSERT INTO items_fts(items_fts) VALUES('delete-all')", [])?;

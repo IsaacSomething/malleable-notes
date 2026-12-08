@@ -28,6 +28,8 @@ const state = {
   maxNameChars: 40,
   firstRun: false, // the welcome flow has not been finished
   problem: '', // what the settings problem screen says
+  historyNote: null, // the note the history screen was opened for (null: the list of notes)
+  damaged: '', // what the backups screen says about a database found damaged
 };
 
 // ---------------------------------------------------------------- helpers
@@ -65,8 +67,9 @@ function setStep(step) {
 
 // The step to show for a name sent by the core: the numbered ones, or the
 // separate "Start over", "Reset to the default interface", "About", "All changes", HTTP,
-// "App size and usage", "Ideas to build", "Set up Ollama", "Libraries" and settings problem screens.
-const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'problem'].includes(name) ? name : 'welcome');
+// "App size and usage", "Ideas to build", "Set up Ollama", "Libraries", "Trash", "Note history",
+// "Import notes", "Restore a backup" and settings problem screens.
+const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'trash', 'notehistory', 'import', 'backups', 'problem'].includes(name) ? name : 'welcome');
 
 // Set by a screen that keeps working while it is showing (the usage screen measures every couple of
 // seconds): called when another screen takes its place, so it stops.
@@ -82,7 +85,7 @@ function render() {
   progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
   onLookChange = null;
-  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, problem: problemView }[state.step]();
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, trash: trashView, notehistory: noteHistoryView, import: importView, backups: backupsView, problem: problemView }[state.step]();
   view.replaceChildren(page);
   document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }
@@ -348,33 +351,172 @@ function tryView() {
   return page;
 }
 
+// ---------------------------------------------------------------- guarded actions
+
+// Starting over and resetting the interface are not things to do by accident, so each takes three
+// deliberate steps: type a word, click the button (which then asks to be clicked again), and click
+// it again. The core checks the word as well (onboarding.rs, `confirmed`).
+const CONFIRM_WORD = 'RESET';
+const ARMED_FOR_MS = 5000; // the second click has to come within this long...
+const SETTLE_MS = 700; // ...but not in the same moment: a double-click counts as one click
+
+// `words()` gives the button's `label`, what it reads once clicked (`again`) and while at work
+// (`busy`), and the `warning` shown between the two clicks. `run(typed)` does the thing.
+// Call `disarm()` when what the button would do changes, and `hold(true)` to turn it off for a while.
+function guardedAction(words, run) {
+  const status = h('div');
+  let armedAt = 0; // when the first click came (0: the button has not been clicked)
+  let armedTimer = null;
+  let working = false;
+  let held = false; // something else on the page has to finish first
+
+  const typed = () => input.value.trim().toUpperCase() === CONFIRM_WORD;
+
+  // The button follows what has been done so far.
+  function refresh() {
+    const say = words();
+    go.disabled = working || held || !typed();
+    go.textContent = working ? say.busy : armedAt ? say.again : say.label;
+    go.classList.toggle('armed', !!armedAt && !working);
+  }
+
+  // Back to "not clicked yet": the time ran out, or the word or a choice was changed.
+  function disarm() {
+    clearTimeout(armedTimer);
+    armedAt = 0;
+    status.className = '';
+    status.replaceChildren();
+    refresh();
+  }
+
+  async function onGo() {
+    if (working || held || !typed()) return;
+    if (!armedAt) {
+      armedAt = performance.now();
+      armedTimer = setTimeout(disarm, ARMED_FOR_MS);
+      setStatus(status, 'warn', words().warning);
+      refresh();
+      return;
+    }
+    // Hardly later than the first click (a double-click, or a held key): not a second, deliberate one.
+    if (performance.now() - armedAt < SETTLE_MS) return;
+    working = true;
+    clearTimeout(armedTimer);
+    input.disabled = true;
+    refresh();
+    setStatus(status, 'busy', words().busy);
+    try {
+      await run(input.value);
+    } catch (e) {
+      working = false;
+      armedAt = 0;
+      input.disabled = false;
+      setStatus(status, 'bad', String(e));
+      refresh();
+    }
+  }
+
+  const input = h('input', {
+    type: 'text',
+    id: 'confirm-word',
+    placeholder: CONFIRM_WORD,
+    autocomplete: 'off',
+    spellcheck: 'false',
+    'aria-describedby': 'confirm-word-hint',
+    oninput: disarm,
+    // Enter never does it: at most it moves on to the button.
+    onkeydown: (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (typed()) go.focus();
+    },
+  });
+  const go = btn('', onGo, 'erase');
+  refresh();
+
+  return {
+    input,
+    go,
+    disarm,
+    hold(on) {
+      held = on;
+      refresh();
+    },
+    field: h(
+      'div',
+      { class: 'field' },
+      h('label', { for: 'confirm-word' }, `Type ${CONFIRM_WORD} to confirm`),
+      input,
+      h('div', { class: 'hint', id: 'confirm-word-hint' }, 'Then click the button, and click it once more to confirm.'),
+    ),
+    // Room is kept for the note that appears after the first click, so the button does not move
+    // away from the pointer just before the second click.
+    note: h('div', { class: 'confirm-note' }, status),
+  };
+}
+
 // ---------------------------------------------------------------- start over
 
 function resetView() {
-  const status = h('div');
   const count = h('span', {}, 'everything else stored in the database');
   const option = (checked, title, text) => {
     const box = h('input', { type: 'checkbox', checked });
     return { box, row: h('div', {}, h('label', { class: 'check' }, box, h('span', {}, h('strong', {}, title), h('br'), h('span', { class: 'muted' }, text)))) };
   };
-  const notes = option(true, 'Erase my notes', ['Permanently deletes every note, and ', count, '. There is no undo. The automatic backups of your notes are deleted too; exports you made yourself stay in the data folder.']);
+  const notes = option(true, 'Erase my notes', ['Permanently deletes every note, and ', count, ', along with attached files, the Trash and the note history. There is no undo. The automatic backups of your notes are deleted too; exports you made yourself stay in the data folder.']);
   const ui = option(true, 'Restore the default interface', 'Replaces the interface your AI built with the original design. The current one stays under UI, Restore Version.');
   const ai = option(false, 'Disconnect my AI', 'Removes the saved AI connections and API keys from this computer.');
 
-  const go = btn('', async () => {
-    go.disabled = true;
-    setStatus(status, 'busy', 'Starting over…');
+  // A copy to keep, offered before anything is erased.
+  const exported = h('div', { role: 'status' });
+  const exportButton = btn('Export my notes', async () => {
+    guard.disarm();
+    guard.hold(true); // not while the notes are being copied
+    exportButton.disabled = true;
+    setStatus(exported, 'busy', 'Exporting…');
     try {
-      await call('start_over', { erase_notes: notes.box.checked, reset_ui: ui.box.checked, forget_ai: ai.box.checked });
-      // The core sends us to the welcome screen.
+      const done = await call('export_notes');
+      const show = linkBtn('Open the folder', () => call('show_exports').catch((e) => toast(String(e))));
+      setStatus(exported, 'ok', `Exported ${done.items === 1 ? '1 item' : `${done.items} items`} to ${done.folder}`, show);
     } catch (e) {
-      setStatus(status, 'bad', String(e));
-      go.disabled = false;
+      setStatus(exported, 'bad', `Not exported: ${e}`);
     }
-  }, 'erase');
-  const label = () => (go.textContent = notes.box.checked ? 'Erase and start over' : 'Start over');
-  notes.box.addEventListener('change', label);
-  label();
+    exportButton.disabled = false;
+    guard.hold(false);
+  });
+  notes.row.append(
+    h(
+      'div',
+      { class: 'export' },
+      exportButton,
+      h('div', { class: 'hint' }, 'Saves a copy of your notes and attached files as ordinary files, which starting over leaves alone. File, Import Notes brings them back. The Trash and the note history are not included.'),
+      exported,
+    ),
+  );
+
+  const guard = guardedAction(
+    () => {
+      const what = notes.box.checked ? 'erase and start over' : 'start over';
+      return {
+        label: what[0].toUpperCase() + what.slice(1),
+        again: `Click again to ${what}`,
+        busy: 'Starting over…',
+        warning: `Click the button again within 5 seconds to ${notes.box.checked ? 'erase your notes and start over' : 'start over'}. Nothing has changed yet.`,
+      };
+    },
+    // The core sends us to the welcome screen.
+    async (confirm) => {
+      exportButton.disabled = true;
+      try {
+        await call('start_over', { confirm, erase_notes: notes.box.checked, reset_ui: ui.box.checked, forget_ai: ai.box.checked });
+      } catch (e) {
+        exportButton.disabled = false;
+        throw e;
+      }
+    },
+  );
+  // A changed choice is a different thing to agree to.
+  for (const { box } of [notes, ui, ai]) box.addEventListener('change', guard.disarm);
 
   call('reset_info')
     .then((info) => {
@@ -389,90 +531,29 @@ function resetView() {
     h('p', { class: 'lead' }, 'Take the app back to how it was the first time you opened it. Choose what to clear:'),
     h('div', { class: 'facts' }, notes.row, ui.row, ai.row),
     h('div', { class: 'note' }, 'Either way, the welcome screens show again and the appearance goes back to following your system.'),
-    status,
-    h('div', { class: 'actions' }, linkBtn('Cancel', () => call('close').catch((e) => toast(String(e)))), h('span', { class: 'spacer' }), go),
+    guard.field,
+    guard.note,
+    h('div', { class: 'actions' }, linkBtn('Cancel', () => call('close').catch((e) => toast(String(e)))), h('span', { class: 'spacer' }), guard.go),
   );
 }
 
 // ---------------------------------------------------------------- reset the interface
 
-// "UI, Reset to Default UI…". Replacing the interface is not something to do by accident, so it
-// takes three deliberate steps: type a word, click the button (which then asks to be clicked
-// again), and click it again. The core checks the word as well (onboarding.rs, `reset_ui`).
-const RESET_WORD = 'RESET';
-const ARMED_FOR_MS = 5000; // the second click has to come within this long...
-const SETTLE_MS = 700; // ...but not in the same moment: a double-click counts as one click
-
+// "UI, Reset to Default UI…".
 function resetUiView() {
-  const status = h('div');
-  let armedAt = 0; // when the first click came (0: the button has not been clicked)
-  let armedTimer = null;
-  let working = false;
-
-  const typed = () => input.value.trim().toUpperCase() === RESET_WORD;
-
-  // The button follows what has been done so far.
-  function refresh() {
-    go.disabled = working || !typed();
-    go.textContent = working ? 'Resetting…' : armedAt ? 'Click again to reset the interface' : 'Reset the interface';
-    go.classList.toggle('armed', !!armedAt && !working);
-  }
-
-  // Back to "not clicked yet": the time ran out, or the word was changed.
-  function disarm() {
-    clearTimeout(armedTimer);
-    armedAt = 0;
-    status.className = '';
-    status.replaceChildren();
-    refresh();
-  }
-
-  async function onGo() {
-    if (working || !typed()) return;
-    if (!armedAt) {
-      armedAt = performance.now();
-      armedTimer = setTimeout(disarm, ARMED_FOR_MS);
-      setStatus(status, 'warn', 'Click the button again within 5 seconds to replace the interface. Nothing has changed yet.');
-      refresh();
-      return;
-    }
-    // Hardly later than the first click (a double-click, or a held key): not a second, deliberate one.
-    if (performance.now() - armedAt < SETTLE_MS) return;
-    working = true;
-    clearTimeout(armedTimer);
-    input.disabled = true;
-    refresh();
-    setStatus(status, 'busy', 'Resetting the interface…');
-    try {
-      await call('reset_ui', { confirm: input.value });
+  const guard = guardedAction(
+    () => ({
+      label: 'Reset the interface',
+      again: 'Click again to reset the interface',
+      busy: 'Resetting…',
+      warning: 'Click the button again within 5 seconds to replace the interface. Nothing has changed yet.',
+    }),
+    async (confirm) => {
+      await call('reset_ui', { confirm });
       await call('close'); // back to the notes, which now load the default interface
-    } catch (e) {
-      working = false;
-      armedAt = 0;
-      input.disabled = false;
-      setStatus(status, 'bad', String(e));
-      refresh();
-    }
-  }
-
-  const input = h('input', {
-    type: 'text',
-    id: 'reset-word',
-    placeholder: RESET_WORD,
-    autocomplete: 'off',
-    spellcheck: 'false',
-    'aria-describedby': 'reset-word-hint',
-    oninput: disarm,
-    // Enter never resets anything: at most it moves on to the button.
-    onkeydown: (e) => {
-      if (e.key !== 'Enter') return;
-      e.preventDefault();
-      if (typed()) go.focus();
     },
-  });
-  const go = btn('Reset the interface', onGo, 'erase');
-  refresh();
-  queueMicrotask(() => input.focus()); // the page is attached by the time this runs
+  );
+  queueMicrotask(() => guard.input.focus()); // the page is attached by the time this runs
 
   return h(
     'div',
@@ -485,17 +566,9 @@ function resetUiView() {
       fact('Your notes are not touched', 'Only the interface changes. The notes, and everything else stored in the app, stay as they are.'),
       fact('The interface you have now is kept as a version', 'It stays in the list under UI, Restore Version, so it can be brought back. View All Changes…, at the end of that list, shows every version.'),
     ),
-    h(
-      'div',
-      { class: 'field' },
-      h('label', { for: 'reset-word' }, `Type ${RESET_WORD} to confirm`),
-      input,
-      h('div', { class: 'hint', id: 'reset-word-hint' }, 'Then click the button, and click it once more to confirm.'),
-    ),
-    // Room is kept for the note that appears after the first click, so the button does not move
-    // away from the pointer just before the second click.
-    h('div', { class: 'reset-note' }, status),
-    h('div', { class: 'actions' }, linkBtn('Cancel', () => call('close').catch((e) => toast(String(e)))), h('span', { class: 'spacer' }), go),
+    guard.field,
+    guard.note,
+    h('div', { class: 'actions' }, linkBtn('Cancel', () => call('close').catch((e) => toast(String(e)))), h('span', { class: 'spacer' }), guard.go),
   );
 }
 
@@ -807,7 +880,7 @@ const IDEAS = [
   ['A tier list', 'Rank anything into tiers from S down to D. The items of a note become cards that you drag between the tier rows, and the tiers are kept with the note.'],
   ['Diff and snapshot time machine', 'Show how a single note evolved across Git snapshots. Scrub through its structural changes, from a rough brain dump to a clean outline or an interactive widget.'],
   ['Spaced-repetition deck', 'Highlight key concepts, vocabulary or technical takeaways inside a study note and morph the layout into an interactive flashcard drill. What you missed is tracked in the note’s JSON metadata.'],
-  ['Photos, video and other media', 'Let a note hold more than text: paste or drop in a photo, or embed a video from a link, and have it shown in the note where it was added.'],
+  ['A photo wall and media players', 'Notes can already hold files. Have every picture across your notes laid out as a gallery, play attached recordings and videos in place, or draw on a screenshot and keep the result with the note.'],
   ['Decision matrix and trade-off grid', 'Drop in the raw pros, cons and constraints of a choice, such as comparing hardware specs or project architectures, and let the interface morph into a weighted scoring grid. Sliders test different priorities.'],
   ['Whiteboard scratch pad', 'A freehand canvas for quick sketches and rough diagrams, kept next to your notes and saved with the note it belongs to.'],
   ['Reminders and a focus timer', 'Give a note a date and time and get a desktop notification when it comes, or run a Pomodoro timer that tells you when to take a break. The app can already send the notifications while it is open, and shows the ones you missed the next time you start it.'],
@@ -1166,6 +1239,371 @@ function librariesView() {
   );
 }
 
+// ---------------------------------------------------------------- trash and note history
+
+/** A date and time, in the way this computer writes them. */
+const when = (iso) => {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+};
+
+const oneLine = (text) => text.replace(/\s+/g, ' ').trim().slice(0, 100);
+
+/** A word that removes something for good, so it asks to be clicked twice. */
+function twiceBtn(label, again, action, cls = 'small danger') {
+  let armedAt = 0;
+  let timer = null;
+  const disarm = () => {
+    armedAt = 0;
+    button.textContent = label;
+  };
+  const button = btn(label, () => {
+    if (!armedAt) {
+      armedAt = Date.now();
+      button.textContent = again;
+      timer = setTimeout(disarm, ARMED_FOR_MS);
+      return;
+    }
+    if (Date.now() - armedAt < SETTLE_MS) return; // a double-click counts as one click
+    clearTimeout(timer);
+    disarm();
+    action();
+  }, cls);
+  return button;
+}
+
+const backToNotes = () => btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary');
+
+function trashView() {
+  const status = h('div');
+  const list = h('div', {}, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
+  const footer = h('div', { class: 'actions' });
+
+  async function act(op, args, done) {
+    try {
+      await call(op, args);
+      status.className = '';
+      status.replaceChildren();
+      if (done) toast(done);
+    } catch (e) {
+      setStatus(status, 'bad', String(e));
+    }
+    await load();
+  }
+
+  const row = (entry) =>
+    h(
+      'div',
+      { class: 'panel' },
+      h(
+        'div',
+        { class: 'row' },
+        h(
+          'div',
+          { class: 'grow' },
+          h('div', { class: 'title' }, entry.title.trim() || 'Untitled', entry.kind === 'note' ? null : h('span', { class: 'badge' }, entry.kind)),
+          h('div', { class: 'detail' }, oneLine(entry.preview)),
+          h('div', { class: 'muted small' }, `Deleted ${when(entry.deleted_at)}`),
+        ),
+        btn('Restore', () => act('trash_restore', { key: entry.key }, 'Restored to your notes'), 'small primary'),
+        twiceBtn('Delete forever', 'Click again', () => act('trash_delete', { key: entry.key })),
+      ),
+    );
+
+  async function load() {
+    try {
+      const { entries, total } = await call('trash');
+      list.replaceChildren(
+        ...(entries.length ? entries.map(row) : [h('p', { class: 'muted' }, 'The Trash is empty.')]),
+        ...(total > entries.length ? [h('p', { class: 'hint' }, `Showing the ${entries.length} most recently deleted of ${total}.`)] : []),
+      );
+      footer.replaceChildren(
+        entries.length ? twiceBtn('Empty Trash', 'Click again to delete everything in it', () => act('trash_empty')) : '',
+        h('span', { class: 'spacer' }),
+        backToNotes(),
+      );
+    } catch (e) {
+      list.replaceChildren();
+      setStatus(status, 'bad', `Couldn’t open the Trash: ${e}`);
+      footer.replaceChildren(h('span', { class: 'spacer' }), backToNotes());
+    }
+  }
+  load();
+
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'Trash'),
+    h('p', { class: 'lead' }, 'Deleted notes stay here until you remove them. The interface your AI builds can move notes here, but it can’t empty the Trash.'),
+    status,
+    list,
+    h('div', { class: 'note' }, 'A note you delete forever can still be in the backups, and in the copies a restore makes, until newer ones replace them.'),
+    footer,
+  );
+}
+
+function noteHistoryView() {
+  const status = h('div');
+  const title = h('h1', {}, 'Note history');
+  const lead = h('p', { class: 'lead' });
+  const list = h('div', {}, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
+  const left = h('span');
+
+  const show = (id) => {
+    state.historyNote = id;
+    render();
+  };
+
+  async function restore(key) {
+    try {
+      await call('note_restore', { key });
+      toast('Restored. The text you had is the newest version below.');
+      await loadNote();
+    } catch (e) {
+      setStatus(status, 'bad', String(e));
+    }
+  }
+
+  const version = (v) =>
+    h(
+      'div',
+      { class: 'panel' },
+      h(
+        'div',
+        { class: 'row' },
+        h('div', { class: 'grow' }, h('div', { class: 'title' }, `As it was ${when(v.edited_at)}`)),
+        btn('Restore', () => restore(v.key), 'small primary'),
+      ),
+      h('pre', { class: 'version-text' }, `${v.title.trim() || 'Untitled'}\n\n${v.body}${v.more ? ' …' : ''}`),
+      v.fields ? h('div', { class: 'muted small' }, `Fields: ${v.fields}`) : null,
+    );
+
+  async function loadNote() {
+    const note = await call('note_versions', { id: state.historyNote });
+    title.textContent = note ? note.title.trim() || 'Untitled' : 'Note history';
+    lead.textContent = 'Restoring brings back the title and text as they were. What the note holds now is kept as a version too.';
+    const versions = note?.versions ?? [];
+    list.replaceChildren(
+      ...(versions.length
+        ? versions.map(version)
+        : [h('p', { class: 'muted' }, note ? 'No earlier versions of this note yet.' : 'That note is gone. If you deleted it, look in File, Trash.')]),
+    );
+    left.replaceChildren(linkBtn('All notes', () => show(null)));
+  }
+
+  async function loadList() {
+    lead.textContent = 'The app puts earlier versions of a note aside as you edit it, and before a change that removes much of it.';
+    const notes = await call('history_notes');
+    list.className = 'grid'; // rows the width of the column, as when connecting an AI
+    list.replaceChildren(
+      ...(notes.length
+        ? notes.map((n) =>
+            h(
+              'button',
+              { class: 'tile', type: 'button', onclick: () => show(n.id) },
+              h('span', { class: 'name' }, n.title.trim() || 'Untitled'),
+              h('span', { class: 'sub' }, `${n.versions} ${n.versions === 1 ? 'version' : 'versions'}, last edited ${when(n.updated_at)}`),
+              h('span', { class: 'sub' }, oneLine(n.preview)),
+            ),
+          )
+        : [h('p', { class: 'muted' }, 'No note has an earlier version yet.')]),
+    );
+  }
+
+  (state.historyNote ? loadNote() : loadList()).catch((e) => {
+    list.replaceChildren();
+    setStatus(status, 'bad', `Couldn’t load the history: ${e}`);
+  });
+
+  return h('div', { class: 'page' }, title, lead, status, list, h('div', { class: 'actions' }, left, h('span', { class: 'spacer' }), backToNotes()));
+}
+
+// ---------------------------------------------------------------- import
+
+const several = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+// File menu, Import Notes…: an export of this app, or Markdown and text files. The core opens the
+// system's dialog and reads what was chosen; nothing is added until the button under what it found.
+function importView() {
+  const status = h('div', { role: 'status' });
+  const found = h('div');
+  const footer = h('div', { class: 'actions' });
+  const leaveLink = () => linkBtn('Back to my notes', () => call('close').catch((e) => toast(String(e))));
+  const folder = btn('Choose a folder…', () => choose(false));
+  const files = btn('Choose files…', () => choose(true));
+  const working = (on) => (folder.disabled = files.disabled = on);
+  const clear = () => {
+    status.className = '';
+    status.replaceChildren();
+  };
+
+  const leftOut = (s) =>
+    s.skipped_total
+      ? [
+          h('h2', {}, `${s.skipped_total} left out`),
+          ...s.skipped.map((x) => h('div', { class: 'muted small' }, `${x.name}: ${x.why}`)),
+          s.skipped_total > s.skipped.length ? h('div', { class: 'muted small' }, `and ${s.skipped_total - s.skipped.length} more.`) : '',
+        ]
+      : [];
+
+  function show(s) {
+    const lines = [];
+    if (s.added) lines.push(`${several(s.added, 'note')} to add.`);
+    if (s.beside) lines.push(`${s.beside} of them ${s.beside === 1 ? 'differs from a note' : 'differ from notes'} you have now, and will be added beside ${s.beside === 1 ? 'it' : 'them'}.`);
+    if (s.files) lines.push(`${several(s.files, 'attached file')} to add.`);
+    if (s.already) lines.push(`${several(s.already, 'note')} ${s.already === 1 ? 'is' : 'are'} here already and will be left alone.`);
+    const some = s.added || s.files;
+    if (!some) lines.push(s.already || s.skipped_total ? 'There is nothing to add.' : 'No notes were found there.');
+    const label = s.added ? `Import ${several(s.added, 'note')}` : `Add ${several(s.files, 'file')}`;
+    found.replaceChildren(
+      h('h2', {}, 'What was found'),
+      h('p', { class: 'muted small' }, s.from),
+      ...lines.map((text) => h('p', {}, text)),
+      ...leftOut(s),
+    );
+    footer.replaceChildren(leaveLink(), h('span', { class: 'spacer' }), some ? btn(label, run, 'primary') : '');
+  }
+
+  async function choose(isFiles) {
+    working(true);
+    clear();
+    found.replaceChildren();
+    footer.replaceChildren(h('span', { class: 'spacer' }), leaveLink());
+    try {
+      const s = await call('import_pick', { files: isFiles });
+      if (s) show(s);
+    } catch (e) {
+      setStatus(status, 'bad', String(e));
+    }
+    working(false);
+  }
+
+  async function run() {
+    working(true);
+    footer.replaceChildren();
+    setStatus(status, 'busy', 'Importing…');
+    try {
+      const done = await call('import_run');
+      const files = done.files ? ` and ${several(done.files, 'attached file')}` : '';
+      found.replaceChildren(...leftOut(done));
+      setStatus(status, 'ok', `Added ${several(done.added, 'note')}${files}.`);
+      footer.replaceChildren(h('span', { class: 'spacer' }), backToNotes());
+    } catch (e) {
+      found.replaceChildren();
+      setStatus(status, 'bad', `Not imported: ${e}`);
+      footer.replaceChildren(h('span', { class: 'spacer' }), leaveLink());
+    }
+    working(false);
+  }
+
+  footer.append(h('span', { class: 'spacer' }), leaveLink());
+
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'Import notes'),
+    h('p', { class: 'lead' }, 'Bring notes into the app. The ones you have now are not changed or replaced.'),
+    h(
+      'div',
+      { class: 'facts' },
+      fact('An export from this app', 'Choose the folder that File, Export Notes made, the one with items.json in it. Notes come back with their dates, fields and attached files. The Trash and the note history are not part of an export.'),
+      fact('Markdown or text files', 'Each .md or .txt file becomes a note, including those in folders inside the one you choose. Pictures and other files they link to are not brought in.'),
+    ),
+    h('div', { class: 'inline', style: 'margin-top:28px' }, folder, files),
+    status,
+    found,
+    footer,
+  );
+}
+
+// ---------------------------------------------------------------- restore a backup
+
+const listed = (parts) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]);
+
+/** What a copy holds, and what putting it back would change. */
+function describeCopy(holds) {
+  if (!holds) return 'This copy can’t be read.';
+  const changes = [];
+  if (holds.back) changes.push(`bring back ${several(holds.back, 'note')}`);
+  if (holds.older) changes.push(`put ${several(holds.older, 'note')} back to how ${holds.older === 1 ? 'it was' : 'they were'}`);
+  if (holds.gone) changes.push(`remove ${several(holds.gone, 'note')} that ${holds.gone === 1 ? 'is' : 'are'} not in it`);
+  const count = several(holds.notes, 'note');
+  return changes.length ? `${count}. Restoring it would ${listed(changes)}.` : `${count}, the same as you have now.`;
+}
+
+// File menu, Restore a Backup…: the daily copies of the notes, and the ones made by restoring.
+function backupsView() {
+  const status = h('div', { role: 'status' });
+  const list = h('div', {}, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
+  // A date without a time is read as local, so it is not shown as the day before.
+  const taken = (c) => (c.taken_at ? when(c.taken_at) : new Date(`${c.date}T00:00`).toLocaleDateString(undefined, { dateStyle: 'medium' }));
+
+  async function restore(c) {
+    for (const button of list.querySelectorAll('button')) button.disabled = true;
+    setStatus(status, 'busy', 'Restoring…');
+    try {
+      const { kept } = await call('backup_restore', { name: c.name });
+      state.damaged = '';
+      const undo = kept ? ' What you had just before is under “From before a restore”, if you want it back.' : '';
+      setStatus(status, 'ok', `Restored the copy from ${taken(c)}.${undo}`);
+      damaged.hidden = true;
+    } catch (e) {
+      setStatus(status, 'bad', `Not restored: ${e}`);
+    }
+    await load();
+    status.scrollIntoView({ block: 'nearest' });
+  }
+
+  const row = (c) =>
+    h(
+      'div',
+      { class: 'panel' },
+      h(
+        'div',
+        { class: 'row' },
+        h('div', { class: 'grow' }, h('div', { class: 'title' }, taken(c)), h('div', { class: 'muted small' }, describeCopy(c.holds))),
+        c.holds ? twiceBtn('Restore', 'Click again to restore', () => restore(c), 'small') : null,
+      ),
+    );
+
+  async function load() {
+    try {
+      const copies = await call('backups');
+      const daily = copies.filter((c) => !c.before_restore);
+      const before = copies.filter((c) => c.before_restore);
+      list.replaceChildren(
+        h('h2', {}, 'Daily backups'),
+        ...(daily.length ? daily.map(row) : [h('p', { class: 'muted' }, 'There are none yet. The app makes one a day, once there are notes.')]),
+        ...(before.length ? [h('h2', {}, 'From before a restore'), ...before.map(row)] : []),
+      );
+    } catch (e) {
+      list.replaceChildren();
+      setStatus(status, 'bad', `Couldn’t list the backups: ${e}`);
+    }
+  }
+  load();
+
+  const damaged = h('div', { class: 'note', role: 'alert' }, state.damaged ? `${state.damaged} Restore a backup below to get your notes back.` : '');
+  damaged.hidden = !state.damaged;
+
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'Restore a backup'),
+    h('p', { class: 'lead' }, 'Take your notes back to how they were on an earlier day. The app keeps a copy for each day it was open, the newest seven.'),
+    damaged,
+    h(
+      'div',
+      { class: 'facts' },
+      fact('Everything goes back, not one note', 'Your notes, the Trash and the note history become what the copy holds. For a single note, use File, Trash or File, Note History.'),
+      fact('What you have now is kept first', 'So a restore can be undone from this screen. Your interface and settings are not touched.'),
+    ),
+    status,
+    list,
+    h('div', { class: 'actions' }, h('span', { class: 'spacer' }), backToNotes()),
+  );
+}
+
 // ---------------------------------------------------------------- start
 
 async function init() {
@@ -1174,6 +1612,8 @@ async function init() {
     state.step = stepFrom(ctx.step);
     state.firstRun = !!ctx.first_run;
     state.problem = ctx.problem || '';
+    state.historyNote = ctx.history_note || null;
+    state.damaged = ctx.damaged || '';
     state.version = ctx.version || '';
     // Opened again from the menu: paint in the look the user already chose.
     state.appearance = ctx.appearance || 'system';
@@ -1197,6 +1637,8 @@ listen('setup:goto', async (e) => {
     state.appearance = ctx.appearance || 'system';
     state.firstRun = !!ctx.first_run;
     state.problem = ctx.problem || '';
+    state.historyNote = ctx.history_note || null;
+    state.damaged = ctx.damaged || '';
     state.version = ctx.version || state.version;
     applyAppearance(state.appearance);
     applyName(ctx);

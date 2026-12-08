@@ -23,7 +23,7 @@ test.describe('Notes', () => {
   test('a new note is saved as you type and is still there after a reload', async ({ app, ui }) => {
     await ui.getByRole('button', { name: 'New note', exact: true }).click();
     await ui.locator('.title-input').fill('Shopping list');
-    await ui.locator('.body-input').fill('milk eggs bread');
+    await ui.locator('.body-input > div').fill('milk eggs bread');
     // The list shows what was saved, so these only pass once the save went through.
     await expect(ui.locator('.note-row .row-title')).toHaveText(['Shopping list']);
     await expect(ui.locator('.note-row .row-snippet')).toContainText('milk eggs bread');
@@ -33,7 +33,7 @@ test.describe('Notes', () => {
 
     await app.reloadUi();
     await expect(ui.locator('.note-row .row-title')).toHaveText(['Shopping list']);
-    await expect(ui.locator('.body-input')).toHaveValue('milk eggs bread');
+    await expect(ui.locator('.body-input')).toHaveJSProperty('value', 'milk eggs bread');
   });
 
   test('Ctrl+N starts a new note with the title ready to type', async ({ ui }) => {

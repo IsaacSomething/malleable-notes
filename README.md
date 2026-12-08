@@ -10,6 +10,11 @@ Your notes are stored on your own computer. There is no account.
 ## What you can do
 
 - **Write notes.** Search, pin and archive them. They save by themselves.
+- **Add pictures and files.** Paste them into a note, drop them on it or press **Attach** (up to 50 MB
+  each). Pictures show where you put them; double-click one to open it. Other files are listed under
+  the note. If you changed the app before this was added, ask your AI to add attachments.
+- **Get things back.** Deleted notes go to the Trash, and earlier versions of a note are kept. See
+  **File → Trash…** and **File → Note History…**
 - **Add links.** Write `[words](https://example.com)` or paste an address, then press **Preview** to
   click it. The app shows you the address and asks before your web browser opens it. If you changed
   the app before links were added, ask your AI to add a Markdown preview.
@@ -88,9 +93,21 @@ None of these touch your notes.
 **Where things are.** Everything is in a folder called `.malleable-notes` in your home folder
 (**File → Open Data Folder**).
 
-**Backups.** The app keeps a daily copy of your notes and holds on to the last seven. They sit on the
-same computer, so for a copy to keep elsewhere use **File → Export Notes**, which writes ordinary
-text files.
+**Trash and history.** Deleting a note moves it to the Trash, where it stays until you empty it.
+While you edit, and before a change that removes much of a note, the app keeps the earlier version.
+The screens your AI builds can't empty the Trash or erase that history.
+
+**Attached files** are kept in the `attachments` folder there. Taking one out of a note leaves it on
+disk; it is removed once you remove the note for good.
+
+**Backups.** The app keeps a daily copy of your notes, with their attached files, and holds on to the
+last seven. **File → Restore a Backup…** takes your notes back to how one of them has them, and keeps
+what you had just before, so you can change your mind. Backups sit on the same computer, so for a copy
+to keep elsewhere use **File → Export Notes**, which writes ordinary text files and your attachments.
+
+**Import.** **File → Import Notes…** brings back an export, with its dates and attached files, or
+turns Markdown and text files from elsewhere into notes (without the pictures they link to). It shows
+what it found before adding anything, and never replaces a note you already have.
 
 **What the AI sees.** Your requests and the app's own files go to the AI you connected. The text of
 your notes goes to it when it reads them to answer you. By default, an AI on your computer can do

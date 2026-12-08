@@ -138,15 +138,11 @@
   letter-spacing: -0.02em;
   padding: 18px 0 6px;
 }
-.title-input::placeholder, .body-input::placeholder { color: var(--text-muted); opacity: 0.6; }
+.title-input::placeholder { color: var(--text-muted); opacity: 0.6; }
 
 .body-input {
   flex: 1;
   min-height: 0;
-  resize: none;
-  border: 0;
-  outline: 0;
-  background: transparent;
   font-family: var(--font-text);
   font-size: 16px;
   line-height: 1.75;
@@ -181,6 +177,30 @@
 .body-preview hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
 .body-preview table { border-collapse: collapse; font-size: 14px; }
 .body-preview :is(th, td) { padding: 4px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
+.body-preview img { max-width: 100%; max-height: 420px; border-radius: var(--radius-sm); }
+
+/* Attached files other than pictures, by name, under the text box. */
+.attached {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 30%;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--border);
+}
+.attached button {
+  display: block;
+  padding: 6px 10px;
+  font-size: 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+.attached button:hover { border-color: var(--text-muted); }
 
 .empty-state {
   margin: auto;

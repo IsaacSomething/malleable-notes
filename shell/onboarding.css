@@ -49,7 +49,7 @@ p { margin: 0; }
 .btn.erase { background: var(--bad); border-color: var(--bad); color: var(--bg); }
 .btn.erase:hover:not(:disabled) { background: var(--bad); opacity: 0.86; }
 /* The reset screen: space for two lines of its note (message after the first click, or an error). */
-.reset-note { min-height: 62px; }
+.confirm-note { min-height: 62px; }
 /* Clicked once already and waiting for the second click (the reset screen): a ring round the button. */
 .btn.erase.armed { box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 35%, transparent); }
 .btn:disabled { opacity: 0.45; cursor: default; }
@@ -63,6 +63,9 @@ p { margin: 0; }
 .facts > div:last-child { border-bottom: 1px solid var(--line); }
 .facts p { color: var(--muted); }
 .facts .check { margin: 0; }
+/* Start over: the export, in line with the text of the choice it belongs to. */
+.export { margin: 14px 0 0 23px; }
+.export .status { margin-top: 10px; flex-wrap: wrap; overflow-wrap: anywhere; }
 
 /* Lists of rows: example requests, providers, things found on this computer. All
    flush with the text column. */
@@ -133,6 +136,10 @@ details[open] summary { margin-bottom: 4px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .note { margin: 22px 0; padding: 1px 0 1px 16px; border-left: 2px solid var(--line-strong); color: var(--muted); font-size: 13.5px; }
 .toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 9px 18px; border-radius: 3px; font-size: 13px; animation: rise 0.18s ease-out; }
+
+/* Note history: each version's text, scrolling inside its own box when long. */
+.version-text { margin: 10px 0 0; padding: 0 0 0 16px; max-height: 190px; overflow: auto; border-left: 2px solid var(--line-strong); font: inherit; font-size: 13.5px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.tile > .sub { overflow: hidden; text-overflow: ellipsis; }
 
 /* Step 3: the three bases, each drawn as a small preview of itself. */
 .choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin: 6px 0 0; }
