@@ -38,12 +38,16 @@ agent such as Claude Code, Gemini CLI or Codex.
   request had already changed the app, the panel asks whether to keep the change or revert to the
   version before it. It is a second web view inside the main window that loads the bundled
   shell page, so a broken AI-written UI can't break it and the UI's own code never gets its commands.
-  **A restyle reaches the panel as values only** (`src/panel_theme.rs`): the notes page reports its colour
-  tokens and `--font-sans` (`bootstrap.js`), the core keeps only readable ones (text on background 4.5:1, or
-  the app's own look stays; other colours 3:1, or a plain one is used; no symbol fonts) and sets them as
-  variables on the panel. No CSS crosses. The cards that ask the user something (`.app-look`: permission,
-  reading notes, a change from outside, setup, revert after Stop) keep the app's own look. Don't let a theme
-  reach those, and don't load the interface's stylesheets into the panel.
+  **A restyle reaches the panel and the app's own screens as values only** (`src/panel_theme.rs`): the notes
+  page reports its colour tokens and `--font-sans` (`bootstrap.js`), the core keeps only readable ones (text on
+  background 4.5:1, or the app's own look stays; other colours 3:1, or a plain one is used; no symbol fonts;
+  the default UI's stock font is left to the base look) and they are set as variables on the panel and on the
+  setup page (`context`, then the `setup:theme` event). No CSS crosses. What asks the user to agree to something
+  (`.app-look`: the panel's cards for permission, reading notes, a change from outside, setup and revert after
+  Stop; on the screens, the word to type and the button of Start Over and Reset to Default UI, and the card that
+  adds a library) keeps the app's own look. Don't let a theme reach those, and don't load the interface's
+  stylesheets into these pages. The link card and the recovery page are not themed. A screen opened before the
+  notes page has loaded, or after the base look was changed on a screen, has the app's own look.
   The core tells the UI page how many pixels the panel covers (`--mn-dock`) and the page keeps a left
   margin of that size on `<body>`; layouts anchored with `position: fixed; left: 0` or `100vw` don't get it.
   The panel slides in from the left edge and out again (about 0.2 s); the core moves it and updates
@@ -338,7 +342,7 @@ src-tauri/            Rust core
   src/mcp/            MCP tools + guidelines, local socket and HTTP transports
   src/ai/             provider settings, setup probes (probe.rs), built-in API agent (chat.rs)
   src/command_bar.rs  the docked AI panel (a second web view in the main window) + its agent commands
-  src/panel_theme.rs  the interface's colours and font on the AI panel, readable ones only
+  src/panel_theme.rs  the interface's colours and font on the AI panel and the app's screens, readable ones only
   src/acp/            agent hub behind the AI panel + the ACP client for CLI agents
   src/onboarding.rs   the welcome/setup screen: navigation + the single gated `setup_call` command
   src/welcome_note.rs the overview note added when the first-run flow ends (text: welcome_note.txt)

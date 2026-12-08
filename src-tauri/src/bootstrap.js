@@ -253,9 +253,10 @@
   confirmDock();
   window.addEventListener('DOMContentLoaded', confirmDock);
 
-  // 5c. The AI panel takes the interface's colours and font. It is the app's own page, so the
-  // theme's values are read here and handed to the core, which keeps only what stays readable
-  // (panel_theme.rs). Only the notes page does this: the app's own screens share this web view.
+  // 5c. The AI panel and the app's own screens take the interface's colours and font. They are
+  // the app's own pages, so the theme's values are read here and handed to the core, which keeps
+  // only what stays readable (panel_theme.rs). Only the notes page does this: those screens share
+  // this web view.
   const THEME_COLOURS = {
     bg: '--bg-primary',
     surface: '--bg-surface',

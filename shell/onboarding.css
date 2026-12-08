@@ -1,4 +1,5 @@
-/* Setup pages. Colours and type come from appearance.css. Typographic on
+/* Setup pages. Colours and type come from appearance.css, or from the interface's theme where
+   the page sets it on <html> (panel_theme.rs). Typographic on
    purpose: big plain headings, small mono labels, hairlines and space. Almost
    no boxes: actions are underlined words, and the one solid button is the step's
    main action. */
@@ -43,8 +44,8 @@ p { margin: 0; }
 .btn.small.danger:hover:not(:disabled) { color: var(--bad); }
 .btn { border: 1px solid var(--line-strong); background: transparent; border-radius: 3px; padding: 9px 22px; font-weight: 500; }
 .btn:hover:not(:disabled) { background: var(--hover); }
-.btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
-.btn.primary:hover:not(:disabled) { background: var(--text); opacity: 0.86; }
+.btn.primary { background: var(--send, var(--text)); color: var(--on-send, var(--bg)); border-color: var(--send, var(--text)); }
+.btn.primary:hover:not(:disabled) { background: var(--send, var(--text)); opacity: 0.86; }
 /* A small primary action inside a row stays a word, just a stronger one. */
 .btn.small.primary, .btn.small.primary:hover:not(:disabled) { background: none; border: 0; color: var(--text); font-weight: 600; text-decoration-color: var(--text); opacity: 1; }
 .btn.erase { background: var(--bad); border-color: var(--bad); color: var(--bg); }
@@ -54,8 +55,14 @@ p { margin: 0; }
 /* Clicked once already and waiting for the second click (the reset screen): a ring round the button. */
 .btn.erase.armed { box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 35%, transparent); }
 .btn:disabled { opacity: 0.45; cursor: default; }
-/* The step's buttons stay in view however long the page is. */
-.actions { position: sticky; bottom: 0; background: linear-gradient(to top, var(--bg) 70%, transparent); display: flex; align-items: center; justify-content: flex-end; gap: 18px; margin-top: 40px; padding: 40px 0 28px; }
+/* What asks the user to agree to something (.app-look). The margins give it room around its text
+   when it stands out from a themed page, and leave the text in line with the column. */
+.ask.app-look { margin-inline: -20px; padding-inline: 20px; border-radius: var(--radius); } /* two classes: beats .panel */
+div.ask:not(.panel) { margin-top: 12px; padding-block: 1px; }
+div.ask:not(.panel) > .field { margin-block: 14px; }
+/* The step's buttons stay in view however long the page is. The bar is as wide as `.ask`, which
+   scrolls under it. */
+.actions { position: sticky; bottom: 0; background: linear-gradient(to top, var(--bg) 70%, transparent); display: flex; align-items: center; justify-content: flex-end; gap: 18px; margin: 40px -20px 0; padding: 40px 20px 28px; }
 .actions .spacer { flex: 1; }
 .back { margin-bottom: 26px; }
 

@@ -6,8 +6,8 @@
    Dark is #2b2b2b on purpose: that is the grey the native menu bar paints in
    dark mode, so the bar and the page read as one surface.
    default-ui/core/theme.css uses the same palette under its own names. */
-/* .app-look is a part of the AI panel that keeps this look whatever theme the panel has taken
-   from the interface (src-tauri/src/panel_theme.rs): the cards that ask the user something. */
+/* .app-look is a part of the AI panel or of a setup page that keeps this look whatever theme the
+   page has taken from the interface (src-tauri/src/panel_theme.rs): what asks the user something. */
 :root, .app-look {
   color-scheme: light dark;
   --bg: light-dark(#ffffff, #2b2b2b);
@@ -40,6 +40,8 @@
   --bad: #a8402f;
   --font: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
 }
+
+.app-look { --send: initial; --on-send: initial; background: var(--bg); color: var(--text); font-family: var(--font); }
 
 * { box-sizing: border-box; }
 html, body {

@@ -136,6 +136,17 @@ new MutationObserver(() => {
 /** The look actually showing: what was chosen, or what the system gives. */
 const effectiveAppearance = () => (state.appearance === 'system' ? (systemDark.matches ? 'dark' : 'light') : state.appearance);
 
+// The interface's colours and font, as on the AI panel. The core keeps only what can be read
+// (panel_theme.rs); each variable comes with its value, or empty for the app's own.
+function applyTheme(vars) {
+  const style = document.documentElement.style;
+  for (const [name, value] of vars || []) {
+    if (value) style.setProperty(name, value);
+    else style.removeProperty(name);
+  }
+}
+listen('setup:theme', (e) => applyTheme(e.payload));
+
 // ---------------------------------------------------------------- 1. welcome
 
 function fact(title, text) {
@@ -440,7 +451,8 @@ function guardedAction(words, run) {
       if (typed()) go.focus();
     },
   });
-  const go = btn('', onGo, 'erase');
+  // This and the word to type keep the app's own look, whatever theme the page has taken.
+  const go = btn('', onGo, 'erase app-look');
   refresh();
 
   return {
@@ -451,16 +463,20 @@ function guardedAction(words, run) {
       held = on;
       refresh();
     },
-    field: h(
+    ask: h(
       'div',
-      { class: 'field' },
-      h('label', { for: 'confirm-word' }, `Type ${CONFIRM_WORD} to confirm`),
-      input,
-      h('div', { class: 'hint', id: 'confirm-word-hint' }, 'Then click the button, and click it once more to confirm.'),
+      { class: 'ask app-look' },
+      h(
+        'div',
+        { class: 'field' },
+        h('label', { for: 'confirm-word' }, `Type ${CONFIRM_WORD} to confirm`),
+        input,
+        h('div', { class: 'hint', id: 'confirm-word-hint' }, 'Then click the button, and click it once more to confirm.'),
+      ),
+      // Room is kept for the note that appears after the first click, so the button does not move
+      // away from the pointer just before the second click.
+      h('div', { class: 'confirm-note' }, status),
     ),
-    // Room is kept for the note that appears after the first click, so the button does not move
-    // away from the pointer just before the second click.
-    note: h('div', { class: 'confirm-note' }, status),
   };
 }
 
@@ -573,8 +589,7 @@ function resetView() {
     h('p', { class: 'lead' }, 'Take the app back to how it was the first time you opened it. Choose what to clear:'),
     h('div', { class: 'facts' }, notes.row, ui.row, ai.row),
     h('div', { class: 'note' }, 'Either way, the welcome screens show again and the appearance goes back to following your system.'),
-    guard.field,
-    guard.note,
+    guard.ask,
     h('div', { class: 'actions' }, linkBtn('Cancel', () => call('close').catch((e) => toast(String(e)))), h('span', { class: 'spacer' }), guard.go),
   );
 }
@@ -608,8 +623,7 @@ function resetUiView() {
       fact('Your notes are not touched', 'Only the interface changes. The notes, and everything else stored in the app, stay as they are.'),
       fact('The interface you have now is kept as a version', 'It stays in the list under UI, Restore Version, so it can be brought back. View All Changes, at the end of that list, shows every version.'),
     ),
-    guard.field,
-    guard.note,
+    guard.ask,
     h('div', { class: 'actions' }, linkBtn('Cancel', () => call('close').catch((e) => toast(String(e)))), h('span', { class: 'spacer' }), guard.go),
   );
 }
@@ -1140,7 +1154,8 @@ function librariesView() {
     const add = btn(info.installed ? `Change to ${info.version}` : `Add ${info.name} ${info.version}`, () => addIt(info, add), 'primary');
     return h(
       'div',
-      { class: 'panel found' },
+      // It asks the user to let a stranger's code in, so it keeps the app's own look.
+      { class: 'panel found ask app-look' },
       h('h3', {}, `${info.name} ${info.version}`),
       info.description ? h('p', {}, info.description) : null,
       h('p', { class: 'hint' }, facts),
@@ -1649,6 +1664,7 @@ async function init() {
     // Opened again from the menu: paint in the look the user already chose.
     state.appearance = ctx.appearance || 'system';
     applyAppearance(state.appearance);
+    applyTheme(ctx.theme);
     applyName(ctx);
     await connectAi.load();
   } catch (e) {
@@ -1673,6 +1689,7 @@ listen('setup:goto', async (e) => {
     state.problemHeading = ctx.problem_heading || '';
     state.version = ctx.version || state.version;
     applyAppearance(state.appearance);
+    applyTheme(ctx.theme);
     applyName(ctx);
   }
   setStep(stepFrom(e.payload));

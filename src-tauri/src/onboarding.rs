@@ -517,6 +517,8 @@ pub async fn setup_call(
             // The page paints itself in this look from its first frame, so
             // reopening setup from the menu keeps the user's choice.
             "appearance": state.ai.appearance(),
+            // And in the interface's colours and font, where it has readable ones of its own.
+            "theme": crate::panel_theme::vars(&app),
             // What the app is called now, what it is called without a name of the user's
             // own, and the user's own (empty while there is none: the name step shows it
             // in its text field).

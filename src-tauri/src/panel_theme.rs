@@ -1,18 +1,18 @@
-//! The AI panel takes the interface's colours and font, so a restyle reaches it too.
+//! The app's own pages, the AI panel and the setup screens, take the interface's colours and
+//! font, so a restyle reaches them too.
 //!
-//! The panel is the app's own page (see `command_bar.rs`), and the interface's CSS never
-//! reaches it. Instead the notes page reports a few values of its theme (`bootstrap.js`),
-//! this keeps only those that leave the panel readable, and sets them on the panel as CSS
-//! variables. Nothing else crosses: no selectors, no layout, no words. The cards that ask
-//! the user something keep the app's own look whatever the theme (`.app-look` in
-//! `shell/appearance.css`). The interface is AI-written, so everything it reports is
-//! checked here, not there.
+//! The interface's CSS never reaches them. Instead the notes page reports a few values of its
+//! theme (`bootstrap.js`), this keeps only those that leave a page readable, and they are set
+//! on those pages as CSS variables. Nothing else crosses: no selectors, no layout, no words.
+//! What asks the user to agree to something keeps the app's own look whatever the theme
+//! (`.app-look` in `shell/appearance.css`). The interface is AI-written, so everything it
+//! reports is checked here, not there.
 
 use std::sync::Mutex;
 
 use serde::Deserialize;
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, Webview};
+use tauri::{AppHandle, Emitter, Manager, Webview};
 
 type Rgb = [u8; 3];
 
@@ -21,8 +21,16 @@ type Rgb = [u8; 3];
 const TEXT_CONTRAST: f64 = 4.5;
 const OTHER_CONTRAST: f64 = 3.0;
 
-/// The variables of the panel's page a theme may set. Every one is set or cleared each time.
-const VARS: [&str; 14] = [
+/// The app's own warning colour on a light and on a dark page (`shell/appearance.css`).
+const WARN_ON_LIGHT: Rgb = [154, 103, 0];
+const WARN_ON_DARK: Rgb = [224, 176, 79];
+
+/// The font the default interface comes with. It is not a restyle, so a page keeps the font of
+/// its base look (a serif, in Reading).
+const STOCK_FONT: &str = r#"system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif"#;
+
+/// The variables a theme may set on a page. Every one is set or cleared each time.
+const VARS: [&str; 15] = [
     "color-scheme",
     "--bg",
     "--raised",
@@ -35,6 +43,7 @@ const VARS: [&str; 14] = [
     "--send",
     "--on-send",
     "--ok",
+    "--warn",
     "--bad",
     "--font",
 ];
@@ -57,7 +66,7 @@ pub struct PageTheme {
     font: Option<String>,
 }
 
-/// What the panel is to look like, when it is not the app's own look.
+/// What the app's pages are to look like, when it is not the app's own look.
 #[derive(Debug, Clone, PartialEq)]
 struct PanelTheme {
     bg: Rgb,
@@ -113,7 +122,7 @@ fn font_list(font: &str) -> Option<String> {
     (!names.is_empty()).then(|| format!("{}, system-ui, sans-serif", names.join(", ")))
 }
 
-/// The panel's theme for what a page reports, or `None` to keep the app's own look: the
+/// The theme for what a page reports, or `None` to keep the app's own look: the
 /// page has no theme, or its text can't be read on its background. Any other colour that
 /// would be hard to see is replaced by a plain one made from those two.
 fn readable(page: &PageTheme) -> Option<PanelTheme> {
@@ -143,27 +152,31 @@ fn readable(page: &PageTheme) -> Option<PanelTheme> {
             ("--send", send),
             ("--on-send", on_send),
             ("--ok", on_bg(page.ok)),
+            ("--warn", on_bg(Some(if scheme == "dark" { WARN_ON_DARK } else { WARN_ON_LIGHT }))),
             ("--bad", on_bg(page.danger)),
         ]
         .map(|(name, colour)| (name, css(colour))),
     );
-    if let Some(font) = page.font.as_deref().and_then(font_list) {
+    if let Some(font) = page.font.as_deref().filter(|font| *font != STOCK_FONT).and_then(font_list) {
         vars.push(("--font", font));
     }
     Some(PanelTheme { bg, vars })
 }
 
+/// Every variable with its value in `theme`, empty for those to be cleared.
+fn all_vars(theme: Option<&PanelTheme>) -> Vec<(&'static str, String)> {
+    VARS.iter()
+        .map(|name| {
+            let value = theme.and_then(|t| t.vars.iter().find(|(n, _)| n == name));
+            (*name, value.map_or_else(String::new, |(_, v)| v.clone()))
+        })
+        .collect()
+}
+
 /// JavaScript that gives the panel's page `theme` (or the app's own look again). It also
 /// works before the page's `<html>` element exists, as an initialization script.
 fn script_for(theme: Option<&PanelTheme>) -> String {
-    let all: Vec<(&str, &str)> = VARS
-        .iter()
-        .map(|name| {
-            let value = theme.and_then(|t| t.vars.iter().find(|(n, _)| n == name));
-            (*name, value.map_or("", |(_, v)| v.as_str()))
-        })
-        .collect();
-    let all = serde_json::to_string(&all).unwrap_or_else(|_| "[]".into());
+    let all = serde_json::to_string(&all_vars(theme)).unwrap_or_else(|_| "[]".into());
     format!(
         "(()=>{{const f=()=>{{const s=document.documentElement.style;\
          for(const [k,v] of {all})v?s.setProperty(k,v):s.removeProperty(k);}};\
@@ -173,6 +186,11 @@ fn script_for(theme: Option<&PanelTheme>) -> String {
 
 fn current(app: &AppHandle) -> Option<PanelTheme> {
     app.try_state::<Current>().and_then(|c| c.0.lock().unwrap().clone())
+}
+
+/// The theme in use, for a setup screen that has just loaded (`shell/onboarding.js`).
+pub fn vars(app: &AppHandle) -> Vec<(&'static str, String)> {
+    all_vars(current(app).as_ref())
 }
 
 /// The script a new panel starts with, and the colour to paint before it has drawn.
@@ -199,6 +217,8 @@ fn set(app: &AppHandle, theme: Option<PanelTheme>) {
         *now = theme;
     }
     apply(app);
+    // A setup screen that is showing listens for this. The notes page has no use for it.
+    let _ = app.emit_to("main", "setup:theme", vars(app));
 }
 
 fn showing_notes(webview: &Webview) -> bool {
@@ -206,7 +226,7 @@ fn showing_notes(webview: &Webview) -> bool {
 }
 
 /// The user picked another base look. The notes page reports its new colours by itself;
-/// one of the app's own screens has none to give, so the panel goes back to the base look.
+/// one of the app's own screens has none to give, so the app's pages go back to the base look.
 pub fn base_look_changed(app: &AppHandle) {
     if !app.get_webview("main").is_some_and(|page| showing_notes(&page)) {
         set(app, None);
@@ -214,7 +234,7 @@ pub fn base_look_changed(app: &AppHandle) {
 }
 
 /// The notes page's theme. Only that page is listened to: the app's own screens share its
-/// web view and have no theme, and the panel has no business setting its own.
+/// web view and have no theme of their own, and the panel has no business setting its own.
 #[tauri::command]
 pub async fn panel_theme(app: AppHandle, webview: Webview, theme: PageTheme) -> Result<(), String> {
     if webview.label() == "main" && showing_notes(&webview) {
@@ -275,6 +295,26 @@ mod tests {
             assert_eq!(var(&theme, name), var(&theme, "--text"), "{name}");
         }
         assert_eq!(var(&theme, "--on-send"), var(&theme, "--bg"));
+    }
+
+    #[test]
+    fn the_warning_colour_suits_the_page() {
+        assert_eq!(var(&readable(&navy()).unwrap(), "--warn"), css(WARN_ON_DARK));
+        let paper = PageTheme { bg: Some(WHITE), text: Some(NAVY), ..Default::default() };
+        assert_eq!(var(&readable(&paper).unwrap(), "--warn"), css(WARN_ON_LIGHT));
+        // A mid-tone page the amber would vanish on.
+        let amber = PageTheme { bg: Some(WARN_ON_DARK), text: Some(NAVY), ..Default::default() };
+        assert_eq!(var(&readable(&amber).unwrap(), "--warn"), css(NAVY));
+    }
+
+    #[test]
+    fn the_default_interfaces_own_font_is_left_to_the_base_look() {
+        let with = |font: &str| readable(&PageTheme { font: Some(font.into()), ..navy() }).unwrap();
+        assert_eq!(var(&with(STOCK_FONT), "--font"), "");
+        assert_eq!(var(&with("Georgia"), "--font"), "Georgia, system-ui, sans-serif");
+        // The two have to stay the same, or every default interface counts as restyled.
+        let css = include_str!("../../default-ui/core/theme.css");
+        assert!(css.contains(&format!("--font-sans: {STOCK_FONT};")));
     }
 
     #[test]
