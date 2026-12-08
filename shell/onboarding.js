@@ -4,9 +4,10 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
-// Every privileged operation goes through one command that the core only honours
-// while this page is showing (see onboarding.rs).
-const call = (op, args) => invoke('setup_call', { op, args: args ?? {} });
+// Every privileged operation goes through one command. The core honours it only with the key it put
+// in this page's address, which the notes page has no way to read (see onboarding.rs).
+const key = new URLSearchParams(location.search).get('key');
+const call = (op, args) => invoke('setup_call', { op, args: args ?? {}, key });
 
 const view = document.getElementById('view');
 const STEPS = ['welcome', 'name', 'appearance', 'ai', 'try'];
@@ -27,7 +28,8 @@ const state = {
   nameDraft: '', // what the name field holds
   maxNameChars: 40,
   firstRun: false, // the welcome flow has not been finished
-  problem: '', // what the settings problem screen says
+  problem: '', // what the problem screen says
+  problemHeading: '', // its heading, when it is not about the settings
   historyNote: null, // the note the history screen was opened for (null: the list of notes)
   damaged: '', // what the backups screen says about a database found damaged
 };
@@ -36,7 +38,7 @@ const state = {
 
 // Small DOM helpers, and the "connect an AI" screens, are shared with the AI panel's
 // settings view (ai-connect.js).
-const { h, btn, linkBtn, toast, setStatus } = window.AiConnect;
+const { h, btn, linkBtn, twiceBtn, toast, setStatus, ARMED_FOR_MS, SETTLE_MS } = window.AiConnect;
 
 // Step 4, connecting an AI. A saved AI moves on to the last step.
 const connectAi = window.AiConnect.create({
@@ -68,8 +70,8 @@ function setStep(step) {
 // The step to show for a name sent by the core: the numbered ones, or the
 // separate "Start over", "Reset to the default interface", "About", "All changes", HTTP,
 // "App size and usage", "Ideas to build", "Set up Ollama", "Libraries", "Trash", "Note history",
-// "Import notes", "Restore a backup" and settings problem screens.
-const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'trash', 'notehistory', 'import', 'backups', 'problem'].includes(name) ? name : 'welcome');
+// "Import notes", "Export notes", "Restore a backup" and settings problem screens.
+const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'trash', 'notehistory', 'import', 'export', 'backups', 'problem'].includes(name) ? name : 'welcome');
 
 // Set by a screen that keeps working while it is showing (the usage screen measures every couple of
 // seconds): called when another screen takes its place, so it stops.
@@ -85,7 +87,7 @@ function render() {
   progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
   onLookChange = null;
-  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, trash: trashView, notehistory: noteHistoryView, import: importView, backups: backupsView, problem: problemView }[state.step]();
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, trash: trashView, notehistory: noteHistoryView, import: importView, export: exportView, backups: backupsView, problem: problemView }[state.step]();
   view.replaceChildren(page);
   document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }
@@ -357,8 +359,6 @@ function tryView() {
 // deliberate steps: type a word, click the button (which then asks to be clicked again), and click
 // it again. The core checks the word as well (onboarding.rs, `confirmed`).
 const CONFIRM_WORD = 'RESET';
-const ARMED_FOR_MS = 5000; // the second click has to come within this long...
-const SETTLE_MS = 700; // ...but not in the same moment: a double-click counts as one click
 
 // `words()` gives the button's `label`, what it reads once clicked (`again`) and while at work
 // (`busy`), and the `warning` shown between the two clicks. `run(typed)` does the thing.
@@ -455,6 +455,48 @@ function guardedAction(words, run) {
   };
 }
 
+// ---------------------------------------------------------------- export
+
+/** The button that copies the notes out to ordinary files, and the line that says how it went. */
+function exporter({ started, ended } = {}) {
+  const status = h('div', { role: 'status' });
+  const button = btn('Export my notes', async () => {
+    started?.();
+    button.disabled = true;
+    setStatus(status, 'busy', 'Exporting…');
+    try {
+      const done = await call('export_notes');
+      const show = linkBtn('Open the folder', () => call('show_exports').catch((e) => toast(String(e))));
+      setStatus(status, 'ok', `Exported ${done.items === 1 ? '1 item' : `${done.items} items`} to ${done.folder}`, show);
+    } catch (e) {
+      setStatus(status, 'bad', `Not exported: ${e}`);
+    }
+    button.disabled = false;
+    ended?.();
+  });
+  return { button, status };
+}
+
+// File menu, Export Notes. Nothing is written until the button is clicked.
+function exportView() {
+  const { button, status } = exporter();
+  button.classList.add('primary');
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'Export notes'),
+    h('p', { class: 'lead' }, 'Save a copy of your notes as ordinary files that any editor can open. The notes in the app are not changed.'),
+    h(
+      'div',
+      { class: 'facts' },
+      fact('What is in it', 'One Markdown file for each note, your attached files, and items.json with every field, which File, Import Notes can bring back. The Trash and the note history are not included.'),
+      fact('Where it goes', 'A new folder each time, in the exports folder inside your data folder.'),
+    ),
+    h('div', { class: 'export alone' }, button, status),
+    h('div', { class: 'actions' }, h('span', { class: 'spacer' }), linkBtn('Back to my notes', () => call('close').catch((e) => toast(String(e))))),
+  );
+}
+
 // ---------------------------------------------------------------- start over
 
 function resetView() {
@@ -468,21 +510,12 @@ function resetView() {
   const ai = option(false, 'Disconnect my AI', 'Removes the saved AI connections and API keys from this computer.');
 
   // A copy to keep, offered before anything is erased.
-  const exported = h('div', { role: 'status' });
-  const exportButton = btn('Export my notes', async () => {
-    guard.disarm();
-    guard.hold(true); // not while the notes are being copied
-    exportButton.disabled = true;
-    setStatus(exported, 'busy', 'Exporting…');
-    try {
-      const done = await call('export_notes');
-      const show = linkBtn('Open the folder', () => call('show_exports').catch((e) => toast(String(e))));
-      setStatus(exported, 'ok', `Exported ${done.items === 1 ? '1 item' : `${done.items} items`} to ${done.folder}`, show);
-    } catch (e) {
-      setStatus(exported, 'bad', `Not exported: ${e}`);
-    }
-    exportButton.disabled = false;
-    guard.hold(false);
+  const { button: exportButton, status: exported } = exporter({
+    started: () => {
+      guard.disarm();
+      guard.hold(true); // not while the notes are being copied
+    },
+    ended: () => guard.hold(false),
   });
   notes.row.append(
     h(
@@ -594,16 +627,16 @@ function aboutView() {
   );
 }
 
-// ---------------------------------------------------------------- a settings problem
+// ---------------------------------------------------------------- a problem
 
-// A settings file could not be read (at startup) or written (from a menu). The core says what
-// happened; the page only shows it and leads on.
+// A settings file could not be read (at startup) or written (from a menu), or an undo or a restore
+// failed. The core says what happened; the page only shows it and leads on.
 function problemView() {
   const onwards = () => (state.firstRun ? setStep('welcome') : call('close').catch((e) => toast(String(e))));
   return h(
     'div',
     { class: 'page' },
-    h('h1', {}, 'There is a problem with your settings'),
+    h('h1', {}, state.problemHeading || 'There is a problem with your settings'),
     ...state.problem.split('\n\n').map((text) => h('p', { class: 'lead' }, text)),
     h(
       'div',
@@ -644,7 +677,7 @@ function historyView() {
     }
   }
 
-  function row(v, current) {
+  function row(v) {
     const { kind, title } = describeVersion(v);
     const when = new Date(v.time);
     const detail = [Number.isNaN(when.getTime()) ? '' : when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }), kind, v.short_id].filter(Boolean).join(' · ');
@@ -655,8 +688,8 @@ function historyView() {
       h(
         'div',
         { class: 'row' },
-        h('div', { class: 'grow' }, h('div', { class: 'title' }, title, current ? h('span', { class: 'badge ok' }, 'current') : null), h('div', { class: 'detail' }, detail)),
-        current ? null : button,
+        h('div', { class: 'grow' }, h('div', { class: 'title' }, title, v.current ? h('span', { class: 'badge ok' }, 'current') : null, v.undone ? h('span', { class: 'badge' }, 'undone') : null), h('div', { class: 'detail' }, detail)),
+        v.current ? null : button,
       ),
     );
   }
@@ -664,7 +697,7 @@ function historyView() {
   async function load() {
     try {
       const { versions, more } = await call('history');
-      const rows = versions.length ? versions.map((v, i) => row(v, i === 0)) : [h('p', { class: 'muted' }, 'No versions yet.')];
+      const rows = versions.length ? versions.map(row) : [h('p', { class: 'muted' }, 'No versions yet.')];
       if (more) rows.push(h('div', { class: 'note' }, `Showing the newest ${versions.length} versions.`));
       list.replaceChildren(...rows);
     } catch (e) {
@@ -678,7 +711,7 @@ function historyView() {
     'div',
     { class: 'page' },
     h('h1', {}, 'All changes'),
-    h('p', { class: 'lead' }, 'Every version of the interface, newest first. Restoring one deletes nothing: it is saved as a new version, so you can undo that too. Your notes are never touched.'),
+    h('p', { class: 'lead' }, 'Every version of the interface, newest first, including any you undid. Restoring one deletes nothing: it is saved as a new version, so you can undo that too. Your notes are never touched.'),
     status,
     list,
     h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),
@@ -1250,29 +1283,6 @@ const when = (iso) => {
 
 const oneLine = (text) => text.replace(/\s+/g, ' ').trim().slice(0, 100);
 
-/** A word that removes something for good, or replaces what is there, so it asks to be clicked twice. */
-function twiceBtn(label, again, action, cls = 'small danger') {
-  let armedAt = 0;
-  let timer = null;
-  const disarm = () => {
-    armedAt = 0;
-    button.textContent = label;
-  };
-  const button = btn(label, () => {
-    if (!armedAt) {
-      armedAt = Date.now();
-      button.textContent = again;
-      timer = setTimeout(disarm, ARMED_FOR_MS);
-      return;
-    }
-    if (Date.now() - armedAt < SETTLE_MS) return; // a double-click counts as one click
-    clearTimeout(timer);
-    disarm();
-    action();
-  }, cls);
-  return button;
-}
-
 const backToNotes = () => btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary');
 
 function trashView() {
@@ -1615,6 +1625,7 @@ async function init() {
     state.problem = ctx.problem || '';
     state.historyNote = ctx.history_note || null;
     state.damaged = ctx.damaged || '';
+    state.problemHeading = ctx.problem_heading || '';
     state.version = ctx.version || '';
     // Opened again from the menu: paint in the look the user already chose.
     state.appearance = ctx.appearance || 'system';
@@ -1640,6 +1651,7 @@ listen('setup:goto', async (e) => {
     state.problem = ctx.problem || '';
     state.historyNote = ctx.history_note || null;
     state.damaged = ctx.damaged || '';
+    state.problemHeading = ctx.problem_heading || '';
     state.version = ctx.version || state.version;
     applyAppearance(state.appearance);
     applyName(ctx);

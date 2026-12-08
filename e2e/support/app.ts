@@ -114,17 +114,18 @@ export class App {
     options.seed?.(home);
     const logPath = path.join(dir, 'app.log');
     const log = fs.openSync(logPath, 'w');
-    const proc = spawn(APP_EXE, [], {
-      env: {
-        ...process.env,
-        ...options.env,
-        MALLEABLE_NOTES_HOME: home,
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort}`,
-        WEBVIEW2_USER_DATA_FOLDER: path.join(dir, 'webview2'),
-        RUST_LOG: 'info',
-      },
-      stdio: ['ignore', log, log],
-    });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...options.env,
+      MALLEABLE_NOTES_HOME: home,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort}`,
+      WEBVIEW2_USER_DATA_FOLDER: path.join(dir, 'webview2'),
+      RUST_LOG: 'info',
+    };
+    // Some terminals set this (Claude Code's does). A user's desktop doesn't, so the app must not
+    // inherit it: it changes where Windows looks for programs (see agent-process.spec.ts).
+    for (const name of Object.keys(env)) if (name.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') delete env[name];
+    const proc = spawn(APP_EXE, [], { env, stdio: ['ignore', log, log] });
     fs.closeSync(log);
 
     // Wait for WebView2 to open its DevTools port, then attach.

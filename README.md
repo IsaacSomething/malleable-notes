@@ -7,10 +7,13 @@ while you watch. Don't like the result? Undo it.
 
 Your notes are stored on your own computer. There is no account.
 
+![The app after a model running on the same computer was asked for a warm sepia theme. The AI panel on
+the left shows the request and what the model did; the notes beside it are now sepia with a serif font.](docs/screenshot.png)
+
 ## What you can do
 
-- **Write notes.** Search and pin them. They save by themselves.
-- **Add pictures and files.** Paste them into a note, drop them on it or press **Attach** (up to 50 MB
+- **Write notes.** Search them. They save by themselves.
+- **Add pictures and files.** Paste them into a note or drop them on it (up to 50 MB
   each). Pictures show where you put them; double-click one to open it. Other files are listed under
   the note. If you changed the app before this was added, ask your AI to add attachments.
 - **Get things back.** Deleted notes go to the Trash, and earlier versions of a note are kept. See
@@ -25,29 +28,19 @@ Your notes are stored on your own computer. There is no account.
 - **Make it yours.** Give the app your own name and pick a Light, Dark or Reading theme.
 - **Get reminders.** Ask the AI to add them. Notifications appear only while the app is open.
 
-## Run it
+## Install
 
-The app is developed on Windows. It is meant to work on macOS (14 or newer) and Linux too, but those
-are less tested.
+The app is for Windows. It is made and tested on Windows 11; macOS and Linux haven't been tried.
 
-You need [Rust](https://rustup.rs) 1.90 or newer. Windows also needs Microsoft's WebView2, which
-Windows 11 already has.
+1. Download the file ending in `-setup.exe` from the
+   [Releases page](https://github.com/IsaacSomething/malleable-notes/releases).
+2. Run it. It installs for your account only, with no administrator password.
 
-Download this project, open a terminal in its folder and run:
+The installer isn't signed yet, so Windows may say "Windows protected your PC". If the file came from
+that page, choose **More info**, then **Run anyway**.
 
-```sh
-cargo build
-cargo run -p malleable-notes
-```
-
-The first build takes a while.
-
-To make an installer instead (it will be in `target/release/bundle/`):
-
-```sh
-cargo install tauri-cli --version "^2" --locked
-cargo tauri build
-```
+To update, run a newer installer. Your notes, and the changes your AI made to the app, stay. They
+stay if you uninstall, too. [Release notes](RELEASE_NOTES.md) say what is in each version.
 
 ## Connect an AI
 
@@ -92,6 +85,9 @@ None of these touch your notes.
 
 **Where things are.** Everything is in a folder called `.malleable-notes` in your home folder
 (**File → Open Data Folder**).
+
+**If the app won't start,** it says why. The file `app.log` in that folder has the details, to send
+with a report.
 
 **Trash and history.** Deleting a note moves it to the Trash, where it stays until you empty it.
 While you edit, and before a change that removes much of a note, the app keeps the earlier version.
@@ -139,4 +135,23 @@ tested on Windows.
 ## For developers
 
 The core is written in Rust with Tauri 2 and stores notes in SQLite. The part the AI changes is plain
-HTML, CSS and Alpine.js, with no build step. Run the tests with `cargo test`.
+HTML, CSS and Alpine.js, with no build step.
+
+To build it yourself you need [Rust](https://rustup.rs) 1.90 or newer, and on Windows Microsoft's
+WebView2 (Windows 11 has it). In the project's folder:
+
+```sh
+cargo run -p malleable-notes   # build and start the app
+cargo test                     # run the tests
+```
+
+To make an installer (it ends up in `target/release/bundle/`):
+
+```sh
+cargo install tauri-cli --version "^2" --locked
+cargo tauri build
+```
+
+## License
+
+[MIT](LICENSE). You can use, change, share and sell it, as long as you keep the license text with it.

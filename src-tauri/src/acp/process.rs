@@ -174,6 +174,11 @@ pub fn spawn(
         // Don't flash a console window for node/npx agents.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
+        // The agent starts in the interface folder, which AIs write to, and Windows looks for a
+        // program there before PATH: a `node.cmd` in it would run in place of Node. This turns that
+        // off, for the agent and everything it starts. Set after the preset's own variables, so it
+        // always holds.
+        cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
     }
     let mut child = cmd.spawn().with_context(|| {
         format!(

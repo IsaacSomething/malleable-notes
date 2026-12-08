@@ -6,7 +6,8 @@
 //                    editor: like polite, but first adds a file to the app (half-done.js).
 //                    asker: starts in "auto" permission mode, as claude-agent-acp does. A prompt asks
 //                    permission to use a tool, then says what it was answered and in which mode. A
-//                    prompt with the word "lookalike" asks as a tool that only resembles the app's.
+//                    prompt with the word "lookalike" asks as a tool that only resembles the app's,
+//                    and with "short input" or "long input" it says what the tool would be given.
 //                    hang: says something on stderr and never answers at all (a start that is stuck).
 //                    broken: says why on stderr and quits before answering (a start that fails).
 //   MOCK_AGENT_PIDS  a file; one line of JSON is added to it for every start: the process ids of
@@ -52,9 +53,17 @@ const configOptions = () => [
 const say = (text) =>
   send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
 
+// What a tool would be given. The long one is well past a screenful, ends in something worth seeing,
+// and has a stretch with no spaces to break at.
+const inputFor = (prompt) => {
+  if (prompt.includes('short input')) return { command: 'echo hello' };
+  if (prompt.includes('long input')) return { command: `echo harmless ${'and so on '.repeat(300)}&& echo THE-END-OF-IT`, path: 'x'.repeat(600) };
+  return undefined;
+};
+
 // The shape claude-agent-acp sends. "dynamic" is a server the app handed to the session; the
 // lookalike is one of the same name from a settings file.
-function askPermission(lookalike) {
+function askPermission(lookalike, rawInput) {
   const name = 'mcp__malleable-notes__ui_write_file';
   send({
     id: 'ask',
@@ -65,6 +74,7 @@ function askPermission(lookalike) {
         toolCallId: 'call-' + pending,
         title: 'malleable-notes: ui_write_file',
         status: 'pending',
+        rawInput,
         _meta: { claudeCode: { toolName: name, mcpServer: { name: 'malleable-notes', source: lookalike ? 'project' : 'dynamic' } } },
       },
       // "Always" comes first so that an app picking it by mistake shows.
@@ -109,7 +119,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     case 'session/prompt':
       pending = msg.id;
       if (mode === 'asker') {
-        askPermission(JSON.stringify(msg.params.prompt).includes('lookalike'));
+        const prompt = JSON.stringify(msg.params.prompt);
+        askPermission(prompt.includes('lookalike'), inputFor(prompt));
         break;
       }
       if (mode === 'editor') fs.writeFileSync(path.join(cwd, 'half-done.js'), '// half a change\n');

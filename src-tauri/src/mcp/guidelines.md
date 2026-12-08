@@ -301,7 +301,8 @@ note that in `FEATURES.md`.
   automatically.
 - Guard nullable state with `<template x-if="current">` rather than `x-show`
   when inner bindings dereference it.
-- Use `:key` on `x-for`. Use `@input.debounce.300ms` for saves while typing.
+- Use `:key` on `x-for`. For saves while typing, debounce but save at
+  least every 2 s, and save at once on `pagehide` (the app sends one before it closes or shows its own screens).
 - HTML5 drag and drop works (`draggable="true"`, `@dragstart`, `@drop.prevent`).
 
 ## Sandbox (enforced)

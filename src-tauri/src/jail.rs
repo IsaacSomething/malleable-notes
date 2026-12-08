@@ -27,8 +27,15 @@ const RESERVED_WIN: &[&str] = &[
 /// started in the UI folder, and a settings file there can make one run any program
 /// (`.claude/settings.json` does, as soon as Claude Code starts), so no AI may make one through the
 /// app's tools, which are approved without asking.
-const AGENT_FILES: &[&str] =
-    &["claude.md", "claude.local.md", "agents.md", "gemini.md", "opencode.json", "opencode.jsonc"];
+const AGENT_FILES: &[&str] = &[
+    "claude.md",
+    "claude.local.md",
+    "agents.md",
+    "agents.override.md",
+    "gemini.md",
+    "opencode.json",
+    "opencode.jsonc",
+];
 
 /// Lexically normalize a relative UI path to `a/b/c.ext` form, rejecting
 /// anything that could escape the jail or address reserved files.
@@ -210,6 +217,8 @@ mod tests {
             "features/x/Claude.md",
             "CLAUDE.local.md",
             "AGENTS.md",
+            "AGENTS.override.md",
+            "features/x/agents.OVERRIDE.md",
             "GEMINI.md",
             "opencode.json",
             "features/.git/config",

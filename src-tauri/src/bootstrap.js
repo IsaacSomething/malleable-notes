@@ -327,6 +327,8 @@
       if (!action) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      // A held key repeats: one press undoes one change.
+      if (action === 'ui_revert' && e.repeat) return;
       invoke(action, action === 'ui_revert' ? { steps: 1 } : {}).catch((err) =>
         rawWarn(`[malleable] ${action} failed: ${fmt(err)}`),
       );

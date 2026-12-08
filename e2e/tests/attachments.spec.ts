@@ -1,4 +1,4 @@
-// Attached files: pasted, dropped or picked in the editor, shown in the note, kept through the Trash,
+// Attached files: pasted or dropped in the editor, shown in the note, kept through the Trash,
 // and opened only through the app's own card. "Open file" is never clicked here: it would start
 // another program.
 import fs from 'node:fs';
@@ -44,6 +44,26 @@ const give = (ui: Page, how: 'paste' | 'drop', name: string) =>
     [how, name] as const,
   );
 
+/**
+ * Drop real files on the editor through the web view's own drag handling, as a drag from Explorer
+ * does. With no button to pick a file, this is how one that is not a picture gets in.
+ */
+async function dropFromDisk(app: App, ui: Page, files: Record<string, string>) {
+  const folder = path.join(app.home, 'to-drop');
+  fs.mkdirSync(folder, { recursive: true });
+  const paths = Object.entries(files).map(([name, content]) => {
+    fs.writeFileSync(path.join(folder, name), content);
+    return path.join(folder, name);
+  });
+  const box = (await ui.locator('.body-input').boundingBox())!;
+  const cdp = await app.context.newCDPSession(ui);
+  const data = { items: [], files: paths, dragOperationsMask: 1 };
+  for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
+    await cdp.send('Input.dispatchDragEvent', { type, x: box.x + 20, y: box.y + 20, data });
+  }
+  await cdp.detach();
+}
+
 const loaded = (ui: Page, selector: string) =>
   expect.poll(() => ui.locator(selector).first().evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(120);
 
@@ -67,14 +87,10 @@ test.describe('Attached files', () => {
     expect(fs.readdirSync(path.join(app.home, 'attachments'))).toHaveLength(1);
   });
 
-  test('a picked file is listed by name and opening it asks first', async ({ app, ui }) => {
+  test('a file dropped from disk is listed by name and opening it asks first', async ({ app, ui }) => {
     await newNote(ui, 'Papers');
-    const chooser = ui.waitForEvent('filechooser');
-    await ui.locator('.toolbar-actions').getByRole('button', { name: 'Attach' }).click();
-    await (await chooser).setFiles([
-      { name: 'Report.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test') },
-      { name: 'setup.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('MZ') },
-    ]);
+    await expect(ui.locator('.toolbar-actions button')).toHaveText(['History', 'Delete']);
+    await dropFromDisk(app, ui, { 'Report.pdf': '%PDF-1.4 test', 'setup.exe': 'MZ' });
     await expect(ui.locator('.attached button')).toHaveText(['Report.pdf', 'setup.exe']);
 
     await ui.locator('.attached button', { hasText: 'Report.pdf' }).click();

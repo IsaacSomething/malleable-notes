@@ -4,6 +4,7 @@
 pub mod acp;
 pub mod ai;
 pub mod appearance;
+pub mod applog;
 pub mod attachments;
 pub mod backup;
 pub mod command_bar;
@@ -12,6 +13,7 @@ pub mod config;
 pub mod db;
 pub mod import;
 pub mod jail;
+pub mod leaving;
 pub mod libraries;
 pub mod links;
 pub mod mcp;
@@ -66,12 +68,12 @@ pub fn is_ui_url(url: &Url) -> bool {
 }
 
 /// Navigation guard for the main window: the AI-written UI's origin, plus the
-/// bundled setup page, but only while the core has asked for setup (so the
-/// mutable UI can never navigate itself onto the setup page).
-pub fn allow_navigation(url: &Url, setup_active: bool) -> bool {
+/// bundled setup page, but only by the core's own address and only while the core
+/// has asked for setup (so the mutable UI can never navigate itself onto it).
+pub fn allow_navigation(url: &Url, setup: &onboarding::SetupMode) -> bool {
     // An attached file is something a page shows, never a page itself.
     (is_ui_url(url) && attachments::requested(url.path()).is_none())
-        || (setup_active && onboarding::is_setup_url(url))
+        || setup.admits(url)
 }
 
 fn bootstrap_script(config: &Config) -> String {
@@ -115,26 +117,27 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
     let state = state.inner().clone();
     let result: anyhow::Result<()> = (|| {
         match id {
-            "file.open_ui" => open_folder(state.ui_dir()),
-            "file.open_data" => open_folder(&state.paths.home),
-            "file.export" => {
-                let done = backup::export_now(&state.db, &state.paths.home)?;
-                tracing::info!(
-                    "exported {} items ({} Markdown files, {} attached files) to {}",
-                    done.items,
-                    done.markdown,
-                    done.files,
-                    done.dir.display()
-                );
-                open_folder(&done.dir); // opening the folder is the confirmation
+            // Each opens a window outside the app, and the notes page can run these: not in a stream.
+            "file.open_ui" => {
+                if state.throttle("open_ui", std::time::Duration::from_secs(2)) {
+                    open_folder(state.ui_dir());
+                }
             }
+            "file.open_data" => {
+                if state.throttle("open_data", std::time::Duration::from_secs(2)) {
+                    open_folder(&state.paths.home);
+                }
+            }
+            // Only asks: the screen's button makes the export (onboarding.rs, `export_notes`), so the
+            // notes page can't have one copy after another written.
+            "file.export" => onboarding::open(app, onboarding::Step::Export)?,
             "file.import" => onboarding::open(app, onboarding::Step::Import)?,
             "file.backups" => onboarding::open(app, onboarding::Step::Backups)?,
             "file.start_over" => onboarding::open(app, onboarding::Step::Reset)?,
             // Screens of the core: opening one changes nothing, so an interface may ask for it.
             "file.history" => onboarding::open_note_history(app, None)?,
             "file.trash" => onboarding::open(app, onboarding::Step::Trash)?,
-            "file.quit" => app.exit(0),
+            "file.quit" => leaving::quit(app),
             "ui.revert" => {
                 if state.throttle("revert", std::time::Duration::from_millis(400)) {
                     state.revert(1)?;
@@ -180,7 +183,13 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
             "ai.http" => onboarding::open(app, onboarding::Step::Http)?,
             other => {
                 if let Some(commit) = other.strip_prefix("ui.restore:") {
-                    state.restore(commit)?;
+                    // The notes page can run this with any text, which must not end up quoted on one
+                    // of the app's own screens (or in its log).
+                    if commit.chars().all(|c| c.is_ascii_hexdigit()) {
+                        state.restore(commit)?;
+                    } else {
+                        tracing::warn!("asked to restore something that is not a version");
+                    }
                 } else if let Some(note) = other.strip_prefix("file.history:") {
                     onboarding::open_note_history(app, Some(note))?;
                 } else if let Some(name) = other.strip_prefix(menu::THEME_PREFIX) {
@@ -189,7 +198,7 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
                         .ok_or_else(|| anyhow::anyhow!("unknown theme {name:?}"))?;
                     // A menu has nowhere of its own to say why nothing happened.
                     if let Err(e) = state.ai.set_appearance(chosen) {
-                        return onboarding::show_problem(app, format!("{e:#}"));
+                        return onboarding::show_problem(app, None, format!("{e:#}"));
                     }
                     appearance::apply(app, chosen);
                 }
@@ -200,6 +209,17 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
     if let Err(e) = result {
         tracing::warn!("menu action {id} failed: {e:#}");
         state.reload.report_error(&format!("[MenuAction] {id} failed: {e:#}"));
+        // A menu has nowhere of its own to say why nothing happened.
+        let heading = match id {
+            "ui.revert" => Some(onboarding::NOT_UNDONE),
+            _ if id.starts_with("ui.restore:") => Some("Nothing was restored"),
+            _ => None,
+        };
+        if heading.is_some() {
+            if let Err(e) = onboarding::show_problem(app, heading, format!("{e:#}")) {
+                tracing::warn!("could not say so: {e:#}");
+            }
+        }
     }
 }
 
@@ -245,17 +265,9 @@ pub mod mcp_setup {
 }
 
 pub fn run() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,malleable_notes_lib=debug".into()),
-        )
-        .try_init();
-
+    applog::init(Paths::resolve().ok().map(|p| p.home).as_deref());
     if let Err(e) = try_run() {
-        tracing::error!("fatal: {e:#}");
-        eprintln!("Malleable Notes failed to start: {e:#}");
-        std::process::exit(1);
+        applog::start_failed(&format!("{e:#}"));
     }
 }
 
@@ -337,6 +349,13 @@ fn try_run() -> anyhow::Result<()> {
         ])
         .on_menu_event(|app, event| run_menu_action(app, event.id().as_ref()))
         .on_window_event(|window, event| {
+            // Alt+F4, the title bar's close button and the like: the page saves first.
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    leaving::quit(window.app_handle());
+                }
+            }
             // The AI panel is docked inside the main window, so it follows the window's size.
             if window.label() == "main"
                 && matches!(
@@ -353,149 +372,11 @@ fn try_run() -> anyhow::Result<()> {
             }
         })
         .setup(move |app| {
-            let handle = app.handle().clone();
-            // A damaged database is set aside rather than stopping the app (backup.rs).
-            let (db, damaged) = backup::open_notes(&paths.home, &paths.db_path).context("opening notes.db")?;
-            let snapshots = Arc::new(Snapshots::open_or_init(&paths.ui_dir)?);
-
-            let reload_handle = handle.clone();
-            let reload = ReloadBus::new(
-                Arc::new(move || onboarding::reload_notes(&reload_handle)),
-                paths.errors_log.clone(),
-            );
-            let menu_handle = handle.clone();
-            let on_change: state::Hook = Arc::new(move || menu::refresh_history(&menu_handle));
-            let state = Arc::new(AppState::new(
-                paths.clone(),
-                config.clone(),
-                db,
-                snapshots.clone(),
-                reload.clone(),
-                on_change.clone(),
-            ));
-            app.manage(state.clone());
-            app.manage(Arc::new(usage::DiskCache::default())); // the size readout's kept disk figures
-            backup::start(state.clone()); // a daily copy of the notes database
-            reminders::start(state.clone(), app.config().identifier.clone()); // desktop notifications
-            let hub = acp::AgentHub::new(handle.clone(), state.clone());
-            // When an AI asks for notes it may not read yet, the panel asks the user. (A weak
-            // reference: the hub holds the state, and the state holds this hook.)
-            let asker = Arc::downgrade(&hub);
-            let _ = state.on_notes_refused.set(Arc::new(move || {
-                if let Some(hub) = asker.upgrade() {
-                    hub.notes_consent_needed();
-                }
-            }));
-            // When a tool from outside is held back from changing the app, open the panel and ask.
-            let app_handle = handle.clone();
-            let _ = state.on_change_held.set(Arc::new(move || {
-                let app = app_handle.clone();
-                // Not on this thread: opening the panel for the first time creates its web view.
-                tauri::async_runtime::spawn_blocking(move || {
-                    if !command_bar::is_open(&app) {
-                        if let Err(e) = command_bar::show(&app) {
-                            tracing::warn!("could not open the AI panel to ask about a change: {e:#}");
-                        }
-                    }
-                    if let Some(hub) = app.try_state::<Arc<acp::AgentHub>>() {
-                        hub.change_consent_needed();
-                    }
-                });
-            }));
-            app.manage(hub);
-            app.manage(look.clone());
-            // A settings file that could not be read is said so on screen, before anything else.
-            let mut problems: Vec<String> =
-                config_problem.into_iter().chain(ai::secrets_problem(&paths.secrets_path)).collect();
-            let intent = onboarding::Intent::new();
-            if !problems.is_empty() {
-                // Both at once is rare: the settings screen then also says where the notes are.
-                if let Some(said) = &damaged {
-                    problems.push(format!("{said} Choose File, Restore a Backup to get your notes back."));
-                }
-                tracing::warn!("{}", problems.join(" "));
-                *intent.0.lock().unwrap() = onboarding::Step::Problem;
-            } else if damaged.is_some() {
-                *intent.0.lock().unwrap() = onboarding::Step::Backups;
+            // Not returned to Tauri, which would panic with only half of the reason.
+            if let Err(e) = set_up(app, paths, config, config_problem, look) {
+                applog::start_failed(&format!("{e:#}"));
             }
-            // First launch starts on the welcome screen, inside the main window.
-            let setup_mode = onboarding::SetupMode::new(
-                !state.ai.welcome_done() || !problems.is_empty() || damaged.is_some(),
-            );
-            app.manage(intent);
-            app.manage(onboarding::Problem(std::sync::Mutex::new(problems.join("\n\n"))));
-            app.manage(onboarding::Damaged(std::sync::Mutex::new(damaged)));
-            app.manage(onboarding::HistoryNote::default());
-            app.manage(command_bar::PendingPrefill::default());
-            app.manage(command_bar::Dock::default());
-            app.manage(links::Pending::default());
-            app.manage(setup_mode.clone());
-
-            let watcher = watcher::start(snapshots, reload, on_change)?;
-            app.manage(std::sync::Mutex::new(Some(watcher)));
-
-            // MCP: local socket (for the stdio bridge) and loopback HTTP. Both want the token,
-            // so it is read (or made) once, here, before either starts: the bridge reads the
-            // same file when it connects, and two first-run reads could each make a different one.
-            let token = config::load_or_create_token(&paths.token_path)?;
-            let socket_state = state.clone();
-            let socket_token = token.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = mcp::socket::serve(socket_state, socket_token).await {
-                    tracing::error!("MCP socket server stopped: {e:#}");
-                }
-            });
-            if config.mcp.http_enabled {
-                let http_state = state.clone();
-                let port = config.mcp.http_port;
-                tauri::async_runtime::spawn(async move {
-                    if let Err(e) = mcp::http::serve(http_state, port, token).await {
-                        tracing::error!("MCP HTTP server stopped: {e:#}");
-                    }
-                });
-            }
-
-            let start = if setup_mode.is_active() {
-                WebviewUrl::App(onboarding::PAGE.into())
-            } else {
-                WebviewUrl::CustomProtocol(Url::parse(ui_base_url())?.join("index.html")?)
-            };
-            let base = state.ai.appearance();
-            let mut main = WebviewWindowBuilder::new(app, "main", start)
-                .title(state.ai.app_name())
-                .inner_size(1180.0, 780.0)
-                .min_inner_size(520.0, 380.0)
-                // Force the frame (title bar, menu bar) to the chosen look; None follows the system.
-                .theme(base.window_theme())
-                .initialization_script_for_all_frames(webview_args::NO_WEBRTC)
-                .initialization_script(bootstrap_script(&config))
-                // No route to the network: the first is for Windows, the second for macOS and Linux.
-                .additional_browser_args(webview_args::BROWSER_ARGS)
-                .proxy_url(webview_args::dead_proxy())
-                .on_navigation(move |url| {
-                    let ok = allow_navigation(url, setup_mode.is_active());
-                    if !ok {
-                        tracing::warn!("blocked navigation to {url}");
-                    }
-                    ok
-                })
-                .on_new_window(|url, _| {
-                    tracing::warn!("blocked new window for {url}");
-                    NewWindowResponse::Deny
-                })
-                // Let the page use HTML5 drag and drop (Kanban boards etc.).
-                .disable_drag_drop_handler();
-            if let Some(bg) = base.background() {
-                main = main.background_color(bg); // no white flash before the first paint
-            }
-            if CUSTOM_TITLEBAR {
-                // The page draws its own bar (menus, drag area, window buttons): see titlebar.js.
-                main = main.decorations(false);
-            } else {
-                main = main.menu(menu::build(&handle, &state)?);
-                menu::refresh_history(&handle);
-            }
-            main.build()?;
+            applog::started();
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -509,6 +390,160 @@ fn try_run() -> anyhow::Result<()> {
                 }
             }
         });
+    Ok(())
+}
+
+/// Open the notes and the rest, start what runs alongside, and make the main window.
+fn set_up(
+    app: &mut tauri::App,
+    paths: Paths,
+    config: Config,
+    config_problem: Option<String>,
+    look: appearance::Shared,
+) -> anyhow::Result<()> {
+    let handle = app.handle().clone();
+    // A damaged database is set aside rather than stopping the app (backup.rs).
+    let (db, damaged) = backup::open_notes(&paths.home, &paths.db_path).context("opening notes.db")?;
+    let snapshots = Arc::new(Snapshots::open_or_init(&paths.ui_dir)?);
+
+    let reload_handle = handle.clone();
+    let reload = ReloadBus::new(
+        Arc::new(move || onboarding::reload_notes(&reload_handle)),
+        paths.errors_log.clone(),
+    );
+    let menu_handle = handle.clone();
+    let on_change: state::Hook = Arc::new(move || menu::refresh_history(&menu_handle));
+    let state = Arc::new(AppState::new(
+        paths.clone(),
+        config.clone(),
+        db,
+        snapshots.clone(),
+        reload.clone(),
+        on_change.clone(),
+    ));
+    app.manage(state.clone());
+    app.manage(Arc::new(usage::DiskCache::default())); // the size readout's kept disk figures
+    backup::start(state.clone()); // a daily copy of the notes database
+    reminders::start(state.clone(), app.config().identifier.clone()); // desktop notifications
+    let hub = acp::AgentHub::new(handle.clone(), state.clone());
+    // When an AI asks for notes it may not read yet, the panel asks the user. (A weak
+    // reference: the hub holds the state, and the state holds this hook.)
+    let asker = Arc::downgrade(&hub);
+    let _ = state.on_notes_refused.set(Arc::new(move |who| {
+        if let Some(hub) = asker.upgrade() {
+            hub.notes_consent_needed(who);
+        }
+    }));
+    // When a tool from outside is held back from changing the app, open the panel and ask.
+    let app_handle = handle.clone();
+    let _ = state.on_change_held.set(Arc::new(move || {
+        let app = app_handle.clone();
+        // Not on this thread: opening the panel for the first time creates its web view.
+        tauri::async_runtime::spawn_blocking(move || {
+            if !command_bar::is_open(&app) {
+                if let Err(e) = command_bar::show(&app) {
+                    tracing::warn!("could not open the AI panel to ask about a change: {e:#}");
+                }
+            }
+            if let Some(hub) = app.try_state::<Arc<acp::AgentHub>>() {
+                hub.change_consent_needed();
+            }
+        });
+    }));
+    app.manage(hub);
+    app.manage(look.clone());
+    // A settings file that could not be read is said so on screen, before anything else.
+    let mut problems: Vec<String> =
+        config_problem.into_iter().chain(ai::secrets_problem(&paths.secrets_path)).collect();
+    let intent = onboarding::Intent::new();
+    if !problems.is_empty() {
+        // Both at once is rare: the settings screen then also says where the notes are.
+        if let Some(said) = &damaged {
+            problems.push(format!("{said} Choose File, Restore a Backup to get your notes back."));
+        }
+        tracing::warn!("{}", problems.join(" "));
+        *intent.0.lock().unwrap() = onboarding::Step::Problem;
+    } else if damaged.is_some() {
+        *intent.0.lock().unwrap() = onboarding::Step::Backups;
+    }
+    // First launch starts on the welcome screen, inside the main window.
+    let setup_mode = onboarding::SetupMode::new(
+        !state.ai.welcome_done() || !problems.is_empty() || damaged.is_some(),
+    );
+    app.manage(intent);
+    app.manage(onboarding::Problem(std::sync::Mutex::new((None, problems.join("\n\n")))));
+    app.manage(onboarding::Damaged(std::sync::Mutex::new(damaged)));
+    app.manage(onboarding::HistoryNote::default());
+    app.manage(command_bar::PendingPrefill::default());
+    app.manage(command_bar::Dock::default());
+    app.manage(links::Pending::default());
+    app.manage(setup_mode.clone());
+
+    let watcher = watcher::start(snapshots, reload, on_change)?;
+    app.manage(std::sync::Mutex::new(Some(watcher)));
+
+    // MCP: local socket (for the stdio bridge) and loopback HTTP. Both want the token,
+    // so it is read (or made) once, here, before either starts: the bridge reads the
+    // same file when it connects, and two first-run reads could each make a different one.
+    let token = config::load_or_create_token(&paths.token_path)?;
+    let socket_state = state.clone();
+    let socket_token = token.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = mcp::socket::serve(socket_state, socket_token).await {
+            tracing::error!("MCP socket server stopped: {e:#}");
+        }
+    });
+    if config.mcp.http_enabled {
+        let http_state = state.clone();
+        let port = config.mcp.http_port;
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = mcp::http::serve(http_state, port, token).await {
+                tracing::error!("MCP HTTP server stopped: {e:#}");
+            }
+        });
+    }
+
+    let start = if setup_mode.is_active() {
+        WebviewUrl::External(setup_mode.url())
+    } else {
+        WebviewUrl::CustomProtocol(Url::parse(ui_base_url())?.join("index.html")?)
+    };
+    let base = state.ai.appearance();
+    let mut main = WebviewWindowBuilder::new(app, "main", start)
+        .title(state.ai.app_name())
+        .inner_size(1180.0, 780.0)
+        .min_inner_size(520.0, 380.0)
+        // Force the frame (title bar, menu bar) to the chosen look; None follows the system.
+        .theme(base.window_theme())
+        .initialization_script_for_all_frames(webview_args::NO_WEBRTC)
+        .initialization_script(bootstrap_script(&config))
+        // No route to the network: the first is for Windows, the second for macOS and Linux.
+        .additional_browser_args(webview_args::BROWSER_ARGS)
+        .proxy_url(webview_args::dead_proxy())
+        .on_navigation(move |url| {
+            let ok = allow_navigation(url, &setup_mode);
+            if !ok {
+                tracing::warn!("blocked navigation to {}", applog::site(url));
+            }
+            ok
+        })
+        .on_new_window(|url, _| {
+            tracing::warn!("blocked new window for {}", applog::site(&url));
+            NewWindowResponse::Deny
+        })
+        // Let the page use HTML5 drag and drop (Kanban boards etc.).
+        .disable_drag_drop_handler();
+    if let Some(bg) = base.background() {
+        main = main.background_color(bg); // no white flash before the first paint
+    }
+    if CUSTOM_TITLEBAR {
+        // The page draws its own bar (menus, drag area, window buttons): see titlebar.js.
+        main = main.decorations(false);
+    } else {
+        main = main.menu(menu::build(&handle, &state)?);
+        menu::refresh_history(&handle);
+    }
+    main.build()?;
     Ok(())
 }
 
@@ -533,11 +568,16 @@ mod tests {
 
     #[test]
     fn setup_page_is_reachable_only_when_the_core_asked_for_it() {
-        let setup = onboarding::setup_url();
-        assert!(allow_navigation(&setup, true));
-        assert!(!allow_navigation(&setup, false), "the UI can't send itself to the setup page");
+        let (on, off) = (onboarding::SetupMode::new(true), onboarding::SetupMode::new(false));
+        assert!(allow_navigation(&on.url(), &on));
+        assert!(!allow_navigation(&off.url(), &off), "the UI can't send itself to the setup page");
+        let mut bare = on.url();
+        bare.set_query(None);
+        assert!(!allow_navigation(&bare, &on), "only by the address the core made");
+        bare.set_query(Some("key=guess"));
+        assert!(!allow_navigation(&bare, &on));
         let ui = Url::parse("http://ui.localhost/index.html").unwrap();
-        assert!(allow_navigation(&ui, false) && allow_navigation(&ui, true));
+        assert!(allow_navigation(&ui, &off) && allow_navigation(&ui, &on));
         for bad in [
             "https://example.com/",
             "http://tauri.localhost/command-bar.html",
@@ -546,7 +586,7 @@ mod tests {
             "ui://localhost/%5Fattachments/abc",
         ] {
             let u = Url::parse(bad).unwrap();
-            assert!(!allow_navigation(&u, true), "{bad}");
+            assert!(!allow_navigation(&u, &on), "{bad}");
         }
     }
 

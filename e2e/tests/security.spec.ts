@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import dgram from 'node:dgram';
+import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
 import { BRIDGE_EXE } from '../support/app';
 import { test, expect, sendMessage } from '../support/fixtures';
 
@@ -183,6 +185,31 @@ test.describe('Security boundaries', () => {
     expect(frameWebRtc, 'WebRTC is taken out of frames too').toBe('undefined');
   });
 
+  test('the notes page cannot have the notes exported: only the button on the screen does that', async ({ app, ui }) => {
+    const exports = path.join(app.home, 'exports');
+    const made = () => (fs.existsSync(exports) ? fs.readdirSync(exports).length : 0);
+
+    // The menu item, which the page can run as the title bar does, only opens the screen.
+    await app.menu('file.export');
+    await expect(ui.locator('h1')).toHaveText('Export notes');
+    expect(made()).toBe(0);
+    await ui.getByRole('button', { name: 'Back to my notes' }).click();
+    await app.notesReady();
+
+    // However often it is run.
+    await ui.evaluate(() => {
+      for (let i = 0; i < 20; i++) (window as any).__TAURI_INTERNALS__.invoke('menu_action', { id: 'file.export' }).catch(() => {});
+    });
+    await expect(ui.locator('h1')).toHaveText('Export notes');
+    await ui.waitForTimeout(1_000);
+    expect(made()).toBe(0);
+
+    await ui.getByRole('button', { name: 'Export my notes' }).click();
+    await expect(ui.getByRole('status')).toContainText('Exported ');
+    await expect(ui.getByRole('button', { name: 'Open the folder' })).toBeVisible(); // not clicked: it starts Explorer
+    expect(made()).toBe(1);
+  });
+
   test('the HTTP endpoint screen shows the address, never the token', async ({ app, ui }) => {
     await app.menu('ai.http');
     await expect(ui).toHaveURL(/onboarding\.html/);
@@ -224,6 +251,20 @@ test.describe('Security boundaries', () => {
     // The real bridge reads the token file and gets a session.
     const reply = await bridgeInitialize(app.home);
     expect(reply.result.serverInfo).toBeTruthy();
+  });
+});
+
+test.describe('Security boundaries, with an AI that fails to start', () => {
+  test.use({ cliAgent: 'broken' });
+
+  test('the notes page is told there was an error, not what it said', async ({ app, ui }) => {
+    // The panel shows the error in full: what the agent printed, which can name files and folders.
+    const panel = await app.openPanel();
+    await expect(panel.locator('body')).toContainText('could not find its settings');
+
+    const status = () => ui.evaluate(async () => (await (window as any).appStatus.get()).ai);
+    await expect.poll(async () => (await status()).state).toBe('error');
+    expect((await status()).message).toBe('The AI stopped with an error. The AI panel says what it was.');
   });
 });
 

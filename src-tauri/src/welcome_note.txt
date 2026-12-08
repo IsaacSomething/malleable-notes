@@ -1,4 +1,4 @@
-This note explains what {app_name} can do. It is an ordinary note: edit it, pin it or delete it whenever you like. It is only added again if you choose Start Over from the File menu. The Help menu’s Welcome Tour shows the introduction again.
+This note explains what {app_name} can do. It is an ordinary note: edit it or delete it whenever you like. It is only added again if you choose Start Over from the File menu. The Help menu’s Welcome Tour shows the introduction again.
 
 The short version
 
@@ -8,10 +8,10 @@ Writing notes
 
 - Press Ctrl+N, or the plus button above the list, to start a new note. Type a title and the text. It saves by itself a moment after you stop typing, and the toolbar shows “Saved”.
 - The search box finds words in the titles and text of all your notes as you type. Esc clears it.
-- Pin keeps a note at the top of the list. Delete asks you to click twice and moves the note to the Trash (File menu, Trash), where you can bring it back.
+- Delete asks you to click twice and moves the note to the Trash (File menu, Trash), where you can bring it back.
 - History, above the note, shows earlier versions of it and brings one back. The app puts them aside as you edit. Note History, in the File menu, lists every note that has some.
 - The status bar along the bottom shows how many notes you have, and the word count and last save time of the note you have open.
-- To add a picture or another file to a note, paste it, drop it on the note, or use Attach. A picture shows in the note where your cursor was; double-click it to open it in another program. Other files are listed under the text; click one to open it. The app asks first. Files of up to 50 MB.
+- To add a picture or another file to a note, paste it or drop it on the note. A picture shows in the note where your cursor was; double-click it to open it in another program. Other files are listed under the text; click one to open it. The app asks first. Files of up to 50 MB.
 - Notes are plain text. If you would like Markdown formatting or clickable links, ask your AI for them. Ideas to Build, in the Help menu, has this and other things to try.
 
 Changing the app with AI
@@ -39,7 +39,7 @@ Look and name
 Keeping your notes safe
 
 - Backups: while the app is open it keeps a copy of your notes for each day, in the backups folder inside the data folder, and keeps the newest seven. Restore a Backup, in the File menu, takes your notes back to one of those days, and keeps what you had just before so you can undo it.
-- Export Notes, in the File menu, writes every note to a new folder as one Markdown file per note, plus your attached files and a file called items.json with everything in it, and opens that folder. Any editor can read them.
+- Export Notes, in the File menu, writes every note to a new folder as one Markdown file per note, plus your attached files and a file called items.json with everything in it. Click Export my notes, then Open the folder. Any editor can read them.
 - Import Notes, in the File menu, brings such a folder back in, or turns Markdown and text files from elsewhere into notes. It only adds: the notes you have are not replaced.
 - Open Data Folder, in the File menu, shows where everything is kept: notes.db (your notes), the attachments folder (your files), config.toml (settings), the ui folder (the interface your AI edits) and backups.
 - Start Over, in the File menu, takes the app back to how it was the first time you opened it. It lists what will be cleared (your notes, the interface your AI built, the saved AI connections) and nothing happens until you confirm. That screen can export your notes first.

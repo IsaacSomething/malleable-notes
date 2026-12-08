@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use include_dir::{include_dir, Dir};
+use sha2::{Digest, Sha256};
 
 /// The seed UI shipped inside the binary. Extracted to `<home>/ui` on first run
 /// and used again by "Reset to default UI".
@@ -13,6 +14,12 @@ pub static DEFAULT_UI: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../defau
 /// Environment variable that overrides the home folder (used by tests and for
 /// running several isolated instances).
 pub const HOME_ENV: &str = "MALLEABLE_NOTES_HOME";
+
+/// A file in `ui/` saying which default interface this one started from, so that a later release can
+/// tell. It is part of every version, so Undo, Restore and Reset carry it along with the files it
+/// describes. The dot keeps it from `ui://` and from the app's file tools. An interface without one
+/// was installed before the first release.
+pub const DEFAULT_UI_STAMP: &str = ".default-ui.json";
 
 /// Name of the error log inside `ui/`. Never served, written or committed.
 pub const ERRORS_LOG: &str = "runtime_errors.log";
@@ -77,7 +84,48 @@ impl Paths {
 /// Write every file of the embedded default UI below `dest`, overwriting.
 pub fn extract_default_ui(dest: &Path) -> Result<()> {
     std::fs::create_dir_all(dest)?;
-    write_dir(&DEFAULT_UI, dest)
+    write_dir(&DEFAULT_UI, dest)?;
+    // Last, so that a half-written interface does not claim to be a whole one.
+    let stamp = dest.join(DEFAULT_UI_STAMP);
+    std::fs::write(&stamp, default_ui_stamp()).with_context(|| format!("writing {}", stamp.display()))
+}
+
+/// What [`DEFAULT_UI_STAMP`] says for the default in this build: the release it came with, and a
+/// fingerprint of its files, which also tells apart two builds with the same release number.
+pub fn default_ui_stamp() -> String {
+    let mut files = Vec::new();
+    collect_files(&DEFAULT_UI, &mut files);
+    let stamp = serde_json::json!({ "release": env!("CARGO_PKG_VERSION"), "files": fingerprint(files) });
+    format!("{stamp}\n")
+}
+
+fn collect_files<'a>(dir: &Dir<'a>, out: &mut Vec<(String, &'a [u8])>) {
+    for file in dir.files() {
+        out.push((file.path().to_string_lossy().replace('\\', "/"), file.contents()));
+    }
+    for sub in dir.dirs() {
+        collect_files(sub, out);
+    }
+}
+
+/// SHA-256 of the names and contents, whatever order they come in. CRLF counts as LF: which of the
+/// two a file has depends on how git checked it out on the machine that built the app.
+fn fingerprint(mut files: Vec<(String, &[u8])>) -> String {
+    files.sort();
+    let mut hash = Sha256::new();
+    for (path, contents) in files {
+        let text: Vec<u8> = contents
+            .iter()
+            .enumerate()
+            .filter(|&(i, &byte)| !(byte == b'\r' && contents.get(i + 1) == Some(&b'\n')))
+            .map(|(_, &byte)| byte)
+            .collect();
+        hash.update(path.as_bytes());
+        hash.update([0]);
+        hash.update((text.len() as u64).to_le_bytes());
+        hash.update(&text);
+    }
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn write_dir(dir: &Dir<'_>, dest: &Path) -> Result<()> {
@@ -122,4 +170,45 @@ pub fn socket_name() -> String {
         h = (h ^ b as u32).wrapping_mul(16777619);
     }
     format!("malleable-notes-{user}-{h:08x}.sock")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_installation_says_what_it_started_from() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::at(home.path());
+        assert!(paths.ensure().unwrap());
+        let text = std::fs::read_to_string(paths.ui_dir.join(DEFAULT_UI_STAMP)).unwrap();
+        let stamp: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(stamp["release"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(stamp["files"].as_str().unwrap().len(), 64);
+
+        // It is in the first version, and the app's file tools can't touch it.
+        crate::snapshot::Snapshots::open_or_init(&paths.ui_dir).unwrap();
+        let repo = git2::Repository::open(&paths.ui_dir).unwrap();
+        let first = repo.head().unwrap().peel_to_tree().unwrap();
+        assert!(first.get_path(Path::new(DEFAULT_UI_STAMP)).is_ok());
+        assert!(crate::jail::normalize(DEFAULT_UI_STAMP).is_err());
+
+        // Starting again leaves an existing interface, and what it says, alone.
+        std::fs::write(paths.ui_dir.join(DEFAULT_UI_STAMP), "older").unwrap();
+        assert!(!paths.ensure().unwrap());
+        assert_eq!(std::fs::read_to_string(paths.ui_dir.join(DEFAULT_UI_STAMP)).unwrap(), "older");
+    }
+
+    #[test]
+    fn the_fingerprint_follows_the_files_not_the_line_endings() {
+        let of = |files: &[(&str, &'static str)]| {
+            fingerprint(files.iter().map(|&(name, text)| (name.to_string(), text.as_bytes())).collect())
+        };
+        let base = of(&[("a", "one\ntwo\n"), ("b", "x")]);
+        assert_eq!(of(&[("b", "x"), ("a", "one\r\ntwo\r\n")]), base);
+        assert_ne!(of(&[("a", "one\ntwo!\n"), ("b", "x")]), base);
+        assert_ne!(of(&[("a", "one\ntwo\n"), ("c", "x")]), base);
+        // A lone carriage return is part of the text.
+        assert_ne!(of(&[("a", "one\rtwo\n"), ("b", "x")]), base);
+    }
 }

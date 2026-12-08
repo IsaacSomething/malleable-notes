@@ -156,24 +156,33 @@ pub fn drop_unused(db: &Db, home: &Path) -> Result<usize> {
 
 /// Remove every file, when the notes are erased.
 pub fn remove_all(home: &Path) -> Result<()> {
+    let mut result = Ok(());
     for folder in [dir(home), opened_dir(home)] {
-        remove_tree(&folder).with_context(|| format!("removing {}", folder.display()))?;
+        let removed = remove_tree(&folder).with_context(|| format!("removing {}", folder.display()));
+        result = result.and(removed);
     }
-    Ok(())
+    result
 }
 
-/// `remove_dir_all`, for a folder that may hold the read-only copies. A missing folder is fine.
-fn remove_tree(path: &Path) -> std::io::Result<()> {
+/// `remove_dir_all`, for a folder that may hold the read-only copies, and carrying on past what
+/// can't be removed (the first such failure is returned). A missing folder is fine.
+pub(crate) fn remove_tree(path: &Path) -> std::io::Result<()> {
+    let mut failed = None;
     if let Ok(entries) = std::fs::read_dir(path) {
         for entry in entries {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                remove_tree(&entry.path())?;
-            } else {
-                make_writable(&entry.path());
-                std::fs::remove_file(entry.path())?;
-            }
+            let removed = entry.and_then(|entry| {
+                if entry.file_type()?.is_dir() {
+                    remove_tree(&entry.path())
+                } else {
+                    make_writable(&entry.path());
+                    std::fs::remove_file(entry.path())
+                }
+            });
+            failed = failed.or(removed.err());
         }
+    }
+    if let Some(e) = failed {
+        return Err(e);
     }
     match std::fs::remove_dir(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),

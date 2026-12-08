@@ -7,16 +7,22 @@
 //! address and make this app contact it (which would let a rogue UI send note text
 //! anywhere, defeating the CSP), and they change which AI is used. Tauri scopes
 //! command access per window, not per page, and here both pages share one window.
-//! So all of it goes through the single [`setup_call`] command, whose first line
-//! refuses unless the window is showing the setup page *and* setup is active.
-//! The AI-written UI is never loaded while that is true, and the navigation guard
-//! only lets the window reach the setup page when the core asked for it.
+//! So all of it goes through the single [`setup_call`] command.
+//!
+//! What the window is showing does not say who sent a request: the notes page can
+//! ask for a screen and still have requests on their way when it arrives. So the
+//! core puts a random key in the setup page's address ([`SetupMode::url`]), which
+//! the notes page has no way to read, and the command's first line refuses a request
+//! from the main window without it. It also wants the window to be showing the setup
+//! page *and* setup to be active, and the navigation guard only lets the window reach
+//! that page, by that address, when the core asked for it.
 //!
 //! The one other caller is the AI panel's own settings view (`shell/command-bar.js`),
 //! which connects, switches and removes an AI without leaving the panel. It is a separate
 //! web view that only ever loads the bundled panel page, so it is recognised by its label
 //! and its address, and it may run only the connection operations ([`PANEL_OPS`]).
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Context, Result};
@@ -31,6 +37,7 @@ use crate::ai::probe::{self, TestOutcome};
 use crate::ai::{self, SaveInput};
 use crate::appearance::{self, Appearance};
 use crate::config::{NotesAccess, DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT, MAX_APP_NAME_CHARS};
+use crate::db::Db;
 use crate::paths::ui_base_url;
 use crate::state::AppState;
 
@@ -90,6 +97,8 @@ pub enum Step {
     NoteHistory,
     /// Bringing notes in from an export or from text files (File menu, Import Notes).
     Import,
+    /// Copying the notes out to files (File menu, Export Notes). The button on it makes the export.
+    Export,
     /// Putting a backup of the notes back (File menu, Restore a Backup). The app also opens here
     /// when it found its database damaged ([`Damaged`]).
     Backups,
@@ -98,14 +107,18 @@ pub enum Step {
     Problem,
 }
 
-/// What the [`Step::Problem`] screen says.
+/// What the [`Step::Problem`] screen says: a heading (none: it is about the settings) and the text.
 #[derive(Default)]
-pub struct Problem(pub Mutex<String>);
+pub struct Problem(pub Mutex<(Option<&'static str>, String)>);
 
-/// Show the setup screen with a message about a settings file.
-pub fn show_problem(app: &AppHandle, message: String) -> Result<()> {
+/// The heading for an undo that failed.
+pub const NOT_UNDONE: &str = "Nothing was undone";
+
+/// Show the setup screen with a message about a settings file, or, under a `heading`, about
+/// something the user asked for that did not happen.
+pub fn show_problem(app: &AppHandle, heading: Option<&'static str>, message: String) -> Result<()> {
     let problem = app.try_state::<Problem>().context("setup state is missing")?;
-    *problem.0.lock().unwrap() = message;
+    *problem.0.lock().unwrap() = (heading, message);
     open(app, Step::Problem)
 }
 
@@ -149,25 +162,43 @@ impl Intent {
     }
 }
 
-/// True while the main window is meant to be showing the setup page. Shared
-/// with the navigation guard.
+/// Whether the main window is meant to be showing the setup page, and the key that
+/// page is given. Shared with the navigation guard.
 #[derive(Clone)]
-pub struct SetupMode(Arc<Mutex<bool>>);
+pub struct SetupMode {
+    active: Arc<Mutex<bool>>,
+    /// Made afresh each time the app starts, and only ever put in the setup page's address.
+    key: Arc<str>,
+}
 
 impl SetupMode {
     pub fn new(active: bool) -> Self {
-        SetupMode(Arc::new(Mutex::new(active)))
+        SetupMode { active: Arc::new(Mutex::new(active)), key: uuid::Uuid::new_v4().simple().to_string().into() }
     }
     pub fn is_active(&self) -> bool {
-        *self.0.lock().unwrap()
+        *self.active.lock().unwrap()
     }
     pub fn set(&self, active: bool) {
-        *self.0.lock().unwrap() = active;
+        *self.active.lock().unwrap() = active;
+    }
+    /// The address the core loads the setup page by: the bundled page and the key.
+    pub fn url(&self) -> Url {
+        let mut url = bare_setup_url();
+        url.query_pairs_mut().append_pair("key", &self.key);
+        url
+    }
+    /// Whether `key` is the one in that address.
+    fn holds(&self, key: Option<&str>) -> bool {
+        key == Some(&*self.key)
+    }
+    /// Whether the main window may go to `url` as the setup page.
+    pub fn admits(&self, url: &Url) -> bool {
+        self.is_active() && *url == self.url()
     }
     /// Run `work` only while setup is off, holding back [`set`](Self::set) until it returns.
     /// `work` must not wait for the main thread, which may be the one waiting in `set`.
     fn unless_active(&self, work: impl FnOnce()) {
-        let active = self.0.lock().unwrap();
+        let active = self.active.lock().unwrap();
         if !*active {
             work();
         }
@@ -195,7 +226,7 @@ pub fn reload_notes(app: &AppHandle) {
 }
 
 /// Where the bundled setup page is served from.
-pub fn setup_url() -> Url {
+fn bare_setup_url() -> Url {
     let text = if cfg!(any(windows, target_os = "android")) {
         format!("http://tauri.localhost/{PAGE}")
     } else {
@@ -204,10 +235,13 @@ pub fn setup_url() -> Url {
     Url::parse(&text).expect("valid setup url")
 }
 
-/// True only for the bundled setup page. The mutable UI's own origin never
-/// matches, whatever path it serves.
-pub fn is_setup_url(url: &Url) -> bool {
-    is_bundled_page(url, PAGE)
+/// True only for the bundled setup page, whatever key its address carries: this says what is
+/// showing, not who may do anything. The mutable UI's own origin never matches, whatever path it
+/// serves.
+fn is_setup_url(url: &Url) -> bool {
+    let mut bare = url.clone();
+    bare.set_query(None);
+    is_bundled_page(&bare, PAGE)
 }
 
 /// True only for the bundled AI panel page.
@@ -245,7 +279,7 @@ pub fn open(app: &AppHandle, step: Step) -> Result<()> {
         // Already there: just switch step.
         app.emit_to("main", "setup:goto", step)?;
     } else {
-        main.navigate(setup_url())?;
+        crate::leaving::to_screen(app, main, mode.url());
     }
     Ok(())
 }
@@ -419,13 +453,15 @@ struct Finish {
 }
 
 /// Whether `op` may be run by the web view `label` showing `url`. The setup page (the main
-/// window's web view, while setup is active) may run anything. The AI panel's bundled page may
-/// run only [`PANEL_OPS`]. The AI-written UI is the main window's web view too, but it never
-/// shows the setup page while setup is active, and it cannot take the panel's label.
-fn caller_allowed(label: &str, url: Option<&Url>, setup_active: bool, op: &str) -> bool {
+/// window's web view, while setup is active) may run anything, if it sent the key from its
+/// address (`keyed`). The AI-written UI is that web view too, and a request of its can be looked
+/// at after the setup page has taken its place, so the key is what tells them apart. The AI
+/// panel's bundled page may run only [`PANEL_OPS`]; it has a web view to itself, whose label the
+/// UI cannot take.
+fn caller_allowed(label: &str, url: Option<&Url>, setup_active: bool, keyed: bool, op: &str) -> bool {
     let Some(url) = url else { return false };
     if label == "main" {
-        setup_active && is_setup_url(url)
+        keyed && setup_active && is_setup_url(url)
     } else if label == BAR {
         is_panel_url(url) && PANEL_OPS.contains(&op)
     } else {
@@ -434,13 +470,26 @@ fn caller_allowed(label: &str, url: Option<&Url>, setup_active: bool, op: &str) 
 }
 
 /// Refuse unless the caller is allowed to run `op` (see [`caller_allowed`]).
-fn require_caller(webview: &Webview, mode: &SetupMode, op: &str) -> Result<(), String> {
+fn require_caller(webview: &Webview, mode: &SetupMode, key: Option<&str>, op: &str) -> Result<(), String> {
     let url = webview.url().ok();
-    if caller_allowed(webview.label(), url.as_ref(), mode.is_active(), op) {
+    if caller_allowed(webview.label(), url.as_ref(), mode.is_active(), mode.holds(key), op) {
         Ok(())
     } else {
         Err("that is only available on the setup screen".into())
     }
+}
+
+/// What "Erase my notes" removes: the notes, their files and every copy of them. Once the notes
+/// are gone, every removal is tried even if one before it fails: a file that another program holds
+/// open must not leave the backups behind.
+fn erase_notes(db: &Db, home: &Path) -> Result<()> {
+    db.erase_all()?;
+    let files = crate::attachments::remove_all(home);
+    // The automatic backups hold the same notes: they must not outlive them.
+    let backups = crate::backup::remove_all(home);
+    backups.and(files).context(
+        "Your notes were erased, but not every copy of them could be deleted. Close any program          that has one of these files open, and try again",
+    )
 }
 
 /// Every setup operation. One entry point, one gate: the operations below are
@@ -456,8 +505,10 @@ pub async fn setup_call(
     disk_cache: State<'_, Arc<crate::usage::DiskCache>>,
     op: String,
     args: Option<Value>,
+    // From the setup page's address. The AI panel has none to send.
+    key: Option<String>,
 ) -> Result<Value, String> {
-    require_caller(&webview, &mode, &op)?;
+    require_caller(&webview, &mode, key.as_deref(), &op)?;
     let a = args.unwrap_or(Value::Null);
     match op.as_str() {
         "context" => out(json!({
@@ -476,7 +527,8 @@ pub async fn setup_call(
             // Shown on the About screen.
             "version": app.package_info().version.to_string(),
             // What the "problem" screen says (empty unless there is one).
-            "problem": app.try_state::<Problem>().map(|p| p.0.lock().unwrap().clone()),
+            "problem": app.try_state::<Problem>().map(|p| p.0.lock().unwrap().1.clone()),
+            "problem_heading": app.try_state::<Problem>().and_then(|p| p.0.lock().unwrap().0),
             // The note the history screen was asked for, if it was asked for one.
             "history_note": app.try_state::<HistoryNote>().and_then(|n| n.0.lock().unwrap().clone()),
             // What the Restore a Backup screen says if the database was found damaged.
@@ -484,8 +536,8 @@ pub async fn setup_call(
         })),
         // What "Start over" would delete, for the confirmation text.
         "reset_info" => out(json!({ "items": state.db.count().map_err(err)? })),
-        // The copy of the notes that screen offers first: the same export as File, Export Notes.
-        // The folder is not opened here, only when asked for.
+        // The "Export notes" screen, and the copy "Start over" offers first. The folder is not
+        // opened here, only when asked for.
         "export_notes" => {
             let done = state.inner().blocking(|s| crate::backup::export_now(&s.db, &s.paths.home)).await.map_err(err)?;
             out(json!({ "items": done.items, "folder": done.dir }))
@@ -515,16 +567,7 @@ pub async fn setup_call(
             appearance::apply(&app, Appearance::System);
             apply_app_name(&app, &state.ai.app_name()); // `start_over` took the user's name away
             if o.erase_notes {
-                state
-                    .inner()
-                    .blocking(|s| {
-                        s.db.erase_all()?;
-                        crate::attachments::remove_all(&s.paths.home)?;
-                        // The automatic backups hold the same notes: they must not outlive them.
-                        crate::backup::remove_all(&s.paths.home)
-                    })
-                    .await
-                    .map_err(err)?;
+                state.inner().blocking(|s| erase_notes(&s.db, &s.paths.home)).await.map_err(err)?;
             }
             open(&app, Step::Welcome).map_err(err)?;
             Ok(Value::Null)
@@ -638,11 +681,11 @@ pub async fn setup_call(
             appearance::apply(&app, chosen);
             Ok(Value::Null)
         }
-        // The "All changes" screen: every version, newest first (the first is the current one).
+        // The "All changes" screen: every version, newest first, with those an undo took away.
         "history" => {
             let mut versions = state
                 .inner()
-                .blocking(|s| s.snapshots.history(HISTORY_PAGE + 1))
+                .blocking(|s| s.snapshots.all_versions(HISTORY_PAGE + 1))
                 .await
                 .map_err(err)?;
             let more = versions.len() > HISTORY_PAGE;
@@ -823,11 +866,46 @@ mod tests {
         Url::parse(s).unwrap()
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn erasing_removes_the_backups_even_when_a_file_cannot_be_deleted() {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Held the way a program that shares nothing holds it: it can't be deleted meanwhile.
+        let hold = |path: &Path| std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let file = |rel: &str| {
+            let path = home.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "secret").unwrap();
+            path
+        };
+        let db = Db::open_in_memory().unwrap();
+        db.upsert(crate::db::ItemUpsertInput { title: Some("Mine".into()), ..Default::default() }).unwrap();
+        let held = file("attachments/aaaa");
+        let others = [file("attachments/bbbb"), file("opened/x/photo.png"), file("backups/attachments/bbbb")];
+        let backups = [file("backups/notes-2026-01-01.db"), file("backups/notes-2026-01-02.db")];
+
+        let open = (hold(&held), hold(&backups[0]));
+        let said = format!("{:#}", erase_notes(&db, home.path()).unwrap_err());
+        assert!(said.contains("notes were erased"), "{said}");
+        assert_eq!(db.count().unwrap(), 0);
+        for path in others.iter().chain(&backups[1..]) {
+            assert!(!path.exists(), "{} is still there", path.display());
+        }
+
+        // Once nothing holds them, the rest goes too.
+        drop(open);
+        erase_notes(&db, home.path()).unwrap();
+        for folder in ["attachments", "opened", "backups"] {
+            assert!(!home.path().join(folder).exists(), "{folder}");
+        }
+    }
+
     #[test]
     fn only_the_bundled_page_counts_as_the_setup_page() {
         assert!(is_setup_url(&url("http://tauri.localhost/onboarding.html")));
         assert!(is_setup_url(&url("tauri://localhost/onboarding.html")));
-        assert!(is_setup_url(&setup_url()));
+        assert!(is_setup_url(&SetupMode::new(true).url()));
         for bad in [
             // The AI-written UI's own origin, even at the same path.
             "http://ui.localhost/onboarding.html",
@@ -836,7 +914,6 @@ mod tests {
             "http://tauri.localhost.evil.com/onboarding.html",
             "https://tauri.localhost/onboarding.html",
             "http://tauri.localhost:8080/onboarding.html",
-            "http://tauri.localhost/onboarding.html?x=1",
             "http://tauri.localhost/other.html",
             "http://tauri.localhost/onboarding.html/../index.html",
             "file:///C:/onboarding.html",
@@ -866,7 +943,7 @@ mod tests {
     fn the_panel_may_run_only_the_connection_operations() {
         let panel = url("http://tauri.localhost/command-bar.html");
         for op in PANEL_OPS {
-            assert!(caller_allowed(BAR, Some(&panel), false, op), "{op}");
+            assert!(caller_allowed(BAR, Some(&panel), false, false, op), "{op}");
         }
         // Not the welcome flow, the look, Start Over, or leaving the screen.
         for op in [
@@ -875,38 +952,50 @@ mod tests {
             "library_updates", "import_pick", "import_run", "backups", "backup_restore", "nope",
         ] {
             assert!(!PANEL_OPS.contains(&op), "{op} must stay on the setup page");
-            assert!(!caller_allowed(BAR, Some(&panel), true, op), "{op}");
+            assert!(!caller_allowed(BAR, Some(&panel), true, true, op), "{op}");
         }
         // The panel label alone is not enough: the page has to be the bundled panel.
         let other = url("http://ui.localhost/index.html");
-        assert!(!caller_allowed(BAR, Some(&other), false, "save_provider"));
-        assert!(!caller_allowed(BAR, None, false, "save_provider"));
+        assert!(!caller_allowed(BAR, Some(&other), false, false, "save_provider"));
+        assert!(!caller_allowed(BAR, None, false, false, "save_provider"));
     }
 
     #[test]
     fn the_notes_ui_never_gets_setup_operations() {
-        let setup = url("http://tauri.localhost/onboarding.html");
+        let setup = SetupMode::new(true).url();
         let ui = url("http://ui.localhost/index.html");
         let panel = url("http://tauri.localhost/command-bar.html");
-        // The setup page, while setup is active, may run anything.
-        assert!(caller_allowed("main", Some(&setup), true, "start_over"));
-        assert!(caller_allowed("main", Some(&setup), true, "reset_ui"));
-        assert!(caller_allowed("main", Some(&setup), true, "set_notes_access"));
-        assert!(caller_allowed("main", Some(&setup), true, "save_provider"));
-        // Not when setup is off, and not from the UI's own page.
-        assert!(!caller_allowed("main", Some(&setup), false, "save_provider"));
-        assert!(!caller_allowed("main", Some(&ui), true, "save_provider"));
-        assert!(!caller_allowed("main", Some(&ui), false, "save_provider"));
-        // The reset in particular: only the confirmation screen can run it, never the notes page.
-        assert!(!caller_allowed("main", Some(&ui), true, "reset_ui"));
-        assert!(!caller_allowed("main", Some(&ui), false, "reset_ui"));
-        // Nor can it decide for itself whether an AI may read the notes.
-        assert!(!caller_allowed("main", Some(&ui), true, "set_notes_access"));
-        assert!(!caller_allowed("main", Some(&ui), false, "set_notes_access"));
+        // The setup page, with its key, while setup is active, may run anything.
+        assert!(caller_allowed("main", Some(&setup), true, true, "start_over"));
+        assert!(caller_allowed("main", Some(&setup), true, true, "reset_ui"));
+        assert!(caller_allowed("main", Some(&setup), true, true, "set_notes_access"));
+        assert!(caller_allowed("main", Some(&setup), true, true, "save_provider"));
+        // A request the notes page sent, looked at once the setup page has taken its place: the
+        // window and the mode say yes, and it is the missing key that says no.
+        for op in ["start_over", "reset_ui", "set_notes_access", "save_provider"] {
+            assert!(!caller_allowed("main", Some(&setup), true, false, op), "{op}");
+        }
+        // Not when setup is off, and not from the UI's own page, whatever it sent.
+        assert!(!caller_allowed("main", Some(&setup), false, true, "save_provider"));
+        assert!(!caller_allowed("main", Some(&ui), true, true, "save_provider"));
+        assert!(!caller_allowed("main", Some(&ui), false, false, "save_provider"));
         // The main web view showing the panel's address is still not the panel.
-        assert!(!caller_allowed("main", Some(&panel), true, "save_provider"));
+        assert!(!caller_allowed("main", Some(&panel), true, true, "save_provider"));
         // Any other web view is refused.
-        assert!(!caller_allowed("other", Some(&setup), true, "save_provider"));
+        assert!(!caller_allowed("other", Some(&setup), true, true, "save_provider"));
+    }
+
+    #[test]
+    fn the_setup_page_gets_a_key_of_this_run() {
+        let mode = SetupMode::new(true);
+        let key = mode.url().query_pairs().find(|(name, _)| name == "key").unwrap().1.into_owned();
+        assert_eq!(key.len(), 32);
+        assert!(mode.holds(Some(&key)));
+        for wrong in [None, Some(""), Some(&key[1..]), Some("0")] {
+            assert!(!mode.holds(wrong), "{wrong:?}");
+        }
+        // The next start of the app has another one.
+        assert!(!SetupMode::new(true).holds(Some(&key)));
     }
 
     #[test]
@@ -921,6 +1010,7 @@ mod tests {
         assert_eq!(serde_json::to_value(Step::Libraries).unwrap(), json!("libraries"));
         assert_eq!(serde_json::to_value(Step::Problem).unwrap(), json!("problem"));
         assert_eq!(serde_json::to_value(Step::Import).unwrap(), json!("import"));
+        assert_eq!(serde_json::to_value(Step::Export).unwrap(), json!("export"));
         assert_eq!(serde_json::to_value(Step::ResetUi).unwrap(), json!("resetui"));
     }
 

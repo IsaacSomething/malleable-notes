@@ -633,20 +633,27 @@ async function copyText(text) {
 // ---- Asking before an AI reads the notes
 //
 // An AI that asks about the notes (and is not one running on this computer) is refused until the
-// user has allowed it: the core tells the AI to wait and sends this panel a `consent` event. The card
-// says what Allow means (the text of the notes the AI looks at goes to it). Allow saves the choice (the
-// same one as AI settings, "Your notes") and has the AI carry on; Not now only closes the card.
-// If the AI is still finishing the request it was refused in, the follow-up goes as soon as that ends.
+// user has allowed it: the core tells the AI to wait and sends this panel a `consent` event. It is
+// either the AI in this panel (`ai`, its name) or a tool the user connected from outside (`outside`,
+// with the `name` the tool gave, if any). The card says who is asking and what Allow means: the text of
+// the notes goes to whoever reads them, and the choice is for every AI, not just that one. Allow saves
+// the choice (the same one as AI settings, "Your notes"); Not now only closes the card. After Allow the
+// panel's AI is asked to carry on (when its request ends, if it is still finishing the one it was refused
+// in). A tool from outside has to try again itself: nothing is said to the AI here, which asked for nothing.
 let afterDone = null; // a message to send when the running request ends
 
-function showConsent({ ai }) {
-  if (log.querySelector('.consent-card')) return; // one question at a time
+function showConsent({ ai, outside, name }) {
+  const from = outside ? 'outside' : 'panel';
+  if (log.querySelector(`.consent-card[data-from="${from}"]:not(.answered)`)) return; // one question at a time from each
   const who = ai || 'The AI';
   const card = el('div', 'permission consent-card');
-  card.append(
-    el('div', 'title', `Let ${who} read your notes?`),
-    el('div', 'detail', `To answer, ${who} needs to look at what your notes say. The text of the notes it looks at is sent to ${who}. You can change this any time under AI settings.`),
-  );
+  card.dataset.from = from;
+  const title = outside ? 'Let a connected tool read your notes?' : `Let ${who} read your notes?`;
+  const asking = outside
+    ? `A tool you connected, not the AI in this panel, wants to look at what your notes say. ${name ? `It calls itself “${name}”. ` : ''}The text of the notes it looks at goes to that tool, and it may send it on to an online service.`
+    : `To answer, ${who} needs to look at what your notes say. The text of the notes it looks at is sent to ${who}.`;
+  const reach = 'Allow lets every AI read your notes from now on, not only this one. You can change this any time under AI settings.';
+  card.append(el('div', 'title', title), el('div', 'detail', `${asking} ${reach}`));
   const allow = el('button', '', 'Allow');
   const notNow = el('button', 'reject', 'Not now');
   allow.onclick = async () => {
@@ -658,7 +665,11 @@ function showConsent({ ai }) {
       card.append(el('div', 'msg error', String(e)));
       return;
     }
-    card.replaceChildren(el('div', 'msg notice', `${who} can read your notes now.`));
+    if (outside) {
+      card.replaceChildren(el('div', 'msg notice', 'Every AI can read your notes now. Ask your tool to try again.'));
+      return;
+    }
+    card.replaceChildren(el('div', 'msg notice', 'Every AI can read your notes now.'));
     const message = 'You can read my notes now. Please carry on with my last question.';
     if (busy) afterDone = message;
     else send(message);
@@ -674,7 +685,7 @@ function showConsent({ ai }) {
 // change the app until the user says so: a note can hold instructions. The core opens the panel and
 // sends `held`; a panel that was not there to hear it asks with `acp_held`.
 function showHeld() {
-  if (log.querySelector('.held-card')) return; // one question at a time
+  if (log.querySelector('.held-card:not(.answered)')) return; // one question at a time
   const card = el('div', 'permission held-card');
   card.append(
     el('div', 'title', 'Let a connected tool change the app?'),
@@ -869,8 +880,12 @@ function showPermission({ id, request }) {
   const call = request.toolCall || {};
   const card = el('div', 'permission');
   card.append(el('div', 'title', `Allow ${prettyTool(call.title)}?`));
+  // All of what the tool would be given, never a part of it: what is agreed to has to be there to read.
+  let given = null;
   if (call.rawInput) {
-    card.append(el('div', 'detail', JSON.stringify(call.rawInput, null, 1).slice(0, 1200)));
+    given = el('div', 'detail given', JSON.stringify(call.rawInput, null, 1));
+    given.tabIndex = 0; // so it can be scrolled from the keyboard
+    card.append(given);
   }
   const answer = (optionId) => {
     card.classList.add('answered');
@@ -882,6 +897,8 @@ function showPermission({ id, request }) {
     card.append(b);
   }
   append(card);
+  // Only now that it is laid out: does it all fit in the box?
+  if (given && given.scrollHeight > given.clientHeight) given.after(el('div', 'more', 'There is more: scroll the box to see all of it.'));
 }
 
 // ---- Images
@@ -1042,18 +1059,23 @@ function userMessage(text, images) {
   return msg;
 }
 
-async function send(text) {
-  text = (text ?? input.value).trim();
-  const images = attachments;
+// Sends what is typed and added. Given a message of its own (the follow-up after Allow, an example
+// that was clicked), it sends that alone: the user may be in the middle of the next one.
+async function send(own) {
+  const typed = own === undefined;
+  const text = (own ?? input.value).trim();
+  const images = typed ? attachments : [];
   if ((!text && !images.length) || busy) return;
   if (agentState === 'unconfigured') {
     if (!log.querySelector('.setup-card')) append(setupCard());
     return;
   }
-  input.value = '';
-  autosize();
-  attachments = [];
-  renderAttachments();
+  if (typed) {
+    input.value = '';
+    autosize();
+    attachments = [];
+    renderAttachments();
+  }
   agentEl = null;
   thoughtEl = null;
   if (log.querySelector('.msg')) append(el('hr', 'divider'));
@@ -1078,7 +1100,7 @@ async function send(text) {
       input.value = text;
       autosize();
     }
-    if (!attachments.length) {
+    if (typed && !attachments.length) {
       attachments = images;
       renderAttachments();
     }

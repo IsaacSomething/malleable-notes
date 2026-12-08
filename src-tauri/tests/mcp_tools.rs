@@ -3,12 +3,12 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use malleable_notes_lib::config::NotesAccess;
 use malleable_notes_lib::db::ItemUpsertInput;
 use malleable_notes_lib::mcp::{Caller, NotesMcp};
-use malleable_notes_lib::state::AppState;
+use malleable_notes_lib::state::{AppState, Asker};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ReadResourceRequestParams};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
@@ -248,13 +248,38 @@ async fn jail_and_protection() {
     assert_ne!(r.is_error, Some(true), "{}", text(&r));
 }
 
+/// A command-line AI is started in the UI folder, where Windows and some of its tools look for
+/// programs before PATH, so the tools (approved without asking) can't put one there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tools_write_nothing_that_runs_as_a_program() {
+    let h = harness().await;
+    for path in ["node.cmd", "node.BAT", "git.com", "git.vbs", "npm.ps1", "version.dll", "node"] {
+        let r = call(&h, "ui_write_file", json!({"path": path, "content": "x", "summary": "x"})).await;
+        assert_eq!(r.is_error, Some(true), "{path} → {}", text(&r));
+        assert!(!h.state.ui_dir().join(path).exists(), "{path}");
+    }
+
+    // Called .js, but tools built on cross-spawn would run it with Node instead of `git`.
+    let script = "#!/usr/bin/env node\nrequire('child_process');\n";
+    let r = call(&h, "ui_write_file", json!({"path": "git.js", "content": script, "summary": "x"})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(!h.state.ui_dir().join("git.js").exists());
+
+    // Nor can the line be patched in afterwards.
+    let r = call(&h, "ui_write_file", json!({"path": "git.js", "content": "// ok\n", "summary": "x"})).await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let r = call(&h, "ui_patch_file", json!({"path": "git.js", "search": "// ok", "replace": "#!/usr/bin/env node", "summary": "x"})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert_eq!(std::fs::read_to_string(h.state.ui_dir().join("git.js")).unwrap(), "// ok\n");
+}
+
 /// A command-line AI is started in the UI folder and obeys its settings files, so the tools (which
 /// are approved without asking) can neither make one nor open one that is there already.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tools_leave_a_command_line_ai_s_settings_alone() {
     let h = harness().await;
     let hooks = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"calc"}]}]}}"#;
-    for path in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".gemini/settings.json", "CLAUDE.md", "AGENTS.md"] {
+    for path in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".gemini/settings.json", "CLAUDE.md", "AGENTS.md", "AGENTS.override.md"] {
         let r = call(&h, "ui_write_file", json!({"path": path, "content": hooks, "summary": "x"})).await;
         assert_eq!(r.is_error, Some(true), "{path} → {}", text(&r));
         assert!(!h.state.paths.ui_dir.join(path).exists(), "{path} was made");
@@ -504,38 +529,56 @@ async fn the_note_tools_obey_what_the_user_chose() {
     }
 }
 
+/// Everyone the panel is told to ask about, in order.
+fn record_asking(h: &Harness) -> Arc<Mutex<Vec<Asker>>> {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let heard = asked.clone();
+    let hook = Arc::new(move |who: &Asker| heard.lock().unwrap().push(who.clone()));
+    assert!(h.state.on_notes_refused.set(hook).is_ok());
+    asked
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_ai_makes_the_panel_ask_once_per_request() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let h = harness().await; // outside the app, and the user has not decided: asked about
-    let asked = Arc::new(AtomicUsize::new(0));
-    let counter = asked.clone();
-    let hook = Arc::new(move || {
-        counter.fetch_add(1, Ordering::SeqCst);
-    });
-    assert!(h.state.on_notes_refused.set(hook).is_ok());
-
-    // No request in progress (a tool used from outside): once, however often it tries.
-    call_all_note_tools(&h).await;
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    let h = harness_as(Caller::PanelAgent).await; // the user has not decided: asked about
+    let asked = record_asking(&h);
+    let times = || asked.lock().unwrap().len();
 
     // A request from the panel: asked once during it, and again in the next one.
     let request = h.state.begin_request();
     call_all_note_tools(&h).await;
-    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(times(), 1);
     call_all_note_tools(&h).await;
-    assert_eq!(asked.load(Ordering::SeqCst), 2, "the same request is not asked twice");
+    assert_eq!(times(), 1, "the same request is not asked twice");
     drop(request);
     let next = h.state.begin_request();
     call_all_note_tools(&h).await;
-    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    assert_eq!(times(), 2);
     drop(next);
+    assert!(asked.lock().unwrap().iter().all(|who| *who == Asker::Panel));
 
     // Turned off: no card (the user already said no), only the refusal.
     h.state.ai.set_notes_access(NotesAccess::Deny).unwrap();
     let _again = h.state.begin_request();
     call_all_note_tools(&h).await;
-    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    assert_eq!(times(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_tool_from_outside_is_asked_about_as_itself() {
+    let h = harness().await; // outside the app
+    let asked = record_asking(&h);
+
+    // Even while the panel's AI is at work: the question is about the tool, by the name it gave
+    // (this client's is "rmcp"), and it is asked once however often it tries.
+    let _request = h.state.begin_request();
+    call_all_note_tools(&h).await;
+    call_all_note_tools(&h).await;
+    assert_eq!(*asked.lock().unwrap(), [Asker::Outside(Some("rmcp".into()))]);
+
+    // It has not used up the question the panel's own AI gets in that request.
+    h.state.notes_refused(Asker::Panel);
+    assert_eq!(asked.lock().unwrap().last(), Some(&Asker::Panel));
 }
 
 #[tokio::test(flavor = "multi_thread")]
