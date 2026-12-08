@@ -47,7 +47,7 @@ one-line note; commit that item alone (never push); then stop and wait.
 - [x] ~~**B3. Ctrl+Shift+Z removes the undone version from every list,** though About says Restore Version brings any back. Keep a reference to what undo removed, list it under View All Changes, and ignore key repeat (`snapshot.rs`).~~ Done: what undo removes is kept under `refs/undone/` and listed under View All Changes, marked *undone*; a held key undoes once (`e2e/tests/undo.spec.ts`). Versions undone before this are not brought back.
 - [x] ~~**B4. Only the newest 1,000 notes are listed,** while import allows 5,000.~~ Done: the list loads every note, a thousand at a time, and draws rows as you scroll (all 5,000 at once stalled each save by 200 ms); the status bar shows the real count.
 - [x] ~~**B5. Saved API keys can be overwritten with nothing** (typo in `secrets.toml` at startup, fixed, then any setting changed before a restart). Merge with the file (`ai/mod.rs:700`).~~ Done: what is written to `secrets.toml` is merged with what it holds; removing an AI or Start Over still removes its key.
-- [ ] **B6. Start Over can erase the notes but keep every backup** if removing an attached file fails first. Remove the backups regardless (`onboarding.rs:521`).
+- [x] ~~**B6. Start Over can erase the notes but keep every backup** if removing an attached file fails first. Remove the backups regardless (`onboarding.rs:521`).~~ Done: once the notes are erased, every removal is tried, backups included, and the screen says if a file was left (test on Windows only).
 - [ ] **B7.** *Reported:* a leftover `ui/.git/index.lock` disables Revert, Restore and Reset. Clear it at startup.
 - [ ] **B8. Low.** For notes of several megabytes, the 20 MB history cap can delete earlier days.
 

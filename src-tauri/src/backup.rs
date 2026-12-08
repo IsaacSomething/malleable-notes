@@ -109,11 +109,7 @@ fn prune(dir: &Path, keep: usize) {
 /// outlive the notes they were made from.
 pub fn remove_all(home: &Path) -> Result<()> {
     let dir = backups_dir(home);
-    match std::fs::remove_dir_all(&dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("removing {}", dir.display())),
-    }
+    crate::attachments::remove_tree(&dir).with_context(|| format!("removing {}", dir.display()))
 }
 
 /// Back up at startup and then every hour (a backup is only made once per day).

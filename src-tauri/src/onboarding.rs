@@ -22,6 +22,7 @@
 //! web view that only ever loads the bundled panel page, so it is recognised by its label
 //! and its address, and it may run only the connection operations ([`PANEL_OPS`]).
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Context, Result};
@@ -36,6 +37,7 @@ use crate::ai::probe::{self, TestOutcome};
 use crate::ai::{self, SaveInput};
 use crate::appearance::{self, Appearance};
 use crate::config::{NotesAccess, DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT, MAX_APP_NAME_CHARS};
+use crate::db::Db;
 use crate::paths::ui_base_url;
 use crate::state::AppState;
 
@@ -473,6 +475,19 @@ fn require_caller(webview: &Webview, mode: &SetupMode, key: Option<&str>, op: &s
     }
 }
 
+/// What "Erase my notes" removes: the notes, their files and every copy of them. Once the notes
+/// are gone, every removal is tried even if one before it fails: a file that another program holds
+/// open must not leave the backups behind.
+fn erase_notes(db: &Db, home: &Path) -> Result<()> {
+    db.erase_all()?;
+    let files = crate::attachments::remove_all(home);
+    // The automatic backups hold the same notes: they must not outlive them.
+    let backups = crate::backup::remove_all(home);
+    backups.and(files).context(
+        "Your notes were erased, but not every copy of them could be deleted. Close any program          that has one of these files open, and try again",
+    )
+}
+
 /// Every setup operation. One entry point, one gate: the operations below are
 /// plain functions and cannot be invoked from a page directly.
 #[tauri::command]
@@ -547,16 +562,7 @@ pub async fn setup_call(
             appearance::apply(&app, Appearance::System);
             apply_app_name(&app, &state.ai.app_name()); // `start_over` took the user's name away
             if o.erase_notes {
-                state
-                    .inner()
-                    .blocking(|s| {
-                        s.db.erase_all()?;
-                        crate::attachments::remove_all(&s.paths.home)?;
-                        // The automatic backups hold the same notes: they must not outlive them.
-                        crate::backup::remove_all(&s.paths.home)
-                    })
-                    .await
-                    .map_err(err)?;
+                state.inner().blocking(|s| erase_notes(&s.db, &s.paths.home)).await.map_err(err)?;
             }
             open(&app, Step::Welcome).map_err(err)?;
             Ok(Value::Null)
@@ -853,6 +859,41 @@ mod tests {
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn erasing_removes_the_backups_even_when_a_file_cannot_be_deleted() {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Held the way a program that shares nothing holds it: it can't be deleted meanwhile.
+        let hold = |path: &Path| std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let file = |rel: &str| {
+            let path = home.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "secret").unwrap();
+            path
+        };
+        let db = Db::open_in_memory().unwrap();
+        db.upsert(crate::db::ItemUpsertInput { title: Some("Mine".into()), ..Default::default() }).unwrap();
+        let held = file("attachments/aaaa");
+        let others = [file("attachments/bbbb"), file("opened/x/photo.png"), file("backups/attachments/bbbb")];
+        let backups = [file("backups/notes-2026-01-01.db"), file("backups/notes-2026-01-02.db")];
+
+        let open = (hold(&held), hold(&backups[0]));
+        let said = format!("{:#}", erase_notes(&db, home.path()).unwrap_err());
+        assert!(said.contains("notes were erased"), "{said}");
+        assert_eq!(db.count().unwrap(), 0);
+        for path in others.iter().chain(&backups[1..]) {
+            assert!(!path.exists(), "{} is still there", path.display());
+        }
+
+        // Once nothing holds them, the rest goes too.
+        drop(open);
+        erase_notes(&db, home.path()).unwrap();
+        for folder in ["attachments", "opened", "backups"] {
+            assert!(!home.path().join(folder).exists(), "{folder}");
+        }
     }
 
     #[test]
