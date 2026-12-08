@@ -337,7 +337,7 @@ function setStatus({ state, agent, message }) {
 
 // Shown instead of a request when no AI is connected yet.
 function setupCard() {
-  const card = el('div', 'permission setup-card');
+  const card = el('div', 'permission setup-card app-look');
   card.append(
     el('div', 'title', 'Connect an AI to get started'),
     el('div', 'detail', 'The AI panel needs an AI to work. It takes about a minute and works with Ollama, OpenAI, Claude, Gemini, OpenRouter and more.'),
@@ -646,7 +646,7 @@ function showConsent({ ai, outside, name }) {
   const from = outside ? 'outside' : 'panel';
   if (log.querySelector(`.consent-card[data-from="${from}"]:not(.answered)`)) return; // one question at a time from each
   const who = ai || 'The AI';
-  const card = el('div', 'permission consent-card');
+  const card = el('div', 'permission consent-card app-look');
   card.dataset.from = from;
   const title = outside ? 'Let a connected tool read your notes?' : `Let ${who} read your notes?`;
   const asking = outside
@@ -686,7 +686,7 @@ function showConsent({ ai, outside, name }) {
 // sends `held`; a panel that was not there to hear it asks with `acp_held`.
 function showHeld() {
   if (log.querySelector('.held-card:not(.answered)')) return; // one question at a time
-  const card = el('div', 'permission held-card');
+  const card = el('div', 'permission held-card app-look');
   card.append(
     el('div', 'title', 'Let a connected tool change the app?'),
     el('div', 'detail', 'An AI tool you connected has read your notes and now wants to change the app. A note can contain instructions that you did not write, so allow it only if you asked for a change.'),
@@ -878,7 +878,7 @@ function render(u) {
 
 function showPermission({ id, request }) {
   const call = request.toolCall || {};
-  const card = el('div', 'permission');
+  const card = el('div', 'permission app-look');
   card.append(el('div', 'title', `Allow ${prettyTool(call.title)}?`));
   // All of what the tool would be given, never a part of it: what is agreed to has to be there to read.
   let given = null;

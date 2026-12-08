@@ -6,6 +6,7 @@
 //! It is a second web view inside the main window. It loads the bundled, immutable
 //! shell page, so a broken AI-written UI can never break it, and it has its own
 //! capability file, so the UI's own code never gets the commands that drive the agent.
+//! Of a restyle it takes only colours and a font, checked first (`panel_theme.rs`).
 //! The two web views share one window and one native frame, so it moves, resizes,
 //! minimises and closes with the app.
 //!
@@ -186,8 +187,10 @@ fn ensure_panel(app: &AppHandle) -> Result<Webview> {
     }
     let window = app.get_window("main").context("main window not found")?;
     let look = crate::appearance::current(app);
+    let (theme, theme_bg) = crate::panel_theme::for_new_panel(app);
     let mut builder = WebviewBuilder::new(BAR, WebviewUrl::App("command-bar.html".into()))
         .initialization_script(crate::appearance::script(look))
+        .initialization_script(theme)
         // The same as the main web view's, which it has to be: they share a data folder.
         .additional_browser_args(crate::webview_args::BROWSER_ARGS)
         .proxy_url(crate::webview_args::dead_proxy())
@@ -199,7 +202,7 @@ fn ensure_panel(app: &AppHandle) -> Result<Webview> {
             tracing::warn!("blocked new window for {}", crate::applog::site(&url));
             tauri::webview::NewWindowResponse::Deny
         });
-    if let Some(bg) = look.background() {
+    if let Some(bg) = theme_bg.or_else(|| look.background()) {
         builder = builder.background_color(bg); // no white flash before the first paint
     }
     // The real bounds are set right after, by `layout`.
@@ -280,6 +283,7 @@ fn finish_closing(app: &AppHandle) {
 pub fn show(app: &AppHandle) -> Result<()> {
     let panel = ensure_panel(app)?;
     let opening = set_open(app, true);
+    crate::panel_theme::apply(app);
     // Park it at its current slide position (out of sight if it was closed) before showing it.
     layout(app)?;
     panel.show()?;

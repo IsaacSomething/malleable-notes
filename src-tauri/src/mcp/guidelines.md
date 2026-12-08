@@ -295,6 +295,14 @@ Concretely:
 Only skip a theme if the user explicitly asks you to (for example "remove the reading theme");
 note that in `FEATURES.md`.
 
+**What a restyle reaches outside your page.** The title bar follows your `body` colors. The AI
+panel follows these tokens as set on `:root`: `--bg-primary --bg-surface --bg-hover --border
+--text-primary --text-muted --accent --accent-contrast --ok --danger --font-sans`. So set them
+there, not only on your own containers. The panel takes nothing else (no selectors, decorations
+or layout), and its cards that ask the user for permission always keep the app's own look. It
+takes only readable colors: if `--text-primary` on `--bg-primary` is under 4.5:1 it keeps the
+app's own colors.
+
 ## Alpine.js patterns
 - Define each feature's component as a global function and mount it with
   `x-data="kanbanFeature()"` on the feature's root element. Alpine calls `init()`

@@ -253,6 +253,78 @@
   confirmDock();
   window.addEventListener('DOMContentLoaded', confirmDock);
 
+  // 5c. The AI panel takes the interface's colours and font. It is the app's own page, so the
+  // theme's values are read here and handed to the core, which keeps only what stays readable
+  // (panel_theme.rs). Only the notes page does this: the app's own screens share this web view.
+  const THEME_COLOURS = {
+    bg: '--bg-primary',
+    surface: '--bg-surface',
+    hover: '--bg-hover',
+    border: '--border',
+    text: '--text-primary',
+    muted: '--text-muted',
+    accent: '--accent',
+    onAccent: '--accent-contrast',
+    ok: '--ok',
+    danger: '--danger',
+  };
+  let probe = null;
+  let pixel = null;
+  const readTheme = () => {
+    if (!probe?.isConnected) {
+      // Invisible, and see-through itself, so a token that isn't there reads as nothing.
+      const holder = document.createElement('span');
+      probe = document.createElement('span');
+      holder.style.cssText = 'display:none !important;color:transparent !important';
+      holder.append(probe);
+      document.documentElement.append(holder);
+    }
+    // Painting one pixel turns any way of writing a colour into red, green and blue.
+    pixel = pixel || Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+    const theme = {};
+    for (const [key, token] of Object.entries(THEME_COLOURS)) {
+      probe.style.cssText = `transition:none !important;color:var(${token}) !important`;
+      pixel.clearRect(0, 0, 1, 1);
+      pixel.fillStyle = 'transparent';
+      pixel.fillStyle = getComputedStyle(probe).color;
+      pixel.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = pixel.getImageData(0, 0, 1, 1).data;
+      if (a === 255) theme[key] = [r, g, b];
+    }
+    const font = getComputedStyle(document.documentElement).getPropertyValue('--font-sans').trim();
+    if (font) theme.font = font;
+    return theme;
+  };
+  let sentTheme = '';
+  const reportTheme = () => {
+    if (document.readyState !== 'complete' || document.visibilityState === 'hidden') return;
+    let theme;
+    try {
+      theme = readTheme();
+    } catch (_) {
+      return;
+    }
+    const key = JSON.stringify(theme);
+    if (key === sentTheme) return;
+    sentTheme = key;
+    invoke('panel_theme', { theme }).catch(() => {
+      sentTheme = '';
+    });
+  };
+  if (location.protocol === 'ui:' || location.hostname === 'ui.localhost') {
+    window.addEventListener('load', () => {
+      reportTheme();
+      new MutationObserver(reportTheme).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class', 'data-appearance', 'data-theme'],
+      });
+      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', reportTheme);
+      document.addEventListener('visibilitychange', reportTheme);
+      // For a theme changed some other way, such as a stylesheet swapped by the interface.
+      setInterval(reportTheme, 2000);
+    });
+  }
+
   // 6. Web links. The page can't leave the app, so a click on a link to a web page is handed to
   // the core, which asks the user (on a card of its own) and opens it in their browser. This works
   // for any <a href="https://…"> an interface draws. A link to an attached file asks the same way.

@@ -20,6 +20,7 @@ pub mod mcp;
 pub mod menu;
 pub mod nudges;
 pub mod onboarding;
+pub mod panel_theme;
 pub mod paths;
 pub mod protocol;
 pub mod redact;
@@ -332,6 +333,7 @@ fn try_run() -> anyhow::Result<()> {
             links::link_answer,
             command_bar::command_bar_hide,            command_bar::command_bar_resize,
             command_bar::dock_width,
+            panel_theme::panel_theme,
             command_bar::acp_prompt,
             command_bar::acp_cancel,
             command_bar::acp_undo_stopped,
@@ -476,6 +478,7 @@ fn set_up(
     app.manage(onboarding::HistoryNote::default());
     app.manage(command_bar::PendingPrefill::default());
     app.manage(command_bar::Dock::default());
+    app.manage(panel_theme::Current::default());
     app.manage(links::Pending::default());
     app.manage(setup_mode.clone());
 

@@ -31,6 +31,7 @@ fn main() {
             "link_answer",
             "command_bar_hide",            "command_bar_resize",
             "dock_width",
+            "panel_theme",
             "acp_prompt",
             "acp_cancel",
             "acp_undo_stopped",

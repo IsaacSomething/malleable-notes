@@ -146,6 +146,7 @@ pub fn apply(app: &AppHandle, a: Appearance) {
             let _ = view.eval(script(a));
         }
     }
+    crate::panel_theme::base_look_changed(app);
     // The native menu's Theme item shows which one is in use.
     crate::menu::refresh_theme(app);
 }

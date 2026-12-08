@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import fs from 'node:fs';
 import { test, expect, addFiles } from '../support/fixtures';
 
 /** Show `text` the way the panel shows a reply, in a box of its own at the end of the conversation. */
@@ -97,6 +98,32 @@ test.describe('AI panel, with no AI connected', () => {
     await addFiles(panel, 'drop', six);
     await expect(panel.locator('.msg.notice').last()).toContainText('up to 5 images');
     await expect(panel.locator('.thumb')).toHaveCount(5);
+  });
+
+  test('a restyle reaches the panel, but not its cards, and never makes it unreadable', async ({ app }) => {
+    await app.menu('ui.theme:light');
+    const panel = await app.openPanel();
+    const body = panel.locator('body');
+    const card = panel.locator('.setup-card');
+    await expect(body).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+
+    const theme = app.uiFile('core/theme.css');
+    const original = fs.readFileSync(theme, 'utf8');
+    const restyle = (tokens: string) => fs.writeFileSync(theme, `${original}\n:root[data-appearance] { ${tokens} }\n`);
+
+    // Written the long way round, to show that any way of writing a colour is understood.
+    restyle('--bg-primary: light-dark(rgb(10 17 40), #000); --text-primary: hsl(220 60% 96%); --accent: #e30b43; --accent-contrast: #fff; --font-sans: Georgia;');
+    await expect(body).toHaveCSS('background-color', 'rgb(10, 17, 40)');
+    await expect(panel.locator('#send')).toHaveCSS('background-color', 'rgb(227, 11, 67)');
+    await expect(body).toHaveCSS('font-family', /^Georgia/);
+    await expect(card).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(card).toHaveCSS('color', 'rgb(27, 27, 29)');
+    await expect(card).not.toHaveCSS('font-family', /Georgia/);
+
+    // Text the colour of the background: the panel keeps its own look.
+    restyle('--bg-primary: #0a1128; --text-primary: #0a1128;');
+    await expect(body).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(body).toHaveCSS('color', 'rgb(27, 27, 29)');
   });
 
   test('replies are formatted from Markdown', async ({ app }) => {
