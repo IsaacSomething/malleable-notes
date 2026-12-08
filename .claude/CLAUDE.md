@@ -18,7 +18,7 @@ agent such as Claude Code, Gemini CLI or Codex.
   A UI rewrite never touches the data; what the rewritten UI's code then deletes or overwrites is kept by the
   core (see *Your notes are safe*). **UI → Restore Version** lists only the
   newest six versions (`MENU_VERSIONS` in `src/menu.rs`); its last item, **View All Changes**, opens an
-  *All changes* screen in the main window (another screen on the setup page, like About) with every
+  *All changes* screen in the main window (another screen on the setup page) with every
   version, newest first (up to 500), and a *Restore* link on each. Restoring saves the old version as a new
   one, so it can be undone too. What an undo takes away is kept under `refs/undone/` and listed there, marked
   *undone*. A held undo key undoes once (`bootstrap.js`; the native menu on macOS and Linux can't tell). An undo or a
@@ -111,7 +111,7 @@ only then saves the provider, so a wrong key, address or model is caught with a 
 message (for example "The model "x" may not be installed. Run: ollama pull x"). Reopen the
 screen any time from **AI → Set Up AI**; **Help → Welcome
 Tour** shows the introduction again, and **Help → About …** shows the version and what the
-app is (another screen on the same page, with *Back to my notes*). The AI panel's own *AI settings* link shows the same screens
+app is, in a small dialog over the page you are on, like the keyboard shortcuts. The AI panel's own *AI settings* link shows the same screens
 (your AIs, what was found on this computer, the forms to add one) inside the panel, so you never leave your notes. **File → Start Over** goes back to a first launch: a confirm
 screen in the same window lists what will be cleared (your notes, the interface your AI built, the
 saved AI connections and keys; each is a checkbox) and nothing happens until you type `RESET` and click the button
@@ -380,8 +380,8 @@ features/<name>/        one folder per feature: its script and its stylesheet
 * **Keyboard shortcuts.** **Help, Keyboard Shortcuts** opens a small dialog over the page you are on (Esc or
   Close puts it away) listing the shortcuts: the AI panel, undo and reload (as set under `[hotkeys]` in
   `config.toml`), new note, the AI panel's own keys and, on Windows, the menu keys. The core fills the list
-  in and runs `src-tauri/src/shortcuts.js` in the page, so it also works from the native menu and over the
-  setup screens or a broken interface.
+  in (`src/dialogs.rs`, which does About too) and runs `src-tauri/src/dialog.js` in the page, so it also works
+  from the native menu and over the setup screens or a broken interface.
 * **Set up Ollama.** **Help, Set Up Ollama** walks through running a model on your own computer: install,
   start, download a model (commands to copy), then pick one and use it, with where each step stands now.
   Models that run on Ollama's own servers (names ending in `cloud`) are left out of its list. The suggested

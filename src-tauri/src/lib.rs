@@ -11,6 +11,7 @@ pub mod command_bar;
 pub mod commands;
 pub mod config;
 pub mod db;
+pub mod dialogs;
 pub mod import;
 pub mod jail;
 pub mod leaving;
@@ -26,7 +27,6 @@ pub mod protocol;
 pub mod redact;
 pub mod reload;
 pub mod reminders;
-pub mod shortcuts;
 pub mod snapshot;
 pub mod state;
 pub mod usage;
@@ -164,9 +164,13 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
             }
             "ai.setup" => onboarding::open(app, onboarding::Step::Ai)?,
             "help.welcome" => onboarding::open(app, onboarding::Step::Welcome)?,
-            // A small dialog over the page that is showing, not a screen of its own.
-            "help.shortcuts" => shortcuts::show(app, &state.config.hotkeys)?,
-            "help.about" => onboarding::open(app, onboarding::Step::About)?,
+            // Small dialogs over the page that is showing, not screens of their own.
+            "help.shortcuts" => dialogs::show(app, &dialogs::shortcuts(&state.config.hotkeys, CUSTOM_TITLEBAR))?,
+            "help.about" => {
+                let renamed = !state.ai.custom_app_name().is_empty();
+                let version = app.package_info().version.to_string();
+                dialogs::show(app, &dialogs::about(&state.ai.app_name(), renamed, &version, &state.config.hotkeys))?
+            }
             "help.ollama" => onboarding::open(app, onboarding::Step::Ollama)?,
             "help.usage" => onboarding::open(app, onboarding::Step::Usage)?,
             "help.ideas" => onboarding::open(app, onboarding::Step::Ideas)?,

@@ -296,7 +296,7 @@ Only skip a theme if the user explicitly asks you to (for example "remove the re
 note that in `FEATURES.md`.
 
 **What a restyle reaches outside your page.** The title bar follows your `body` colors. The AI
-panel and the app's own screens (setup, About, Trash and so on) follow these tokens as set on
+panel and the app's own screens (setup, Trash and so on) follow these tokens as set on
 `:root`: `--bg-primary --bg-surface --bg-hover --border --text-primary --text-muted --accent
 --accent-contrast --ok --danger --font-sans`. So set them there, not only on your own containers.
 They take nothing else (no selectors, decorations or layout), and what asks the user for

@@ -6,7 +6,7 @@ import { test, expect } from '../support/fixtures';
 const windows = process.platform === 'win32';
 
 test.describe('Window, menus and UI history', () => {
-  test('Help, About opens the About screen, and Back returns to the notes', async ({ app, ui }) => {
+  test('Help, About opens a dialog over the notes, reached with the keyboard', async ({ app, ui }) => {
     test.skip(!windows, 'the in-window title bar is Windows only');
     await ui.keyboard.press('Alt+h'); // Help, with "Welcome Tour" focused
     await ui.keyboard.press('ArrowDown'); // "Set Up Ollama"
@@ -15,17 +15,22 @@ test.describe('Window, menus and UI history', () => {
     await ui.keyboard.press('ArrowDown'); // "Ideas to Build"
     await ui.keyboard.press('ArrowDown'); // "About Malleable Notes"
     await ui.keyboard.press('Enter');
-    await expect(ui).toHaveURL(/onboarding\.html/);
-    await expect(ui.locator('h1')).toHaveText('Malleable Notes');
-    await expect(ui.locator('.facts')).toContainText('Version');
-    await ui.getByRole('button', { name: 'Back to my notes' }).click();
+    const dialog = ui.locator('mn-dialog[data-name="about"]');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute('aria-label', 'Malleable Notes');
+    await expect(ui).not.toHaveURL(/onboarding\.html/);
+    await app.menu('help.shortcuts'); // one dialog at a time
+    await expect(ui.locator('mn-dialog')).toHaveCount(1);
+    await expect(dialog).toHaveCount(0);
+    await ui.keyboard.press('Escape');
+    await expect(ui.locator('mn-dialog')).toHaveCount(0);
     await app.notesReady();
   });
 
-  // The dialog lives in a closed shadow root, so its text can't be read from here (the list itself is
-  // unit-tested in shortcuts.rs). What can be seen is that it is on the page, and that it goes away.
+  // A dialog lives in a closed shadow root, so its text can't be read from here (what it shows is
+  // unit-tested in dialogs.rs). What can be seen is that it is on the page, and that it goes away.
   test('Help, Keyboard Shortcuts opens a dialog over the notes, and Esc closes it', async ({ app, ui }) => {
-    const dialog = ui.locator('mn-shortcuts');
+    const dialog = ui.locator('mn-dialog[data-name="shortcuts"]');
     await expect(dialog).toHaveCount(0);
     await app.menu('help.shortcuts');
     await expect(dialog).toBeVisible();
@@ -43,9 +48,9 @@ test.describe('Window, menus and UI history', () => {
     await ui.keyboard.press('ArrowDown'); // "Set Up Ollama"
     await ui.keyboard.press('ArrowDown'); // "Keyboard Shortcuts"
     await ui.keyboard.press('Enter');
-    await expect(ui.locator('mn-shortcuts')).toBeVisible();
+    await expect(ui.locator('mn-dialog[data-name="shortcuts"]')).toBeVisible();
     await ui.keyboard.press('Escape');
-    await expect(ui.locator('mn-shortcuts')).toHaveCount(0);
+    await expect(ui.locator('mn-dialog')).toHaveCount(0);
   });
 
   // The screen looks at the real computer (is Ollama there, which models), so only what shows either

@@ -14,7 +14,7 @@ test('a restyle reaches the app screens, but not what asks to be agreed to', asy
   await expect(panel.locator('body')).toHaveCSS('background-color', 'rgb(10, 17, 40)');
 
   const body = ui.locator('body');
-  await app.menu('help.about');
+  await app.menu('help.ideas');
   await expect(ui.locator('h1')).toBeVisible();
   await expect(body).toHaveCSS('background-color', 'rgb(10, 17, 40)');
   await expect(body).toHaveCSS('font-family', /^Georgia/);
@@ -43,7 +43,7 @@ test('with the default interface, Reading keeps its serif on the screens', async
   const panel = await app.openPanel();
   await expect(panel.locator('body')).toHaveCSS('background-color', 'rgb(245, 240, 230)');
 
-  await app.menu('help.about');
+  await app.menu('help.ideas');
   await expect(ui.locator('h1')).toBeVisible();
   await expect(ui.locator('body')).toHaveCSS('background-color', 'rgb(245, 240, 230)');
   await expect(ui.locator('body')).toHaveCSS('font-family', /Palatino/);

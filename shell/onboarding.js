@@ -21,7 +21,6 @@ const EXAMPLES = [
 const state = {
   step: 'welcome',
   appearance: 'system', // the saved base look: system | light | dark | reading
-  version: '', // the app's version, for the About screen
   appName: 'Malleable Notes', // what the app is called now
   defaultName: 'Malleable Notes', // what it is called without a name of the user's own
   customName: '', // the user's own name, saved ('' while there is none)
@@ -68,10 +67,10 @@ function setStep(step) {
 }
 
 // The step to show for a name sent by the core: the numbered ones, or the
-// separate "Start over", "Reset to the default interface", "About", "All changes", HTTP,
+// separate "Start over", "Reset to the default interface", "All changes", HTTP,
 // "App size and usage", "Ideas to build", "Set up Ollama", "Libraries", "Trash", "Note history",
 // "Import notes", "Export notes", "Restore a backup" and settings problem screens.
-const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'trash', 'notehistory', 'import', 'export', 'backups', 'problem'].includes(name) ? name : 'welcome');
+const stepFrom = (name) => (['ai', 'reset', 'resetui', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'trash', 'notehistory', 'import', 'export', 'backups', 'problem'].includes(name) ? name : 'welcome');
 
 // Set by a screen that keeps working while it is showing (the usage screen measures every couple of
 // seconds): called when another screen takes its place, so it stops.
@@ -87,7 +86,7 @@ function render() {
   progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
   onLookChange = null;
-  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, trash: trashView, notehistory: noteHistoryView, import: importView, export: exportView, backups: backupsView, problem: problemView }[state.step]();
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, trash: trashView, notehistory: noteHistoryView, import: importView, export: exportView, backups: backupsView, problem: problemView }[state.step]();
   view.replaceChildren(page);
   document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }
@@ -625,28 +624,6 @@ function resetUiView() {
     ),
     guard.ask,
     h('div', { class: 'actions' }, linkBtn('Cancel', () => call('close').catch((e) => toast(String(e)))), h('span', { class: 'spacer' }), guard.go),
-  );
-}
-
-// ---------------------------------------------------------------- about
-
-function aboutView() {
-  return h(
-    'div',
-    { class: 'page' },
-    h('h1', {}, state.appName),
-    h('p', { class: 'lead' }, 'A local-first note app whose look and features are rewritten, while you watch, by an AI that you connect.'),
-    h(
-      'div',
-      { class: 'facts' },
-      fact('Version', state.version || 'unknown'),
-      // Renamed: still say what it is made from.
-      state.customName ? fact('Made with', state.defaultName) : null,
-      fact('Your notes stay on this computer', 'They live in a database on this machine, and File, Open Data Folder shows where. There is no account, and nothing leaves the computer unless you ask an online AI about your notes. You are asked first, and AI settings lets you allow every AI or none.'),
-      fact('Every change can be undone', 'Each change to the interface is saved as a version. UI, Restore Version brings any of them back, and Ctrl+Shift+Z undoes the last one.'),
-      fact('Built with', 'Rust and Tauri for the app, and Alpine.js in the default interface.'),
-    ),
-    h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),
   );
 }
 
@@ -1660,7 +1637,6 @@ async function init() {
     state.historyNote = ctx.history_note || null;
     state.damaged = ctx.damaged || '';
     state.problemHeading = ctx.problem_heading || '';
-    state.version = ctx.version || '';
     // Opened again from the menu: paint in the look the user already chose.
     state.appearance = ctx.appearance || 'system';
     applyAppearance(state.appearance);
@@ -1687,7 +1663,6 @@ listen('setup:goto', async (e) => {
     state.historyNote = ctx.history_note || null;
     state.damaged = ctx.damaged || '';
     state.problemHeading = ctx.problem_heading || '';
-    state.version = ctx.version || state.version;
     applyAppearance(state.appearance);
     applyTheme(ctx.theme);
     applyName(ctx);

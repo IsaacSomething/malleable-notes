@@ -1,14 +1,16 @@
-// Help, Keyboard Shortcuts: a small dialog over the page that lists the shortcuts. The core runs
-// this script in the main window's page when the menu item is chosen, with the list filled in from
-// the user's settings (shortcuts.rs), so it works on every platform and over any page: the notes,
-// the setup screens, the recovery page. It lives in a closed shadow root, starts below the title
-// bar so the window buttons keep working, stays clear of the docked AI panel, and takes its
-// colours from the page. It only shows text: it has no access to anything.
+// The Help menu's small dialogs (Keyboard Shortcuts, About), drawn over the page. The core runs this
+// script in the main window's page when a menu item is chosen, with what to show filled in
+// (dialogs.rs), so it works on every platform and over any page: the notes, the setup screens, the
+// recovery page. It lives in a closed shadow root, starts below the title bar so the window buttons
+// keep working, stays clear of the docked AI panel, and takes its colours from the page. It only
+// shows text: it has no access to anything.
 (() => {
-  const GROUPS = /*__SHORTCUTS__*/ [];
-  const TAG = 'mn-shortcuts';
+  const SPEC = /*__DIALOG__*/ {}; // { name, title, lead?, sections: [{ title?, rows?, note? }] }
+  const TAG = 'mn-dialog';
   const html = document.documentElement;
-  if (!html || document.querySelector(TAG)) return; // no page yet, or the dialog is already showing
+  const showing = document.querySelector(TAG);
+  if (!html || showing?.dataset.name === SPEC.name) return; // no page yet, or this one is already up
+  showing?.mnClose?.(); // one dialog at a time
 
   const CSS = `
     :host { --muted: color-mix(in srgb, var(--fg) 62%, var(--bg)); --line: color-mix(in srgb, var(--fg) 15%, var(--bg)); }
@@ -19,8 +21,10 @@
             border-radius: 8px; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35); outline: 0; }
     h2 { margin: 0 0 2px; font-size: 16px; font-weight: 600; }
     h3 { margin: 20px 0 6px; font: 500 11px ui-monospace, Consolas, monospace; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+    .lead { margin: 6px 0 0; }
+    .lead + .row { margin-top: 16px; }
     .row { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; padding: 7px 0; border-top: 1px solid var(--line); }
-    .keys { flex: none; font: 12.5px ui-monospace, Consolas, monospace; white-space: nowrap; }
+    .value { flex: none; font: 12.5px ui-monospace, Consolas, monospace; white-space: nowrap; }
     .note { margin: 8px 0 0; color: var(--muted); font-size: 12.5px; }
     .actions { display: flex; justify-content: flex-end; margin-top: 20px; }
     button { padding: 6px 18px; border: 1px solid var(--line); border-radius: 5px; background: color-mix(in srgb, var(--fg) 6%, var(--bg));
@@ -54,9 +58,10 @@
   const top = bar ? Math.round(bar.getBoundingClientRect().bottom) : 0;
 
   const host = document.createElement(TAG);
+  host.dataset.name = SPEC.name;
   host.setAttribute('role', 'dialog');
   host.setAttribute('aria-modal', 'true');
-  host.setAttribute('aria-label', 'Keyboard shortcuts');
+  host.setAttribute('aria-label', SPEC.title);
   // Just under the title bar's own layer, so that bar's menus still open above the dialog.
   host.style.cssText = `all: initial !important; display: block !important; position: fixed !important; z-index: 2147483646 !important; top: ${top}px !important; right: 0 !important; bottom: 0 !important; left: var(--mn-dock, 0px) !important;`;
   host.style.setProperty('--bg', bg);
@@ -66,15 +71,16 @@
 
   const scrim = el('div', 'scrim');
   const card = el('div', 'card');
-  card.append(el('h2', '', 'Keyboard shortcuts'));
-  for (const group of GROUPS) {
-    card.append(el('h3', '', group.title));
-    for (const row of group.rows) {
+  card.append(el('h2', '', SPEC.title));
+  if (SPEC.lead) card.append(el('p', 'lead', SPEC.lead));
+  for (const section of SPEC.sections) {
+    if (section.title) card.append(el('h3', '', section.title));
+    for (const row of section.rows || []) {
       const line = el('div', 'row');
-      line.append(el('span', 'what', row.what), el('span', 'keys', row.keys));
+      line.append(el('span', 'what', row.what), el('span', 'value', row.value));
       card.append(line);
     }
-    if (group.note) card.append(el('p', 'note', group.note));
+    if (section.note) card.append(el('p', 'note', section.note));
   }
   const closeButton = el('button', '', 'Close');
   closeButton.type = 'button';
@@ -103,7 +109,8 @@
   closeButton.addEventListener('click', close);
   scrim.addEventListener('mousedown', (e) => e.target === scrim && close()); // a click on the dimmed part
   document.addEventListener('keydown', onKey, true);
+  host.mnClose = close;
 
   html.append(host);
-  closeButton.focus();
+  closeButton.focus({ preventScroll: true }); // in a small window, start at the top
 })();

@@ -109,7 +109,7 @@ test.describe('Words not saved yet', () => {
   });
 
   test("survive one of the app's own screens taking over", async ({ app, ui }) => {
-    await typeThen(ui, () => app.menu('help.about'));
+    await typeThen(ui, () => app.menu('help.ideas'));
     await expect(ui).toHaveURL(/onboarding\.html/);
     await expect.poll(() => bodies(app)).toEqual([words]);
   });

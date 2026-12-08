@@ -75,8 +75,6 @@ pub enum Step {
     /// The "Reset to the default interface" confirmation (UI menu): a word to type, then a button
     /// that asks to be clicked twice. The menu item opens this; it does not reset anything itself.
     ResetUi,
-    /// The About screen (Help menu).
-    About,
     /// Every version of the interface (UI menu, Restore Version, View All Changes).
     History,
     /// The HTTP endpoint and its token, for connecting another AI tool (AI menu).
@@ -526,8 +524,6 @@ pub async fn setup_call(
             "default_app_name": DEFAULT_APP_NAME,
             "custom_app_name": state.ai.custom_app_name(),
             "max_app_name_chars": MAX_APP_NAME_CHARS,
-            // Shown on the About screen.
-            "version": app.package_info().version.to_string(),
             // What the "problem" screen says (empty unless there is one).
             "problem": app.try_state::<Problem>().map(|p| p.0.lock().unwrap().1.clone()),
             "problem_heading": app.try_state::<Problem>().and_then(|p| p.0.lock().unwrap().0),
@@ -1004,7 +1000,6 @@ mod tests {
     fn screen_names_match_what_the_page_expects() {
         // shell/onboarding.js `stepFrom` knows these names.
         assert_eq!(serde_json::to_value(Step::History).unwrap(), json!("history"));
-        assert_eq!(serde_json::to_value(Step::About).unwrap(), json!("about"));
         assert_eq!(serde_json::to_value(Step::Http).unwrap(), json!("http"));
         assert_eq!(serde_json::to_value(Step::Usage).unwrap(), json!("usage"));
         assert_eq!(serde_json::to_value(Step::Ideas).unwrap(), json!("ideas"));
