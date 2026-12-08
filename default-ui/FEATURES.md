@@ -29,16 +29,16 @@ This file is the map of the app's interface. **Read it first; update it with eve
   that component: attaching files), `format.js` (`noteFormat()`, also part of it: the list's text), `save.js`
   (`noteSaving()`, also part of it: saving the open note), `notes.css`.
 - Slot: `content`.
-- What it does: note list (every note is loaded; rows are drawn as you scroll) with search, pin and delete; a plain-text title and body editor with autosave.
+- What it does: note list (every note is loaded; rows are drawn as you scroll) with search and delete; a plain-text title and body editor with autosave.
   A note that can't be saved stays open until it can be: call `keepSaved()` before leaving one. Typing is saved
   after a short pause, at least every 2 seconds, and on `pagehide` (the app sends one before it closes).
   Delete moves the note to the app's Trash; History opens the app's screen of its earlier versions
   (`notesApi.showHistory(id)`).
-  Files are attached with the Attach button, by pasting or by dropping them on the editor (`notesApi.attach`);
+  Files are attached by pasting or by dropping them on the editor (`notesApi.attach`), with no button for it;
   each adds a line to the body. Pictures show in the text where that line is (double-click asks to open one);
   other files stay as their line, and are listed under the text to open.
-- Data: items of `kind` `note` using `title`, `body`, `pinned`. No `meta` fields. There is no archive: items with
-  `archived` set are listed and searched like the rest.
+- Data: items of `kind` `note` using `title`, `body`. No `meta` fields. There is no archive and no pinning: items
+  with `archived` or `pinned` set are listed (newest change first) and searched like the rest.
 - Transient state (`uiState` keys): `query`, `selectedId`, `caret`.
 - Events emitted: `notes:status` on `window`, `detail: { count, words, edited }`: how many notes the
   list shows, and the open note's word count and last-saved ISO time (both `null` when no note is open).

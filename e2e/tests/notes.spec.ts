@@ -60,17 +60,12 @@ test.describe('Notes', () => {
     await expect(ui.locator('.list-empty')).toHaveText('No matching notes');
   });
 
-  test('pinning puts a note at the top of the list', async ({ app, ui }) => {
-    await seed(app, ui, [
-      ['Older note', 'written first'],
-      ['Newer note', 'written second'],
-    ]);
-    await expect(ui.locator('.note-row .row-title').first()).toHaveText('Newer note');
+  test('there is no pinning, and a note marked pinned sits where its date puts it', async ({ app, ui }) => {
+    await ui.evaluate(() => (window as any).notesApi.upsert({ kind: 'note', title: 'Older note', body: 'written first', pinned: true }));
+    await seed(app, ui, [['Newer note', 'written second']]);
+    await expect(ui.locator('.note-row .row-title')).toHaveText(['Newer note', 'Older note']);
     await ui.locator('.note-row', { hasText: 'Older note' }).click();
-    await ui.locator('.toolbar-actions').getByRole('button', { name: 'Pin' }).click();
-    await expect(ui.locator('.note-row .row-title').first()).toHaveText('Older note');
-    await expect(ui.locator('.note-row', { hasText: 'Older note' }).locator('.pin')).toBeVisible();
-    await expect(ui.locator('.toolbar-actions').getByRole('button', { name: 'Unpin' })).toBeVisible();
+    await expect(ui.locator('.toolbar-actions button')).toHaveText(['History', 'Delete']);
   });
 
   test('there is no archive, and a note marked archived is listed and found like any other', async ({ app, ui }) => {

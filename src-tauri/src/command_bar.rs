@@ -196,7 +196,7 @@ fn ensure_panel(app: &AppHandle) -> Result<Webview> {
         // handles drops itself, and refuses every drop that isn't an image it can attach.
         .disable_drag_drop_handler()
         .on_new_window(|url, _| {
-            tracing::warn!("blocked new window for {url}");
+            tracing::warn!("blocked new window for {}", crate::applog::site(&url));
             tauri::webview::NewWindowResponse::Deny
         });
     if let Some(bg) = look.background() {

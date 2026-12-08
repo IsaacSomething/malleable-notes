@@ -214,6 +214,8 @@ impl AppState {
     pub fn answer_held_change(&self, allow: bool) {
         if allow {
             self.outside.read_notes.store(false, Ordering::SeqCst);
+            // The next hold is a new question, however soon it comes.
+            self.throttle.lock().unwrap().remove("change_held");
         }
         self.outside.held.store(false, Ordering::SeqCst);
     }

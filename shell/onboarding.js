@@ -28,7 +28,8 @@ const state = {
   nameDraft: '', // what the name field holds
   maxNameChars: 40,
   firstRun: false, // the welcome flow has not been finished
-  problem: '', // what the settings problem screen says
+  problem: '', // what the problem screen says
+  problemHeading: '', // its heading, when it is not about the settings
   historyNote: null, // the note the history screen was opened for (null: the list of notes)
   damaged: '', // what the backups screen says about a database found damaged
 };
@@ -37,7 +38,7 @@ const state = {
 
 // Small DOM helpers, and the "connect an AI" screens, are shared with the AI panel's
 // settings view (ai-connect.js).
-const { h, btn, linkBtn, toast, setStatus } = window.AiConnect;
+const { h, btn, linkBtn, twiceBtn, toast, setStatus, ARMED_FOR_MS, SETTLE_MS } = window.AiConnect;
 
 // Step 4, connecting an AI. A saved AI moves on to the last step.
 const connectAi = window.AiConnect.create({
@@ -358,8 +359,6 @@ function tryView() {
 // deliberate steps: type a word, click the button (which then asks to be clicked again), and click
 // it again. The core checks the word as well (onboarding.rs, `confirmed`).
 const CONFIRM_WORD = 'RESET';
-const ARMED_FOR_MS = 5000; // the second click has to come within this long...
-const SETTLE_MS = 700; // ...but not in the same moment: a double-click counts as one click
 
 // `words()` gives the button's `label`, what it reads once clicked (`again`) and while at work
 // (`busy`), and the `warning` shown between the two clicks. `run(typed)` does the thing.
@@ -628,16 +627,16 @@ function aboutView() {
   );
 }
 
-// ---------------------------------------------------------------- a settings problem
+// ---------------------------------------------------------------- a problem
 
-// A settings file could not be read (at startup) or written (from a menu). The core says what
-// happened; the page only shows it and leads on.
+// A settings file could not be read (at startup) or written (from a menu), or an undo or a restore
+// failed. The core says what happened; the page only shows it and leads on.
 function problemView() {
   const onwards = () => (state.firstRun ? setStep('welcome') : call('close').catch((e) => toast(String(e))));
   return h(
     'div',
     { class: 'page' },
-    h('h1', {}, 'There is a problem with your settings'),
+    h('h1', {}, state.problemHeading || 'There is a problem with your settings'),
     ...state.problem.split('\n\n').map((text) => h('p', { class: 'lead' }, text)),
     h(
       'div',
@@ -1284,29 +1283,6 @@ const when = (iso) => {
 
 const oneLine = (text) => text.replace(/\s+/g, ' ').trim().slice(0, 100);
 
-/** A word that removes something for good, or replaces what is there, so it asks to be clicked twice. */
-function twiceBtn(label, again, action, cls = 'small danger') {
-  let armedAt = 0;
-  let timer = null;
-  const disarm = () => {
-    armedAt = 0;
-    button.textContent = label;
-  };
-  const button = btn(label, () => {
-    if (!armedAt) {
-      armedAt = Date.now();
-      button.textContent = again;
-      timer = setTimeout(disarm, ARMED_FOR_MS);
-      return;
-    }
-    if (Date.now() - armedAt < SETTLE_MS) return; // a double-click counts as one click
-    clearTimeout(timer);
-    disarm();
-    action();
-  }, cls);
-  return button;
-}
-
 const backToNotes = () => btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary');
 
 function trashView() {
@@ -1649,6 +1625,7 @@ async function init() {
     state.problem = ctx.problem || '';
     state.historyNote = ctx.history_note || null;
     state.damaged = ctx.damaged || '';
+    state.problemHeading = ctx.problem_heading || '';
     state.version = ctx.version || '';
     // Opened again from the menu: paint in the look the user already chose.
     state.appearance = ctx.appearance || 'system';
@@ -1674,6 +1651,7 @@ listen('setup:goto', async (e) => {
     state.problem = ctx.problem || '';
     state.historyNote = ctx.history_note || null;
     state.damaged = ctx.damaged || '';
+    state.problemHeading = ctx.problem_heading || '';
     state.version = ctx.version || state.version;
     applyAppearance(state.appearance);
     applyName(ctx);

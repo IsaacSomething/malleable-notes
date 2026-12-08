@@ -32,6 +32,32 @@
   const btn = (label, onclick, cls = '') => h('button', { class: `btn ${cls}`.trim(), type: 'button', onclick }, label);
   const linkBtn = (label, onclick) => h('button', { class: 'link', type: 'button', onclick }, label);
 
+  const ARMED_FOR_MS = 5000; // the second click has to come within this long...
+  const SETTLE_MS = 700; // ...but not in the same moment: a double-click counts as one click
+
+  /** A word that removes something for good, or replaces what is there, so it asks to be clicked twice. */
+  function twiceBtn(label, again, action, cls = 'small danger') {
+    let armedAt = 0;
+    let timer = null;
+    const disarm = () => {
+      armedAt = 0;
+      button.textContent = label;
+    };
+    const button = btn(label, () => {
+      if (!armedAt) {
+        armedAt = Date.now();
+        button.textContent = again;
+        timer = setTimeout(disarm, ARMED_FOR_MS);
+        return;
+      }
+      if (Date.now() - armedAt < SETTLE_MS) return;
+      clearTimeout(timer);
+      disarm();
+      action();
+    }, cls);
+    return button;
+  }
+
   function toast(text) {
     const t = h('div', { class: 'toast' }, text);
     document.body.append(t);
@@ -185,7 +211,7 @@
                 h('div', { class: 'detail' }, p.detail),
               ),
               p.active ? '' : btn('Use', () => activate(p.name), 'small'),
-              btn('Remove', () => remove(p), 'small danger'),
+              twiceBtn('Remove', 'Click again to remove', () => remove(p)),
             ),
           ),
         );
@@ -383,6 +409,8 @@
       };
       try {
         const test = await call('test_provider', target);
+        // Cancel, Back or Close took the screen away while it was being tested: connect nothing.
+        if (!statusEl.isConnected) return false;
         if (!test.ok) {
           setStatus(statusEl, 'bad', test.message, h('span', {}, ' '), linkBtn('Save anyway', () => save(spec, statusEl)));
           return false;
@@ -620,7 +648,7 @@
   }
 
   Object.defineProperty(window, 'AiConnect', {
-    value: Object.freeze({ h, btn, linkBtn, toast, setStatus, create }),
+    value: Object.freeze({ h, btn, linkBtn, twiceBtn, toast, setStatus, create, ARMED_FOR_MS, SETTLE_MS }),
     writable: false,
     configurable: false,
   });

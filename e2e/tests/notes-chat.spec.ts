@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import { BRIDGE_EXE, type App } from '../support/app';
 import type { ChatMessage, ChatRequest } from '../support/mock-ollama';
-import { test, expect, sendMessage } from '../support/fixtures';
+import { test, expect, addFiles, sendMessage } from '../support/fixtures';
 
 // Asking the AI panel what the notes say. Three read-only tools answer (data_search_notes,
 // data_list_notes, data_read_note); an AI on this computer may use them straight away, any other AI
@@ -157,6 +157,26 @@ test.describe('Talking to the notes, with a cloud model behind the local Ollama 
     await expect(panel.locator('.msg.agent').last()).toContainText('they squeak');
   });
 
+  test('the message sent after Allow leaves what is being typed, and its pictures, alone', async ({ app, mock }) => {
+    await addNote(app, 'Car', 'The Honda brakes squeak when it is cold.');
+    mock.reply = (req) =>
+      toolResultsThisRequest(req).length === 0 ? { toolCall: { name: 'data_list_notes', arguments: {} } } : { text: 'Waiting.' };
+    const panel = await app.openPanel();
+    await sendMessage(panel, 'What did I note about my brakes?');
+    await expect(panel.locator('.msg.agent').last()).toContainText('Waiting');
+    await panel.locator('#input').fill('and my next question is');
+    await addFiles(panel, 'paste', [{ name: 'shot.png', type: 'image/png' }]);
+    await expect(panel.locator('#attachments .thumb')).toHaveCount(1);
+
+    await panel.locator('.consent-card').getByRole('button', { name: 'Allow' }).click();
+    await expect(panel.locator('.msg.user')).toHaveCount(2);
+    await expect(panel.locator('.msg.user').last()).toContainText('carry on with my last question');
+    await expect(panel.locator('.msg.user').last().locator('img')).toHaveCount(0);
+    await expect(panel.locator('#input')).toHaveValue('and my next question is');
+    await expect(panel.locator('#attachments .thumb')).toHaveCount(1);
+    expect(mock.lastUserMessage()?.images ?? []).toHaveLength(0);
+  });
+
   test('a connected tool and the AI in the panel are each asked about, by name', async ({ app, mock }) => {
     await addNote(app, 'Car', 'The Honda brakes squeak when it is cold.');
     mock.reply = (req) =>
@@ -208,6 +228,28 @@ test.describe('Talking to the notes, with an AI from outside the app', () => {
       // The AI in the panel asked for nothing, so nothing was said to it.
       await expect(panel.locator('.msg.user')).toHaveCount(0);
       expect(mock.requests).toHaveLength(0);
+    } finally {
+      bridge.close();
+    }
+  });
+
+  test('a question already answered does not stand in for the next one', async ({ app }) => {
+    const panel = await app.openPanel();
+    const bridge = await new Bridge(app.home).start();
+    try {
+      await bridge.tool('data_list_notes', {});
+      const allow = panel.locator('.consent-card').getByRole('button', { name: 'Allow' });
+      await allow.click();
+      await expect(panel.locator('.consent-card')).toContainText('Ask your tool to try again');
+
+      // The user takes it back under AI settings: the next refusal has to be asked about.
+      await panel.locator('#ai-settings').click();
+      await panel.locator('#notes-access').selectOption('ask');
+      await expect.poll(() => fs.readFileSync(`${app.home}/config.toml`, 'utf8')).not.toContain('notes_access = "allow"');
+      await panel.keyboard.press('Escape');
+      await panel.waitForTimeout(5_100); // the app asks about a tool at most once in 5 seconds
+      expect((await bridge.tool('data_list_notes', {})).refused).toBe(true);
+      await expect(allow).toBeVisible();
     } finally {
       bridge.close();
     }
@@ -337,6 +379,12 @@ test.describe('A tool from outside that has read the notes', () => {
       await expect(card).toContainText('Ask your tool to try again');
       expect((await write('after')).refused).toBe(false);
       expect(fs.existsSync(app.uiFile('features/after/after.js'))).toBe(true);
+
+      // It reads the notes again, so the next change needs a new OK.
+      await bridge.tool('data_list_notes', {});
+      expect((await write('again')).refused).toBe(true);
+      await card.getByRole('button', { name: 'Allow' }).click();
+      await expect.poll(async () => (await write('again')).refused).toBe(false);
     } finally {
       bridge.close();
     }

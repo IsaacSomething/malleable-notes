@@ -77,11 +77,18 @@ pub async fn attachments_list(state: S<'_>, item_id: String) -> Result<Vec<Attac
 }
 
 #[tauri::command]
-pub async fn ui_revert(state: S<'_>, steps: Option<usize>) -> Result<Option<CommitInfo>, String> {
+pub async fn ui_revert(app: AppHandle, state: S<'_>, steps: Option<usize>) -> Result<Option<CommitInfo>, String> {
     if !state.throttle("revert", Duration::from_millis(400)) {
         return Ok(None);
     }
-    blocking(state, move |s| s.revert(steps.unwrap_or(1)).map(Some)).await
+    let done = blocking(state, move |s| s.revert(steps.unwrap_or(1)).map(Some)).await;
+    // Ctrl+Shift+Z and an interface's own Undo have nowhere to say why nothing happened.
+    if let Err(why) = &done {
+        if let Err(e) = crate::onboarding::show_problem(&app, Some(crate::onboarding::NOT_UNDONE), why.clone()) {
+            tracing::warn!("could not say that the undo failed: {e:#}");
+        }
+    }
+    done
 }
 
 #[tauri::command]

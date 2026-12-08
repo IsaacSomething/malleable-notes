@@ -644,7 +644,7 @@ let afterDone = null; // a message to send when the running request ends
 
 function showConsent({ ai, outside, name }) {
   const from = outside ? 'outside' : 'panel';
-  if (log.querySelector(`.consent-card[data-from="${from}"]`)) return; // one question at a time from each
+  if (log.querySelector(`.consent-card[data-from="${from}"]:not(.answered)`)) return; // one question at a time from each
   const who = ai || 'The AI';
   const card = el('div', 'permission consent-card');
   card.dataset.from = from;
@@ -685,7 +685,7 @@ function showConsent({ ai, outside, name }) {
 // change the app until the user says so: a note can hold instructions. The core opens the panel and
 // sends `held`; a panel that was not there to hear it asks with `acp_held`.
 function showHeld() {
-  if (log.querySelector('.held-card')) return; // one question at a time
+  if (log.querySelector('.held-card:not(.answered)')) return; // one question at a time
   const card = el('div', 'permission held-card');
   card.append(
     el('div', 'title', 'Let a connected tool change the app?'),
@@ -1059,18 +1059,23 @@ function userMessage(text, images) {
   return msg;
 }
 
-async function send(text) {
-  text = (text ?? input.value).trim();
-  const images = attachments;
+// Sends what is typed and added. Given a message of its own (the follow-up after Allow, an example
+// that was clicked), it sends that alone: the user may be in the middle of the next one.
+async function send(own) {
+  const typed = own === undefined;
+  const text = (own ?? input.value).trim();
+  const images = typed ? attachments : [];
   if ((!text && !images.length) || busy) return;
   if (agentState === 'unconfigured') {
     if (!log.querySelector('.setup-card')) append(setupCard());
     return;
   }
-  input.value = '';
-  autosize();
-  attachments = [];
-  renderAttachments();
+  if (typed) {
+    input.value = '';
+    autosize();
+    attachments = [];
+    renderAttachments();
+  }
   agentEl = null;
   thoughtEl = null;
   if (log.querySelector('.msg')) append(el('hr', 'divider'));
@@ -1095,7 +1100,7 @@ async function send(text) {
       input.value = text;
       autosize();
     }
-    if (!attachments.length) {
+    if (typed && !attachments.length) {
       attachments = images;
       renderAttachments();
     }

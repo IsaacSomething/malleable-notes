@@ -24,7 +24,6 @@ Features.register({
             <li class="note-row" :class="{ active: note.id === selectedId }" @click="select(note.id)">
               <div class="row-top">
                 <span class="row-title" x-text="displayTitle(note)"></span>
-                <span class="pin" x-show="note.pinned" title="Pinned"></span>
               </div>
               <div class="row-snippet" x-text="snippet(note)"></div>
               <div class="row-date" x-text="relativeTime(note.updated_at)"></div>
@@ -41,10 +40,7 @@ Features.register({
             <div class="toolbar">
               <span class="save-state" :class="attachError ? 'error' : saveState" x-text="attachError || saveLabel()" :title="saveState === 'error' ? saveError : ''"></span>
               <div class="toolbar-actions">
-                <button class="ghost" @mousedown.prevent @click="$refs.picker.click()" title="Add a picture or another file">Attach</button>
-                <input type="file" multiple hidden x-ref="picker" @change="addFiles($event.target.files); $event.target.value = ''">
                 <button class="ghost" @click="keepSaved().then((ok) => ok && notesApi.showHistory(current.id))">History</button>
-                <button class="ghost" @click="togglePin()" x-text="current.pinned ? 'Unpin' : 'Pin'"></button>
                 <button class="ghost danger" @click="deleteCurrent()" x-text="confirmDelete ? 'Click again to delete' : 'Delete'"></button>
               </div>
             </div>
@@ -131,9 +127,7 @@ function notesFeature() {
 
     get visibleNotes() {
       if (this.results) return this.results;
-      return [...this.notes].sort(
-        (a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at),
-      );
+      return [...this.notes].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
     },
 
     get wordCount() {
@@ -192,13 +186,6 @@ function notesFeature() {
         const j = this.results.findIndex((n) => n.id === item.id);
         if (j >= 0) this.results.splice(j, 1, item);
       }
-    },
-
-    async togglePin() {
-      if (!(await this.keepSaved())) return;
-      const saved = await notesApi.upsert({ id: this.current.id, pinned: !this.current.pinned });
-      this.current.pinned = saved.pinned;
-      this.replace(saved);
     },
 
     async deleteCurrent() {

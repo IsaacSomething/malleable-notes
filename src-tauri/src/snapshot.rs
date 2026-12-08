@@ -662,6 +662,25 @@ mod tests {
     }
 
     #[test]
+    fn the_stamp_of_the_default_ui_goes_with_its_versions() {
+        // An interface from before there was a stamp.
+        let (d, s) = setup();
+        let stamp = || std::fs::read_to_string(d.path().join(paths::DEFAULT_UI_STAMP)).ok();
+        let now = Some(paths::default_ui_stamp());
+        let before = s.head_id().unwrap().to_string();
+        assert_eq!(stamp(), None);
+
+        let reset = s.reset_to_default().unwrap().unwrap().to_string();
+        assert_eq!(stamp(), now);
+        s.revert(1).unwrap();
+        assert_eq!(stamp(), None, "undoing the reset");
+        s.restore(&reset).unwrap().unwrap();
+        assert_eq!(stamp(), now);
+        s.restore(&before).unwrap().unwrap();
+        assert_eq!(stamp(), None, "back to the old interface");
+    }
+
+    #[test]
     fn agent_bursts_fold_into_one_commit() {
         let (d, s) = setup();
         let write = |f: &str, c: &str, msg: &str, session: &str| {

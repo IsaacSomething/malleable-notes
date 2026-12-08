@@ -21,6 +21,8 @@ export interface ChatMessage {
 export interface ChatRequest {
   model: string;
   messages: ChatMessage[];
+  /** False when the app is only testing the connection: one reply, in one piece. */
+  stream?: boolean;
 }
 
 export type MockReply = { text: string } | { toolCall: { name: string; arguments: Record<string, unknown> } };
@@ -32,6 +34,8 @@ export class MockOllama {
   readonly requests: ChatRequest[] = [];
   /** Make the model list slow, to watch the panel while the AI is starting. */
   tagsDelayMs = 0;
+  /** Make answers slow, to act while the app is waiting for one. */
+  chatDelayMs = 0;
   /** What to answer a chat request with. */
   reply: (req: ChatRequest) => MockReply = () => ({ text: DEFAULT_REPLY });
   private server?: http.Server;
@@ -75,6 +79,8 @@ export class MockOllama {
     if (req.method === 'POST' && req.url === '/api/chat') {
       const request = JSON.parse(body) as ChatRequest;
       this.requests.push(request);
+      if (this.chatDelayMs) await new Promise((r) => setTimeout(r, this.chatDelayMs));
+      if (request.stream === false) return json(200, { model: request.model, message: { role: 'assistant', content: 'ready' }, done: true });
       const reply = this.reply(request);
       res.writeHead(200, { 'content-type': 'application/x-ndjson' });
       const line = (v: unknown) => res.write(`${JSON.stringify(v)}\n`);

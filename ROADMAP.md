@@ -53,11 +53,11 @@ one-line note; commit that item alone (never push); then stop and wait.
 
 ### C. Things that fail without a word
 
-- [ ] **C1. A startup failure shows nothing in a release build.** Show a message box (`rfd` is already a dependency) and write a log file. Logs only go to the console today, which the release build doesn't have, so a user has nothing to send.
-- [ ] **C2. A failed Export, Revert or Restore is silent.** Reuse the `Step::Problem` screen.
-- [ ] **C3. An answered "Allow" card stops the next one appearing** until New session (`command-bar.js:643`, and line 677).
-- [ ] **C4. The automatic follow-up after Allow wipes a half-typed message** and sends your pasted images with it.
-- [ ] **C5. "Remove" deletes an AI and its key on one click,** and Connect then Cancel still switches to that AI.
+- [x] ~~**C1. A startup failure shows nothing in a release build.** Show a message box (`rfd` is already a dependency) and write a log file. Logs only go to the console today, which the release build doesn't have, so a user has nothing to send.~~ Done: a message box names the reason and the log, `app.log` in the data folder (`applog.rs`, `e2e/tests/start-failure.spec.ts`).
+- [x] ~~**C2. A failed Export, Revert or Restore is silent.** Reuse the `Step::Problem` screen.~~ Done: a failed undo or restore opens the problem screen; Export already said so on its own screen (`e2e/tests/failures.spec.ts`).
+- [x] ~~**C3. An answered "Allow" card stops the next one appearing** until New session (`command-bar.js:643`, and line 677).~~ Done: an answered card no longer counts as the open one, for both cards, and Allow on the change card ends its 5-second wait.
+- [x] ~~**C4. The automatic follow-up after Allow wipes a half-typed message** and sends your pasted images with it.~~ Done: a message the app sends itself takes nothing from the text box.
+- [x] ~~**C5. "Remove" deletes an AI and its key on one click,** and Connect then Cancel still switches to that AI.~~ Done: Remove takes a second click, and Cancel, Back or Close during the connection test connects nothing (`e2e/tests/ai-settings.spec.ts`).
 
 ### D. Dependencies and instructions
 
@@ -68,18 +68,23 @@ one-line note; commit that item alone (never push); then stop and wait.
 
 ### E. Release
 
-- [ ] **E1. License.** There isn't one, so others have no clear right to use or change the code. Your choice; MIT or Apache-2.0 allow reuse.
-- [ ] **E2. Say it is Windows only at first.** macOS and Linux have never run, including the network block.
-- [ ] **E3. Stamp the default interface's version into each installation,** so a later release knows what a user started from. Today later improvements don't reach existing users unless they reset and lose their changes.
-- [ ] **E4. Build a new installer and try it on a clean Windows account.** The one in `target/release` is from 15 November; don't publish it. The README asks users to install Rust and build the app. Unsigned, Windows will warn people.
+- [x] ~~**E1. License.** There isn't one, so others have no clear right to use or change the code. Your choice; MIT or Apache-2.0 allow reuse.~~ Done: MIT, in `LICENSE`.
+- [x] ~~**E2. Say it is Windows only at first.** macOS and Linux have never run, including the network block.~~ Done: the README's install steps and the release notes say so.
+- [x] ~~**E3. Stamp the default interface's version into each installation,** so a later release knows what a user started from. Today later improvements don't reach existing users unless they reset and lose their changes.~~ Done: `ui/.default-ui.json`, kept with each version (`paths.rs`). Nothing reads it yet, so improvements still don't reach existing users.
+- [ ] **E4. Build a new installer and try it on a clean Windows account.** The one in `target/release` is from 15 November; don't publish it. The README asks users to install Rust and build the app. Unsigned, Windows will warn people. *So far:* new installer built and the README now points to it; installed, used, updated and uninstalled on your own account with a fresh data folder; needs no Visual C++ runtime. **Left:** a clean account, the SmartScreen warning on a downloaded copy, and uploading it (after G1 and G2, then build again).
 - [ ] **E5. Automated tests and installer on GitHub.** Also a cheap way to find out whether the app builds on macOS and Linux. Don't require `cargo fmt`: it would change 837 places.
-- [ ] **E6. Version number, release notes, README screenshot, and commit `.claude/CLAUDE.md`** (ignored by git today). A version number lets a bug report say which build it is about, and a screenshot or short clip makes the app easier to believe.
+- [x] ~~**E6. Version number, release notes, README screenshot, and commit `.claude/CLAUDE.md`** (ignored by git today). A version number lets a bug report say which build it is about, and a screenshot or short clip makes the app easier to believe.~~ Done: 0.1.0, now set in `Cargo.toml` alone; `RELEASE_NOTES.md`; `docs/screenshot.png`; CLAUDE.md is committed.
 
 ### F. By hand, with the real thing
 
 - [ ] **F1.** An Ollama cloud model, Codex and Gemini CLI.
 - [ ] **F2.** A desktop notification, and the Open button on a web link.
 - [ ] **F3.** Drag a file in from Explorer, paste a real screenshot, and open a file from the card. The tests stand in for all three.
+
+### G. Found trying the installer
+
+- [ ] **G1. A local AI can forget what you asked, partway through a change.** Seen with `qwen3.5:9b` on "Put a Pomodoro timer in the header": it ended by saying it had no request. The prod sent to a stalled model is stored as a `user` message (`ai/chat.rs:689`), so once the history is over its budget, `trim_history` drops the real request as an older one. Cause read from the code, not yet reproduced in a test.
+- [ ] **G2. The note spills sideways with the AI panel open** in a window narrower than about 1,130 px, such as one snapped to half the screen. `.editor-inner` in `default-ui/features/notes/notes.css` needs `min-width: 0`. Before the first release: later default fixes don't reach installed copies.
 
 ## Things to fix or try
 

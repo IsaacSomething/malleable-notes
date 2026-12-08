@@ -1,4 +1,4 @@
-This note explains what {app_name} can do. It is an ordinary note: edit it, pin it or delete it whenever you like. It is only added again if you choose Start Over from the File menu. The Help menu’s Welcome Tour shows the introduction again.
+This note explains what {app_name} can do. It is an ordinary note: edit it or delete it whenever you like. It is only added again if you choose Start Over from the File menu. The Help menu’s Welcome Tour shows the introduction again.
 
 The short version
 
@@ -8,10 +8,10 @@ Writing notes
 
 - Press Ctrl+N, or the plus button above the list, to start a new note. Type a title and the text. It saves by itself a moment after you stop typing, and the toolbar shows “Saved”.
 - The search box finds words in the titles and text of all your notes as you type. Esc clears it.
-- Pin keeps a note at the top of the list. Delete asks you to click twice and moves the note to the Trash (File menu, Trash), where you can bring it back.
+- Delete asks you to click twice and moves the note to the Trash (File menu, Trash), where you can bring it back.
 - History, above the note, shows earlier versions of it and brings one back. The app puts them aside as you edit. Note History, in the File menu, lists every note that has some.
 - The status bar along the bottom shows how many notes you have, and the word count and last save time of the note you have open.
-- To add a picture or another file to a note, paste it, drop it on the note, or use Attach. A picture shows in the note where your cursor was; double-click it to open it in another program. Other files are listed under the text; click one to open it. The app asks first. Files of up to 50 MB.
+- To add a picture or another file to a note, paste it or drop it on the note. A picture shows in the note where your cursor was; double-click it to open it in another program. Other files are listed under the text; click one to open it. The app asks first. Files of up to 50 MB.
 - Notes are plain text. If you would like Markdown formatting or clickable links, ask your AI for them. Ideas to Build, in the Help menu, has this and other things to try.
 
 Changing the app with AI

@@ -1,4 +1,5 @@
-// Attached files in the note editor: the Attach button, pasting and dropping, and the list of files.
+// Attached files in the note editor: pasting and dropping them, and the list of files. There is no
+// button for it.
 // The app keeps the files (notesApi.attach); a note's text refers to one as ![name](attachment:<id>)
 // for a picture and [name](attachment:<id>) for anything else. The text box draws the pictures
 // (core/note-text.js). noteAttachments() is part of the notes component (notes.js).
@@ -45,7 +46,7 @@ function noteAttachments() {
     },
 
     async addFiles(list) {
-      const files = [...list]; // before the first wait: the picker empties its list
+      const files = [...list]; // before the first wait: a drop's list is empty once the event is over
       const id = this.current?.id;
       if (!id) return;
       this.attachError = '';

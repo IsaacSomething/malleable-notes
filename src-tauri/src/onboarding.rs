@@ -107,14 +107,18 @@ pub enum Step {
     Problem,
 }
 
-/// What the [`Step::Problem`] screen says.
+/// What the [`Step::Problem`] screen says: a heading (none: it is about the settings) and the text.
 #[derive(Default)]
-pub struct Problem(pub Mutex<String>);
+pub struct Problem(pub Mutex<(Option<&'static str>, String)>);
 
-/// Show the setup screen with a message about a settings file.
-pub fn show_problem(app: &AppHandle, message: String) -> Result<()> {
+/// The heading for an undo that failed.
+pub const NOT_UNDONE: &str = "Nothing was undone";
+
+/// Show the setup screen with a message about a settings file, or, under a `heading`, about
+/// something the user asked for that did not happen.
+pub fn show_problem(app: &AppHandle, heading: Option<&'static str>, message: String) -> Result<()> {
     let problem = app.try_state::<Problem>().context("setup state is missing")?;
-    *problem.0.lock().unwrap() = message;
+    *problem.0.lock().unwrap() = (heading, message);
     open(app, Step::Problem)
 }
 
@@ -523,7 +527,8 @@ pub async fn setup_call(
             // Shown on the About screen.
             "version": app.package_info().version.to_string(),
             // What the "problem" screen says (empty unless there is one).
-            "problem": app.try_state::<Problem>().map(|p| p.0.lock().unwrap().clone()),
+            "problem": app.try_state::<Problem>().map(|p| p.0.lock().unwrap().1.clone()),
+            "problem_heading": app.try_state::<Problem>().and_then(|p| p.0.lock().unwrap().0),
             // The note the history screen was asked for, if it was asked for one.
             "history_note": app.try_state::<HistoryNote>().and_then(|n| n.0.lock().unwrap().clone()),
             // What the Restore a Backup screen says if the database was found damaged.

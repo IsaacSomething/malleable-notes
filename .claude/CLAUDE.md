@@ -284,7 +284,7 @@ Pictures and any other file can be added to a note (`src/attachments.rs`, rows i
   each was added to, its name and type. 50 MB per file. Not in the database, so backups don't hold seven copies.
 * **Interface API.** `notesApi.attach(itemId, file)` (the bytes are the raw IPC body), `attachments(itemId)`,
   `openAttachment(id)`. There is no remove. A note's text refers to a file as `![name](attachment:<id>)` or
-  `[name](attachment:<id>)`; the default UI inserts those on paste, drop and **Attach**.
+  `[name](attachment:<id>)`; the default UI inserts those on paste and drop (it has no button for it).
 * **Pictures in the editor** (`default-ui/core/note-text.js`): the default editor is a
   `contenteditable="plaintext-only"` box that draws each picture reference as the picture, not a `<textarea>`.
   The note's text is unchanged. Three things it has to do, each found by trying (`e2e/tests/editor.spec.ts`):
@@ -373,7 +373,8 @@ features/<name>/        one folder per feature: its script and its stylesheet
   or without a preview, a tier list, a snapshot time machine, a spaced-repetition deck, media in notes, a
   decision matrix, a whiteboard, reminders and a focus timer, an archive). Each is a change to the interface, so
   each can be asked of the AI or built by hand. The default UI has no archive; the core still keeps each item's
-  `archived` flag, and the default UI lists and searches archived items like any other. The list is the `IDEAS` array in `shell/onboarding.js`; add a
+  `archived` flag, and the default UI lists and searches archived items like any other. Nor does it pin: the core
+  keeps `pinned` too, and the default UI lists notes by date alone. The list is the `IDEAS` array in `shell/onboarding.js`; add a
   line there to add an idea.
 * **Libraries.** **UI → Libraries** adds a code library from npm (three.js, Chart.js) for the AI to use.
   You type the package name and are shown who publishes it, how much it is used, when it was released
