@@ -115,19 +115,20 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
     let state = state.inner().clone();
     let result: anyhow::Result<()> = (|| {
         match id {
-            "file.open_ui" => open_folder(state.ui_dir()),
-            "file.open_data" => open_folder(&state.paths.home),
-            "file.export" => {
-                let done = backup::export_now(&state.db, &state.paths.home)?;
-                tracing::info!(
-                    "exported {} items ({} Markdown files, {} attached files) to {}",
-                    done.items,
-                    done.markdown,
-                    done.files,
-                    done.dir.display()
-                );
-                open_folder(&done.dir); // opening the folder is the confirmation
+            // Each opens a window outside the app, and the notes page can run these: not in a stream.
+            "file.open_ui" => {
+                if state.throttle("open_ui", std::time::Duration::from_secs(2)) {
+                    open_folder(state.ui_dir());
+                }
             }
+            "file.open_data" => {
+                if state.throttle("open_data", std::time::Duration::from_secs(2)) {
+                    open_folder(&state.paths.home);
+                }
+            }
+            // Only asks: the screen's button makes the export (onboarding.rs, `export_notes`), so the
+            // notes page can't have one copy after another written.
+            "file.export" => onboarding::open(app, onboarding::Step::Export)?,
             "file.import" => onboarding::open(app, onboarding::Step::Import)?,
             "file.backups" => onboarding::open(app, onboarding::Step::Backups)?,
             "file.start_over" => onboarding::open(app, onboarding::Step::Reset)?,

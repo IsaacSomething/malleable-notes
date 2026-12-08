@@ -65,6 +65,8 @@ p { margin: 0; }
 .facts .check { margin: 0; }
 /* Start over: the export, in line with the text of the choice it belongs to. */
 .export { margin: 14px 0 0 23px; }
+/* The Export screen: the same button and line, on their own. */
+.export.alone { margin: 28px 0 0; }
 .export .status { margin-top: 10px; flex-wrap: wrap; overflow-wrap: anywhere; }
 
 /* Lists of rows: example requests, providers, things found on this computer. All

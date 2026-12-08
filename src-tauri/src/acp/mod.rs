@@ -106,6 +106,18 @@ pub struct Status {
     pub message: Option<String>,
 }
 
+impl Status {
+    /// What the notes page is told. An error is worded by whatever failed, with what the agent
+    /// printed, and can name files and folders on this computer: the panel shows it, and the
+    /// interface is only told that there was one.
+    pub fn for_interface(mut self) -> Status {
+        if self.state == "error" {
+            self.message = Some("The AI stopped with an error. The AI panel says what it was.".into());
+        }
+        self
+    }
+}
+
 enum Cmd {
     Prompt(Prompt),
     Cancel,

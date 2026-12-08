@@ -121,7 +121,7 @@ pub struct UiChange {
 
 /// What the core knows that an interface may show, for `window.appStatus`
 /// (the status bar uses it). Read-only, and nothing secret: the AI's display
-/// name and state, never its address, model list or key.
+/// name and state, never its address, model list, key or the text of an error.
 #[derive(Serialize)]
 pub struct AppStatus {
     pub ai: Status,
@@ -142,7 +142,7 @@ fn last_ui_change(state: &AppState) -> Option<UiChange> {
 
 #[tauri::command]
 pub async fn app_status(state: S<'_>, hub: State<'_, Arc<AgentHub>>) -> Result<AppStatus, String> {
-    let ai = hub.status();
+    let ai = hub.status().for_interface();
     blocking(state, move |s| Ok(AppStatus { ai, last_ui_change: last_ui_change(s), app_name: s.ai.app_name() })).await
 }
 
@@ -164,11 +164,12 @@ pub async fn app_usage(
 }
 
 // The in-window title bar (see `titlebar.js`) lives inside the page, so the page's own
-// code can call these too. That is acceptable: every menu action is something the user
-// can do from the menu anyway, none of them deletes data (Start Over only opens its
-// confirmation screen, which the page cannot press), and none hands out a secret. The
-// HTTP token is the one secret, so its menu item only opens a setup screen; that screen
-// replaces the page, and its Copy button is a click only the user can make.
+// code can call these too, unasked and as often as it likes. So what a menu item does by
+// itself has to be harmless in the page's hands: none deletes data or hands out a secret,
+// and what would write copies to the disk (Export), start over, reset the interface or copy
+// the HTTP token only opens a screen of the core's, whose buttons the page cannot press (see
+// `setup_call`). Opening a folder is rate-limited. Closing the app stays possible: the
+// window's own close button is page code too, and the core cannot tell it from the rest.
 
 /// Run a menu item by its id, exactly as if it had been chosen in the native menu.
 #[tauri::command]

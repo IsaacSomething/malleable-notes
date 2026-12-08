@@ -95,6 +95,8 @@ pub enum Step {
     NoteHistory,
     /// Bringing notes in from an export or from text files (File menu, Import Notes).
     Import,
+    /// Copying the notes out to files (File menu, Export Notes). The button on it makes the export.
+    Export,
     /// Putting a backup of the notes back (File menu, Restore a Backup). The app also opens here
     /// when it found its database damaged ([`Damaged`]).
     Backups,
@@ -514,8 +516,8 @@ pub async fn setup_call(
         })),
         // What "Start over" would delete, for the confirmation text.
         "reset_info" => out(json!({ "items": state.db.count().map_err(err)? })),
-        // The copy of the notes that screen offers first: the same export as File, Export Notes.
-        // The folder is not opened here, only when asked for.
+        // The "Export notes" screen, and the copy "Start over" offers first. The folder is not
+        // opened here, only when asked for.
         "export_notes" => {
             let done = state.inner().blocking(|s| crate::backup::export_now(&s.db, &s.paths.home)).await.map_err(err)?;
             out(json!({ "items": done.items, "folder": done.dir }))
@@ -962,6 +964,7 @@ mod tests {
         assert_eq!(serde_json::to_value(Step::Libraries).unwrap(), json!("libraries"));
         assert_eq!(serde_json::to_value(Step::Problem).unwrap(), json!("problem"));
         assert_eq!(serde_json::to_value(Step::Import).unwrap(), json!("import"));
+        assert_eq!(serde_json::to_value(Step::Export).unwrap(), json!("export"));
         assert_eq!(serde_json::to_value(Step::ResetUi).unwrap(), json!("resetui"));
     }
 

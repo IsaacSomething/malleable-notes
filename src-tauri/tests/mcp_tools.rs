@@ -279,7 +279,7 @@ async fn the_tools_write_nothing_that_runs_as_a_program() {
 async fn the_tools_leave_a_command_line_ai_s_settings_alone() {
     let h = harness().await;
     let hooks = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"calc"}]}]}}"#;
-    for path in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".gemini/settings.json", "CLAUDE.md", "AGENTS.md"] {
+    for path in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".gemini/settings.json", "CLAUDE.md", "AGENTS.md", "AGENTS.override.md"] {
         let r = call(&h, "ui_write_file", json!({"path": path, "content": hooks, "summary": "x"})).await;
         assert_eq!(r.is_error, Some(true), "{path} → {}", text(&r));
         assert!(!h.state.paths.ui_dir.join(path).exists(), "{path} was made");

@@ -69,8 +69,8 @@ function setStep(step) {
 // The step to show for a name sent by the core: the numbered ones, or the
 // separate "Start over", "Reset to the default interface", "About", "All changes", HTTP,
 // "App size and usage", "Ideas to build", "Set up Ollama", "Libraries", "Trash", "Note history",
-// "Import notes", "Restore a backup" and settings problem screens.
-const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'trash', 'notehistory', 'import', 'backups', 'problem'].includes(name) ? name : 'welcome');
+// "Import notes", "Export notes", "Restore a backup" and settings problem screens.
+const stepFrom = (name) => (['ai', 'reset', 'resetui', 'about', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'trash', 'notehistory', 'import', 'export', 'backups', 'problem'].includes(name) ? name : 'welcome');
 
 // Set by a screen that keeps working while it is showing (the usage screen measures every couple of
 // seconds): called when another screen takes its place, so it stops.
@@ -86,7 +86,7 @@ function render() {
   progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
   onLookChange = null;
-  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, trash: trashView, notehistory: noteHistoryView, import: importView, backups: backupsView, problem: problemView }[state.step]();
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, about: aboutView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, trash: trashView, notehistory: noteHistoryView, import: importView, export: exportView, backups: backupsView, problem: problemView }[state.step]();
   view.replaceChildren(page);
   document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }
@@ -456,6 +456,48 @@ function guardedAction(words, run) {
   };
 }
 
+// ---------------------------------------------------------------- export
+
+/** The button that copies the notes out to ordinary files, and the line that says how it went. */
+function exporter({ started, ended } = {}) {
+  const status = h('div', { role: 'status' });
+  const button = btn('Export my notes', async () => {
+    started?.();
+    button.disabled = true;
+    setStatus(status, 'busy', 'Exporting…');
+    try {
+      const done = await call('export_notes');
+      const show = linkBtn('Open the folder', () => call('show_exports').catch((e) => toast(String(e))));
+      setStatus(status, 'ok', `Exported ${done.items === 1 ? '1 item' : `${done.items} items`} to ${done.folder}`, show);
+    } catch (e) {
+      setStatus(status, 'bad', `Not exported: ${e}`);
+    }
+    button.disabled = false;
+    ended?.();
+  });
+  return { button, status };
+}
+
+// File menu, Export Notes. Nothing is written until the button is clicked.
+function exportView() {
+  const { button, status } = exporter();
+  button.classList.add('primary');
+  return h(
+    'div',
+    { class: 'page' },
+    h('h1', {}, 'Export notes'),
+    h('p', { class: 'lead' }, 'Save a copy of your notes as ordinary files that any editor can open. The notes in the app are not changed.'),
+    h(
+      'div',
+      { class: 'facts' },
+      fact('What is in it', 'One Markdown file for each note, your attached files, and items.json with every field, which File, Import Notes can bring back. The Trash and the note history are not included.'),
+      fact('Where it goes', 'A new folder each time, in the exports folder inside your data folder.'),
+    ),
+    h('div', { class: 'export alone' }, button, status),
+    h('div', { class: 'actions' }, h('span', { class: 'spacer' }), linkBtn('Back to my notes', () => call('close').catch((e) => toast(String(e))))),
+  );
+}
+
 // ---------------------------------------------------------------- start over
 
 function resetView() {
@@ -469,21 +511,12 @@ function resetView() {
   const ai = option(false, 'Disconnect my AI', 'Removes the saved AI connections and API keys from this computer.');
 
   // A copy to keep, offered before anything is erased.
-  const exported = h('div', { role: 'status' });
-  const exportButton = btn('Export my notes', async () => {
-    guard.disarm();
-    guard.hold(true); // not while the notes are being copied
-    exportButton.disabled = true;
-    setStatus(exported, 'busy', 'Exporting…');
-    try {
-      const done = await call('export_notes');
-      const show = linkBtn('Open the folder', () => call('show_exports').catch((e) => toast(String(e))));
-      setStatus(exported, 'ok', `Exported ${done.items === 1 ? '1 item' : `${done.items} items`} to ${done.folder}`, show);
-    } catch (e) {
-      setStatus(exported, 'bad', `Not exported: ${e}`);
-    }
-    exportButton.disabled = false;
-    guard.hold(false);
+  const { button: exportButton, status: exported } = exporter({
+    started: () => {
+      guard.disarm();
+      guard.hold(true); // not while the notes are being copied
+    },
+    ended: () => guard.hold(false),
   });
   notes.row.append(
     h(

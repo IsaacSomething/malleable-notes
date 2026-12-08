@@ -38,7 +38,7 @@ one-line note; commit that item alone (never push); then stop and wait.
 - [x] ~~**A2. The setup screen's permission is judged by what is showing now, not by who asked.** High if the timing can be won. The interface can open a setup screen and fire setup calls at the same moment; those can erase notes or set the program run as the AI. Fix: a random token in the setup page's address, required by `setup_call` (`onboarding.rs`).~~ Done: the timing could be won (5 of 5 tries); `setup_call` now wants the key from the page's address, and only that address loads (`e2e/tests/setup-key.spec.ts`).
 - [x] ~~**A3. The "read your notes?" card names the panel's AI even when an outside tool asked.** It can say Ollama, and Allow permits every AI. Pass the real caller to the card (`acp/mod.rs:260`).~~ Done: the card names who asked, says Allow is for every AI, and sends nothing to the panel's AI when an outside tool asked.
 - [x] ~~**A4. The tool permission card cuts input at 1,200 characters without saying so.** Show it all in a scrolling box (`command-bar.js:873`).~~ Done: all of it is shown, and the card says when there is more to scroll to.
-- [ ] **A5. Small.** Block `AGENTS.override.md` like the other agent files. *Reported:* the interface can run any menu action unasked (export in a loop, quit), and agent error text with local paths reaches it through `appStatus`.
+- [x] ~~**A5. Small.** Block `AGENTS.override.md` like the other agent files. *Reported:* the interface can run any menu action unasked (export in a loop, quit), and agent error text with local paths reaches it through `appStatus`.~~ Done: the file is blocked, Export only writes from a button on its own screen, opening a folder is rate-limited, and the interface is told of an AI error without its text. Closing the app is still possible (see *Things to fix or try*).
 
 ### B. Losing work
 
@@ -84,6 +84,7 @@ one-line note; commit that item alone (never push); then stop and wait.
 ## Things to fix or try
 
 - [x] ~~**A screen can bounce back to the notes.** If the interface reloads just as one of the app's own screens opens, the reload can win. Seen once in the end-to-end tests.~~
+- [ ] **The interface can still close the app,** since the window buttons are page code. One that did so as it loaded would leave nothing to click. A way to start without the interface (a held key, say) would cover that, and a page that freezes too.
 - [ ] **macOS and Linux.** Run the app there. The block that keeps the interface off the internet has never been run on either, and programs started by a command-line AI can outlive the app.
 - [ ] **API keys in the system's key store** instead of a plain text file.
 - [ ] **Remove one attached file for good.** Taking it out of a note leaves it on disk until the note is removed.
