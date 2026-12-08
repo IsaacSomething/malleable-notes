@@ -24,4 +24,27 @@ test.describe('A command-line AI asking to use a tool', () => {
     await card.getByRole('button', { name: 'No' }).click();
     await expect(panel.locator('.msg.agent').last()).toContainText('answered: no');
   });
+
+  test('all of what the tool would be given can be read, however long it is', async ({ app }) => {
+    const panel = await app.openPanel();
+    await expect(panel.locator('#status')).toContainText('ready');
+    const card = panel.locator('.permission:not(.answered)');
+    const box = card.locator('.detail');
+
+    // Something short is just shown.
+    await sendMessage(panel, 'Use a lookalike tool with a short input');
+    await expect(box).toContainText('echo hello');
+    await expect(card).not.toContainText('There is more');
+    await card.getByRole('button', { name: 'No' }).click();
+    await expect(panel.locator('#status')).toContainText('ready');
+
+    await sendMessage(panel, 'Use a lookalike tool with a long input');
+    await expect(box).toContainText('echo harmless');
+    await expect(box).toContainText('THE-END-OF-IT');
+    await expect(box).toContainText('x'.repeat(600));
+    // It does not fit: the box scrolls (downwards only), and the card says there is more of it.
+    expect(await box.evaluate((b) => [b.scrollHeight > b.clientHeight, b.scrollWidth <= b.clientWidth])).toEqual([true, true]);
+    await expect(card).toContainText('There is more');
+    await expect(card.getByRole('button', { name: 'No' })).toBeInViewport();
+  });
 });

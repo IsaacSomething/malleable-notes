@@ -880,8 +880,12 @@ function showPermission({ id, request }) {
   const call = request.toolCall || {};
   const card = el('div', 'permission');
   card.append(el('div', 'title', `Allow ${prettyTool(call.title)}?`));
+  // All of what the tool would be given, never a part of it: what is agreed to has to be there to read.
+  let given = null;
   if (call.rawInput) {
-    card.append(el('div', 'detail', JSON.stringify(call.rawInput, null, 1).slice(0, 1200)));
+    given = el('div', 'detail given', JSON.stringify(call.rawInput, null, 1));
+    given.tabIndex = 0; // so it can be scrolled from the keyboard
+    card.append(given);
   }
   const answer = (optionId) => {
     card.classList.add('answered');
@@ -893,6 +897,8 @@ function showPermission({ id, request }) {
     card.append(b);
   }
   append(card);
+  // Only now that it is laid out: does it all fit in the box?
+  if (given && given.scrollHeight > given.clientHeight) given.after(el('div', 'more', 'There is more: scroll the box to see all of it.'));
 }
 
 // ---- Images
