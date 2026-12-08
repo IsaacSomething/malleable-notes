@@ -13,7 +13,7 @@
   :root[data-appearance="reading"] { color-scheme: light; --bg: #f5f0e6; --line: #c4baa2; --text: #3a3126; --muted: #6f6350; }
   body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--text);
          font:15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { padding:32px 36px; max-width:440px; }
+  main { box-sizing:border-box; width:100%; max-width:800px; padding:32px 40px; }
   h1 { font-size:20px; font-weight:600; margin:0 0 8px; }
   p { color:var(--muted); margin:0 0 22px; }
   button { font:inherit; font-weight:500; border:1px solid var(--text); border-radius:6px; padding:8px 16px; margin-right:8px; cursor:pointer;

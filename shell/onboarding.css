@@ -19,8 +19,9 @@ body { position: relative; } /* the progress line sits at the top of the page, b
 html[data-titlebar] .brand { display: none; } /* the title bar above already says it */
 .step { margin-left: auto; font: 12px var(--mono); letter-spacing: 0.04em; color: var(--muted); white-space: nowrap; }
 
-#view { flex: 1 0 auto; padding: 8vh 40px 0; outline: 0; }
-.page { max-width: 600px; margin: 0 auto; animation: rise 0.18s ease-out; }
+/* One centred column of 800px. The second column of some pages is at the end of this file. */
+#view { flex: 1 0 auto; padding: 8vh 40px 0; outline: 0; container-type: inline-size; }
+.page { max-width: 800px; margin: 0 auto; animation: rise 0.18s ease-out; }
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 h1 { font-size: 34px; line-height: 1.12; font-weight: 600; letter-spacing: -0.03em; margin: 0 0 14px; }
 h2 { font: 500 11.5px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 44px 0 10px; }
@@ -169,6 +170,30 @@ details[open] summary { margin-bottom: 4px; }
 .connected .title { font-weight: 600; }
 ol.how { padding-left: 20px; margin: 8px 0; }
 ol.how li { margin: 6px 0; }
+
+/* Wider layouts. These ask how wide the page is, not the window: the AI panel narrows the page.
+   What is written first is read first on a narrow window; `.aside` is only what moves to the right. */
+@container (min-width: 700px) {
+  /* Short entries, two to a row. */
+  .add-grid, .facts.pairs { display: grid; grid-template-columns: 1fr 1fr; column-gap: 40px; align-content: start; border-bottom: 1px solid var(--line); }
+  .add-grid > .tile:last-child, .facts.pairs > div:last-child { border-bottom: 0; }
+}
+@container (min-width: 1040px) {
+  .page.wide { max-width: 1156px; } /* 800, a gap of 56 and a side column of 300 */
+  .page.wide > .lead, .page.wide > .note, .page.wide > .how { max-width: 800px; }
+  .columns { display: grid; grid-template-columns: minmax(0, 1fr) 300px; column-gap: 56px; align-items: start; }
+  .columns.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .columns > * { grid-column: 1; }
+  .columns > .aside { grid-column: 2; grid-row: 1 / span 3; }
+  /* Both columns start level. */
+  .columns > div > h2:first-child, .columns > div > div > h2:first-child { margin-top: 0; }
+  /* Except where every part has a heading of its own (connect an AI): then the headings keep their
+     space, in place of the lead's. */
+  .columns.sections { margin-top: -32px; }
+  .columns.sections > div > h2:first-child { margin-top: 44px; }
+  .columns > .after-choices { margin-top: 0; }
+  .columns > .after-choices > .note { margin-top: 6px; }
+}
 
 @media (max-width: 560px) {
   .choices { grid-template-columns: 1fr; }

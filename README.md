@@ -7,9 +7,6 @@ while you watch. Don't like the result? Undo it.
 
 Your notes are stored on your own computer. There is no account.
 
-![The app after a model running on the same computer was asked for a warm sepia theme. The AI panel on
-the left shows the request and what the model did; the notes beside it are now sepia with a serif font.](docs/screenshot.png)
-
 ## What you can do
 
 - **Write notes.** Search them. They save by themselves.
@@ -47,11 +44,11 @@ stay if you uninstall, too. [Release notes](RELEASE_NOTES.md) say what is in eac
 The app doesn't come with an AI. You connect your own, and the welcome screen looks for what you
 already have.
 
-| If you want | Use |
-| --- | --- |
-| Something free that runs on your computer | Ollama or LM Studio |
-| A coding assistant you already have | Claude Code, Gemini CLI or Codex |
-| An online service, with your own API key | OpenAI, Anthropic, Google Gemini, OpenRouter, Groq and others |
+| If you want                               | Use                                                           |
+| ----------------------------------------- | ------------------------------------------------------------- |
+| Something free that runs on your computer | Ollama or LM Studio                                           |
+| A coding assistant you already have       | Claude Code, Gemini CLI or Codex                              |
+| An online service, with your own API key  | OpenAI, Anthropic, Google Gemini, OpenRouter, Groq and others |
 
 - New to Ollama? **Help → Set Up Ollama** walks you through it.
 - Claude Code and Codex also need [Node.js](https://nodejs.org).
@@ -61,13 +58,13 @@ You can change this at any time from **AI → Set Up AI**.
 
 ## Handy keys
 
-| Keys | What they do |
-| --- | --- |
-| Ctrl+K | Open or close the AI panel |
-| Ctrl+N | New note |
+| Keys         | What they do                                                      |
+| ------------ | ----------------------------------------------------------------- |
+| Ctrl+K       | Open or close the AI panel                                        |
+| Ctrl+N       | New note                                                          |
 | Ctrl+Shift+Z | Undo the last change to the app (when you're not typing in a box) |
-| F5 | Reload the screen |
-| Esc | Stop the AI (while you're in its panel) |
+| F5           | Reload the screen                                                 |
+| Esc          | Stop the AI (while you're in its panel)                           |
 
 On a Mac, use Cmd instead of Ctrl.
 

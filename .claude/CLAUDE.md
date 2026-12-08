@@ -52,6 +52,12 @@ opening another one; finishing it takes you back to your notes. It has five step
 *Name your app*, *Appearance*, *Connect your AI*, *Try it*. The interface uses plain text only: no
 emoji or decorative symbols.
 
+**Layout of these screens** (the welcome flow and every other screen on the setup page; `shell/onboarding.css`):
+a centred column of at most 800px. A page marked `.wide` gets a column of 300px on the right (two equal ones with
+`.columns.even`) once the page is at least 1040px; it is a container query, so an open AI panel counts. The order in
+the page is the narrow-window order, and `.aside` only says what moves right. The AI panel's settings share
+`ai-connect.js` and stay in one column.
+
 Finishing or skipping the flow for the first time leaves **one note** in the app, "Welcome to <name>":
 a detailed plain-text overview of what the app can do (writing notes, changing the app with an AI, undo,
 backups and export, other AI tools, shortcuts). Its text is `src-tauri/src/welcome_note.txt`; the app's

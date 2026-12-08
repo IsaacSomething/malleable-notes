@@ -145,7 +145,7 @@ function fact(title, text) {
 function welcomeView() {
   return h(
     'div',
-    { class: 'page' },
+    { class: 'page wide' },
     h('h1', {}, 'Notes that become whatever you need'),
     h(
       'p',
@@ -154,13 +154,16 @@ function welcomeView() {
     ),
     h(
       'div',
-      { class: 'facts' },
-      fact('Your notes stay on your computer', 'They live in a database on this machine. There is no account, and nothing leaves the computer unless you ask an online AI about your notes (you are asked first).'),
-      fact('Describe changes, don’t code them', 'Press Ctrl+K and say what you want. Your AI edits the app’s interface in plain files and the app reloads in a blink.'),
-      fact('Every change can be undone', 'Each change is saved as a version. Ctrl+Shift+Z undoes the last one, and your notes are never touched.'),
+      { class: 'columns' },
+      h(
+        'div',
+        { class: 'facts' },
+        fact('Your notes stay on your computer', 'They live in a database on this machine. There is no account, and nothing leaves the computer unless you ask an online AI about your notes (you are asked first).'),
+        fact('Describe changes, don’t code them', 'Press Ctrl+K and say what you want. Your AI edits the app’s interface in plain files and the app reloads in a blink.'),
+        fact('Every change can be undone', 'Each change is saved as a version. Ctrl+Shift+Z undoes the last one, and your notes are never touched.'),
+      ),
+      h('div', { class: 'aside' }, h('h2', {}, 'Things people ask for'), h('div', { class: 'chips' }, EXAMPLES.map((t) => h('span', { class: 'chip' }, t)))),
     ),
-    h('h2', {}, 'Things people ask for'),
-    h('div', { class: 'chips' }, EXAMPLES.map((t) => h('span', { class: 'chip' }, t))),
     h(
       'div',
       { class: 'actions' },
@@ -215,17 +218,16 @@ function nameView() {
 
   return h(
     'div',
-    { class: 'page' },
+    { class: 'page wide' },
     h('h1', {}, 'Name your app'),
     h('p', { class: 'lead' }, `${state.defaultName} is where it starts, but this app is yours to shape. Give it a name of your own.`),
     h(
       'div',
-      { class: 'field' },
-      h('label', { for: 'app-name' }, 'Name'),
-      input,
+      { class: 'columns' },
+      h('div', { class: 'field' }, h('label', { for: 'app-name' }, 'Name'), input),
       h(
         'div',
-        { class: 'hint', id: 'app-name-hint' },
+        { class: 'note aside', id: 'app-name-hint' },
         `It appears in the window title, and your AI uses it when you talk about the app. Leave it empty to keep “${state.defaultName}”. You can change it later from Help, Welcome Tour.`,
       ),
     ),
@@ -296,11 +298,15 @@ function appearanceView() {
 
   return h(
     'div',
-    { class: 'page' },
+    { class: 'page wide' },
     h('h1', {}, 'Choose how it looks'),
     h('p', { class: 'lead' }, 'This is the base look of the whole app. It applies as soon as you pick it.'),
-    choices,
-    h('div', { class: 'after-choices' }, h('div', { class: 'note' }, 'Just a starting point: your AI can restyle anything on top of it.'), h('div', {}, followSystem)),
+    h(
+      'div',
+      { class: 'columns' },
+      choices,
+      h('div', { class: 'after-choices aside' }, h('div', { class: 'note' }, 'Just a starting point: your AI can restyle anything on top of it.'), h('div', {}, followSystem)),
+    ),
     h(
       'div',
       { class: 'actions' },
@@ -320,27 +326,30 @@ const aiView = () => connectAi.view();
 
 function tryView() {
   const a = active();
-  const page = h('div', { class: 'page' });
+  const page = h('div', { class: 'page wide' });
   const aName = a ? (a.model ? `${a.label} · ${a.model}` : a.label) : '';
   page.append(
     a
       ? h('div', { class: 'connected' }, h('div', {}, h('div', { class: 'title' }, `Connected to ${aName}`), h('div', { class: 'muted' }, 'You’re ready to ask about your notes or reshape your app.')))
       : h('div', { class: 'connected none' }, h('div', {}, h('div', { class: 'title' }, 'No AI connected yet'), h('div', { class: 'muted' }, 'The notes app works fine without one, but you need an AI to change it.'), linkBtn('Connect one now', () => setStep('ai')))),
     h('h1', { style: 'margin-top:36px' }, 'How to change your app'),
-    h(
-      'ol',
-      { class: 'how' },
-      h('li', {}, 'Press ', h('kbd', {}, 'Ctrl'), ' ', h('kbd', {}, 'K'), ' anywhere in the app (or use the AI menu).'),
-      h('li', {}, 'Ask about your notes, or describe what you want to change, in plain words.'),
-      h('li', {}, 'For a change, watch the app rebuild itself. Undo with ', h('kbd', {}, 'Ctrl'), ' ', h('kbd', {}, 'Shift'), ' ', h('kbd', {}, 'Z'), ' or choose Restore Version in the UI menu.'),
-    ),
   );
-  if (a) {
-    page.append(
-      h('h2', {}, 'Try one of these'),
-      h('div', { class: 'chips' }, EXAMPLES.map((t) => h('button', { class: 'chip', type: 'button', onclick: () => finish(true, t) }, t))),
-    );
-  }
+  const how = h(
+    'ol',
+    { class: 'how' },
+    h('li', {}, 'Press ', h('kbd', {}, 'Ctrl'), ' ', h('kbd', {}, 'K'), ' anywhere in the app (or use the AI menu).'),
+    h('li', {}, 'Ask about your notes, or describe what you want to change, in plain words.'),
+    h('li', {}, 'For a change, watch the app rebuild itself. Undo with ', h('kbd', {}, 'Ctrl'), ' ', h('kbd', {}, 'Shift'), ' ', h('kbd', {}, 'Z'), ' or choose Restore Version in the UI menu.'),
+  );
+  const examples = a
+    ? h(
+        'div',
+        { class: 'aside' },
+        h('h2', {}, 'Try one of these'),
+        h('div', { class: 'chips' }, EXAMPLES.map((t) => h('button', { class: 'chip', type: 'button', onclick: () => finish(true, t) }, t))),
+      )
+    : null;
+  page.append(a ? h('div', { class: 'columns' }, how, examples) : how);
   page.append(
     h('div', { class: 'note' }, 'Later: the AI menu has Set Up AI to switch or add an AI, and the UI menu has Tidy Up UI, which asks your AI to keep the app’s files organised once you have made many changes.'),
     h(
@@ -826,11 +835,12 @@ function usageView() {
   };
 
   function draw(u) {
-    const sections = [];
+    const memory = [];
+    const disk = [];
     if (u.memory) {
       const cpu = (id) => formatShare(shares[id]);
       const known = Object.values(shares);
-      sections.push(
+      memory.push(
         h('h2', {}, 'Memory and processor, now'),
         usageTable(
           u.memory.groups.map((g) => [g.label, formatBytes(g.bytes), cpu(g.id)]),
@@ -843,10 +853,10 @@ function usageView() {
         ),
       );
     } else {
-      sections.push(h('div', { class: 'note' }, 'Memory use can only be read on Windows.'));
+      memory.push(h('div', { class: 'note' }, 'Memory use can only be read on Windows.'));
     }
     const notes = `${u.disk.notes} ${u.disk.notes === 1 ? 'note' : 'notes'}`;
-    sections.push(
+    disk.push(
       h('h2', {}, 'On disk'),
       usageTable(
         u.disk.rows.map((r) => [r.temporary ? [r.label, h('span', { class: 'muted' }, ' (temporary)')] : r.label, formatBytes(r.bytes)]),
@@ -858,7 +868,7 @@ function usageView() {
         `These are the sizes of the files themselves, so they read lower than Explorer’s “Size on disk”. ${notes}. Interface history only grows: every change to the interface is kept so it can be undone. The database log is space the database gives back by itself.`,
       ),
     );
-    body.replaceChildren(...sections);
+    body.replaceChildren(h('div', { class: 'columns even' }, h('div', {}, memory), h('div', { class: 'aside' }, disk)));
   }
 
   async function sample(refresh = false) {
@@ -894,7 +904,7 @@ function usageView() {
 
   return h(
     'div',
-    { class: 'page' },
+    { class: 'page wide' },
     h('h1', {}, 'App size and usage'),
     h('p', { class: 'lead' }, 'How much memory and processor this app is using, and how much space it takes on disk. It grows as you ask the AI to build more.'),
     status,
@@ -923,14 +933,14 @@ const IDEAS = [
 function ideasView() {
   return h(
     'div',
-    { class: 'page' },
+    { class: 'page wide' },
     h('h1', {}, 'Ideas to build'),
     h(
       'p',
       { class: 'lead' },
       `Things ${state.appName} could do that it doesn’t yet. Each one is a change to the interface: describe it to your AI from the AI menu, or build it yourself.`,
     ),
-    h('div', { class: 'facts' }, IDEAS.map(([title, text]) => fact(title, text))),
+    h('div', { class: 'facts pairs' }, IDEAS.map(([title, text]) => fact(title, text))),
     h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),
   );
 }
@@ -1248,27 +1258,33 @@ function librariesView() {
 
   return h(
     'div',
-    { class: 'page' },
+    { class: 'page wide' },
     h('h1', {}, 'Libraries'),
     h('p', { class: 'lead' }, `Add a code library, such as three.js for 3D graphics, for your AI to use. ${state.appName} fetches it from npm, a public collection, only when you ask here.`),
     h(
-      'form',
-      {
-        class: 'inline',
-        onsubmit: (e) => {
-          e.preventDefault();
-          lookUp(input.value.trim());
-        },
-      },
-      input,
-      look,
+      'div',
+      { class: 'columns even' },
+      h(
+        'div',
+        {},
+        h(
+          'form',
+          {
+            class: 'inline',
+            onsubmit: (e) => {
+              e.preventDefault();
+              lookUp(input.value.trim());
+            },
+          },
+          input,
+          look,
+        ),
+        h('p', { class: 'hint' }, 'The name as npm spells it, such as three or chart.js. Not every library works: it has to run in a browser as it comes.'),
+        lookStatus,
+        found,
+      ),
+      h('div', { class: 'aside' }, h('h2', {}, 'In your app'), listStatus, list),
     ),
-    h('p', { class: 'hint' }, 'The name as npm spells it, such as three or chart.js. Not every library works: it has to run in a browser as it comes.'),
-    lookStatus,
-    found,
-    h('h2', {}, 'In your app'),
-    listStatus,
-    list,
     h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),
   );
 }
@@ -1599,18 +1615,21 @@ function backupsView() {
 
   return h(
     'div',
-    { class: 'page' },
+    { class: 'page wide' },
     h('h1', {}, 'Restore a backup'),
     h('p', { class: 'lead' }, 'Take your notes back to how they were on an earlier day. The app keeps a copy for each day it was open, the newest seven.'),
     damaged,
     h(
       'div',
-      { class: 'facts' },
-      fact('Everything goes back, not one note', 'Your notes, the Trash and the note history become what the copy holds. For a single note, use File, Trash or File, Note History.'),
-      fact('What you have now is kept first', 'So a restore can be undone from this screen. Your interface and settings are not touched.'),
+      { class: 'columns' },
+      h(
+        'div',
+        { class: 'facts aside' },
+        fact('Everything goes back, not one note', 'Your notes, the Trash and the note history become what the copy holds. For a single note, use File, Trash or File, Note History.'),
+        fact('What you have now is kept first', 'So a restore can be undone from this screen. Your interface and settings are not touched.'),
+      ),
+      h('div', {}, status, list),
     ),
-    status,
-    list,
     h('div', { class: 'actions' }, h('span', { class: 'spacer' }), backToNotes()),
   );
 }

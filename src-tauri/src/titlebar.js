@@ -153,7 +153,7 @@
   const opaque = (c) => !!c && c !== 'transparent' && !/,\s*0\)$/.test(c);
 
   const svg = (inner, cls) => `<svg viewBox="0 0 16 16" aria-hidden="true"${cls ? ` class="${cls}"` : ''}>${inner}</svg>`;
-  const LOGO = svg('<path d="M4 1.8h5.6L12.2 4.4v9.8H4z"/><path d="M6.2 7.2h4M6.2 9.4h4M6.2 11.6h2.4"/>');
+  const LOGO = svg('<path d="M3 1.8h7.4L13 4.4v9.8H3z"/><path d="M5.2 7.2h5.6M5.2 9.4h5.6M5.2 11.6h3.4"/>');
   const ICON = {
     min: '<svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg>',
     max: '<svg viewBox="0 0 10 10"><rect class="square" x="0.5" y="0.5" width="9" height="9"/><g class="restore"><path d="M2.5 2.5v-2h7v7h-2"/><rect x="0.5" y="2.5" width="7" height="7"/></g></svg>',

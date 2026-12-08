@@ -129,10 +129,20 @@
     // ---- the list
 
     function listView() {
-      const page = h('div', { class: 'page' }, heading ? heading() : null);
+      const page = h('div', { class: 'page wide' }, heading ? heading() : null);
       const mine = h('div');
       const found = h('div', { class: 'cards' }, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
-      page.append(mine, notesView(), h('h2', {}, 'Found on this computer'), found, h('h2', {}, 'Add another'), addGrid());
+      // On a wide setup page "Your notes" stands to the right; the AI panel keeps one column.
+      page.append(
+        h(
+          'div',
+          { class: 'columns sections' },
+          mine,
+          notesView(),
+          h('div', {}, h('h2', {}, 'Found on this computer'), found),
+          h('div', {}, h('h2', {}, 'Add another'), addGrid()),
+        ),
+      );
       const actions = footer ? footer(active()) : null;
       if (actions) page.append(h('div', { class: 'actions' }, actions));
       fillMine(mine);
@@ -185,7 +195,7 @@
       });
       return h(
         'div',
-        {},
+        { class: 'aside' },
         h('h2', {}, 'Your notes'),
         h('p', { class: 'lead muted small' }, 'Ask your AI what your notes say, for example what you wrote last week or which tasks are open.'),
         h('div', { class: 'field' }, h('label', { for: 'notes-access' }, 'Let the AI read my notes'), select, hint),
@@ -271,7 +281,7 @@
           h('span', { class: 'sub' }, 'Claude Code, Gemini CLI, Codex or any agent that speaks ACP.'),
         ),
       );
-      return h('div', { class: 'grid' }, tiles);
+      return h('div', { class: 'grid add-grid' }, tiles);
     }
 
     // ---- what was found on this computer
