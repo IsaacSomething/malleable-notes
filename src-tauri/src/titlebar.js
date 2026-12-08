@@ -43,12 +43,12 @@
         { id: 'file.open_ui', label: 'Open UI Folder' },
         { id: 'file.open_data', label: 'Open Data Folder' },
         { id: 'file.export', label: 'Export Notes' },
-        { id: 'file.import', label: 'Import Notes…' },
-        { id: 'file.backups', label: 'Restore a Backup…' },
-        { id: 'file.history', label: 'Note History…' },
-        { id: 'file.trash', label: 'Trash…' },
+        { id: 'file.import', label: 'Import Notes' },
+        { id: 'file.backups', label: 'Restore a Backup' },
+        { id: 'file.history', label: 'Note History' },
+        { id: 'file.trash', label: 'Trash' },
         '-',
-        { id: 'file.start_over', label: 'Start Over…' },
+        { id: 'file.start_over', label: 'Start Over' },
         { id: 'file.quit', label: 'Quit' },
       ],
     },
@@ -58,11 +58,11 @@
       items: [
         { id: 'ui.revert', label: 'Revert Last UI Change', hotkey: hk.revert },
         { label: 'Restore Version', versions: true },
-        { id: 'ui.reset', label: 'Reset to Default UI…' },
-        { id: 'ui.tidy', label: 'Tidy Up UI…' },
+        { id: 'ui.reset', label: 'Reset to Default UI' },
+        { id: 'ui.tidy', label: 'Tidy Up UI' },
         '-',
         { label: 'Theme', themes: true },
-        { id: 'ui.libraries', label: 'Libraries…' },
+        { id: 'ui.libraries', label: 'Libraries' },
         { id: 'ui.reload', label: 'Reload UI', hotkey: hk.reload },
         { id: 'ui.devtools', label: 'Developer Tools' },
       ],
@@ -72,22 +72,22 @@
       key: 'a',
       items: [
         { id: 'ai.command_bar', label: 'AI Panel', hotkey: hk.command_bar },
-        { id: 'ai.setup', label: 'Set Up AI…' },
+        { id: 'ai.setup', label: 'Set Up AI' },
         '-',
         { id: 'ai.copy_claude', label: 'Copy Claude Code Setup Command' },
         { id: 'ai.copy_json', label: 'Copy MCP Config (JSON)' },
-        { id: 'ai.http', label: 'HTTP Endpoint and Token…' },
+        { id: 'ai.http', label: 'HTTP Endpoint and Token' },
       ],
     },
     {
       label: 'Help',
       key: 'h',
       items: [
-        { id: 'help.welcome', label: 'Welcome Tour…' },
-        { id: 'help.ollama', label: 'Set Up Ollama…' },
-        { id: 'help.shortcuts', label: 'Keyboard Shortcuts…' },
-        { id: 'help.usage', label: 'App Size and Usage…' },
-        { id: 'help.ideas', label: 'Ideas to Build…' },
+        { id: 'help.welcome', label: 'Welcome Tour' },
+        { id: 'help.ollama', label: 'Set Up Ollama' },
+        { id: 'help.shortcuts', label: 'Keyboard Shortcuts' },
+        { id: 'help.usage', label: 'App Size and Usage' },
+        { id: 'help.ideas', label: 'Ideas to Build' },
         '-',
         { id: 'help.about', get label() { return `About ${appName || DEFAULT_NAME}`; } },
       ],
@@ -317,7 +317,7 @@
     const all = el('div', 'item');
     all.tabIndex = -1;
     all.setAttribute('role', 'menuitem');
-    all.append(text('span', 'label', 'View All Changes…'));
+    all.append(text('span', 'label', 'View All Changes'));
     all.addEventListener('click', (e) => (e.stopPropagation(), run('ui.history_all')));
     sub.append(all);
   }

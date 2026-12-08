@@ -354,7 +354,7 @@ impl Config {
         let body = toml::to_string_pretty(self)?;
         Ok(format!(
             "# Malleable Notes configuration. Restart the app after editing hotkeys or [mcp].\n\
-             # The AI settings ([agent]) are managed from the AI → Set Up AI… menu; API keys live in secrets.toml.\n\n{body}"
+             # The AI settings ([agent]) are managed from the AI → Set Up AI menu; API keys live in secrets.toml.\n\n{body}"
         ))
     }
 

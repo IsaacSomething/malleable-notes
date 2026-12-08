@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test, expect, type Page } from '../support/fixtures';
 import type { App } from '../support/app';
 
-// File, Start Over… can erase every note for good, so its screen is guarded like Reset to Default
+// File, Start Over can erase every note for good, so its screen is guarded like Reset to Default
 // UI… (onboarding.js, guardedAction): a typed word, a click on the button, and a second click on it.
 // The core checks the word too.
 

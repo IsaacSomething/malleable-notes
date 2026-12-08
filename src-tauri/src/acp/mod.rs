@@ -57,7 +57,7 @@ pub const MCP_SERVER_NAME: &str = "malleable-notes";
 
 /// Shown when the AI panel is used before any AI is connected.
 pub const NO_AI_MESSAGE: &str =
-    "No AI is connected yet. Click “AI settings” in the AI panel (or use AI → Set Up AI…) to connect one.";
+    "No AI is connected yet. Click “AI settings” in the AI panel (or use AI → Set Up AI) to connect one.";
 
 /// Sent with the first prompt of every command-line agent session.
 const PREAMBLE: &str = "You are running inside the Malleable Notes desktop app, opened from its AI panel (Ctrl+K). \

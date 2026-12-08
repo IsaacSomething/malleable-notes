@@ -63,9 +63,6 @@ test.describe('Attached files', () => {
     await expect(ui.locator('.attached button')).toHaveCount(0); // pictures are in the text, not listed under it
     await expect(ui.locator('.note-row .row-snippet')).toHaveText('The harbour harbour 1 boats');
 
-    await ui.locator('.toolbar-actions').getByRole('button', { name: 'Preview' }).click();
-    await expect(ui.locator('.body-preview img')).toHaveCount(2);
-    await loaded(ui, '.body-preview img');
     // The same picture twice is one file on disk.
     expect(fs.readdirSync(path.join(app.home, 'attachments'))).toHaveLength(1);
   });
@@ -88,10 +85,18 @@ test.describe('Attached files', () => {
     await ask.getByRole('button', { name: 'Cancel' }).click();
     await expect.poll(() => cards(app).length).toBe(0);
 
-    // A program is not opened from here, and a link in the preview asks the same way.
+    // A program is not opened from here, and a link to a file (one an interface drew) asks the same way.
     await ui.waitForTimeout(800); // links.rs ignores a second ask this soon
-    await ui.locator('.toolbar-actions').getByRole('button', { name: 'Preview' }).click();
-    await ui.locator('.body-preview a', { hasText: 'setup.exe' }).click();
+    await ui.evaluate(() => {
+      const [, id] = /\[setup\.exe\]\(attachment:([0-9a-f]+)\)/.exec((document.querySelector('.body-input') as any).value)!;
+      const a = document.createElement('a');
+      a.id = 'file-link';
+      a.href = `/_attachments/${id}`;
+      a.textContent = 'setup.exe';
+      a.style.cssText = 'position:fixed; right:24px; bottom:60px; z-index:1000';
+      document.body.append(a);
+    });
+    await ui.locator('#file-link').click();
     ask = await card(app);
     await expect(ask.locator('#title')).toHaveText('Show this file in its folder?');
     await expect(ask.locator('#open')).toHaveText('Show in folder');

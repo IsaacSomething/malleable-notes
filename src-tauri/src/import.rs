@@ -1,4 +1,4 @@
-//! Bringing notes in (File, Import Notes…): a folder this app exported (see `backup`), or Markdown
+//! Bringing notes in (File, Import Notes): a folder this app exported (see `backup`), or Markdown
 //! and plain text files from anywhere. It only ever adds (`db/import.rs`).
 //!
 //! The folder or files are chosen in the system's own dialog ([`pick`]), so no page names a path.

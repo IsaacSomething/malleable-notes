@@ -772,7 +772,7 @@ function closeSettings() {
   input.focus();
 }
 
-// Text queued by the app (for example "Tidy Up UI…"): show it for review.
+// Text queued by the app (for example "Tidy Up UI"): show it for review.
 async function takePrefill() {
   try {
     const text = await invoke('command_bar_take_prefill');

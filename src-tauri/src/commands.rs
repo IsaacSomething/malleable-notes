@@ -147,7 +147,7 @@ pub async fn app_status(state: S<'_>, hub: State<'_, Arc<AgentHub>>) -> Result<A
 }
 
 /// How big the app has become and what it takes to run, for an interface that wants to show it
-/// (`appStatus.usage()`; the app's own screen is Help, App Size and Usage…). Read-only, and nothing secret or private to the machine: sizes, counts and
+/// (`appStatus.usage()`; the app's own screen is Help, App Size and Usage). Read-only, and nothing secret or private to the machine: sizes, counts and
 /// the memory of the app's own processes, never a path. The disk part is kept for 30 seconds (the
 /// history folder is the slow part to add up); `refresh` works it out again.
 #[tauri::command]

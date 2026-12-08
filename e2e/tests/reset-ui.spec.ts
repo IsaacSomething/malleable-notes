@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { test, expect, type Page } from '../support/fixtures';
 import type { App } from '../support/app';
 
-// UI, Reset to Default UI… replaces the interface with the original one, so it is not something to
+// UI, Reset to Default UI replaces the interface with the original one, so it is not something to
 // do by accident: the menu item only opens a confirmation screen (onboarding.js, resetUiView), which
 // wants a word typed, a click on the button, and a second click on it. The core checks the word too.
 

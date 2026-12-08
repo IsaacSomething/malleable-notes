@@ -1,4 +1,4 @@
-//! Libraries the user adds to the interface (UI menu, Libraries…).
+//! Libraries the user adds to the interface (UI menu, Libraries).
 //!
 //! A library is code written by strangers that runs inside the notes page, where it can read and
 //! change the notes. So:
@@ -208,7 +208,7 @@ pub fn is_managed(ui_dir: &Path, home: &Path, norm: &str) -> bool {
 fn notes_for_ai(libraries: &[Installed]) -> String {
     let mut out = String::from(
         "# Libraries the user added\n\n\
-         The app writes this file (UI menu, Libraries…). Do not edit it or the libraries it lists, and do not\n\
+         The app writes this file (UI menu, Libraries). Do not edit it or the libraries it lists, and do not\n\
          open their files: they are large and reading them will not help. You can't add a library yourself;\n\
          ask the user to add it from that menu.\n",
     );

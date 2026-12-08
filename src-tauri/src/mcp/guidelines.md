@@ -197,8 +197,8 @@ app. Don't add `target`, a click handler or a confirmation of your own. For some
 anchor (a node on a canvas, Ctrl+click in a text box) call `notesApi.openLink(url)` from the user's
 click. Only `http` and `https` addresses, written in full, can be opened.
 - Showing notes as Markdown: `core/markdown.js`, if the app has it, gives `Markdown.render(text)` (DOM
-  nodes with working links). Without it, write a small renderer that creates elements; never put note
-  text into `innerHTML`.
+  nodes with working links). Most don't: then write a small renderer that creates elements; never put
+  note text into `innerHTML`.
 
 ## What the app knows: `window.appStatus` (read-only)
 `appStatus.get()` resolves to `{ ai: { state, agent, message }, last_ui_change: { summary, time } | null, app_name }`;
@@ -306,7 +306,7 @@ note that in `FEATURES.md`.
 
 ## Sandbox (enforced)
 - No network: nothing external can be loaded or contacted (CDNs, fonts, fetch, images).
-- Libraries: the user adds them from the app (UI menu, Libraries…); `vendor/LIBRARIES.md`
+- Libraries: the user adds them from the app (UI menu, Libraries); `vendor/LIBRARIES.md`
   lists what is there and how to load it. Never open or edit the library files themselves.
   You can't add one: if a task needs a library that isn't listed (three.js, a charting
   library…), tell the user its package name and ask them to add it from that menu. Write

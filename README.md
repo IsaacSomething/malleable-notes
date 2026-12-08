@@ -9,15 +9,15 @@ Your notes are stored on your own computer. There is no account.
 
 ## What you can do
 
-- **Write notes.** Search, pin and archive them. They save by themselves.
+- **Write notes.** Search and pin them. They save by themselves.
 - **Add pictures and files.** Paste them into a note, drop them on it or press **Attach** (up to 50 MB
   each). Pictures show where you put them; double-click one to open it. Other files are listed under
   the note. If you changed the app before this was added, ask your AI to add attachments.
 - **Get things back.** Deleted notes go to the Trash, and earlier versions of a note are kept. See
-  **File → Trash…** and **File → Note History…**
-- **Add links.** Write `[words](https://example.com)` or paste an address, then press **Preview** to
-  click it. The app shows you the address and asks before your web browser opens it. If you changed
-  the app before links were added, ask your AI to add a Markdown preview.
+  **File → Trash** and **File → Note History**.
+- **Add Markdown or links if you want them.** Notes start as plain text. Ask your AI for a Markdown
+  preview or clickable links. Before a link opens in your web browser, the app shows you the address
+  and asks.
 - **Change the app.** Press Ctrl+K and describe what you want. You can paste a screenshot to show
   what you mean.
 - **Ask about your notes.** "What did I write about the garage last week?"
@@ -60,11 +60,11 @@ already have.
 | A coding assistant you already have | Claude Code, Gemini CLI or Codex |
 | An online service, with your own API key | OpenAI, Anthropic, Google Gemini, OpenRouter, Groq and others |
 
-- New to Ollama? **Help → Set Up Ollama…** walks you through it.
+- New to Ollama? **Help → Set Up Ollama** walks you through it.
 - Claude Code and Codex also need [Node.js](https://nodejs.org).
 - Online services may charge you for use.
 
-You can change this at any time from **AI → Set Up AI…**
+You can change this at any time from **AI → Set Up AI**.
 
 ## Handy keys
 
@@ -84,7 +84,7 @@ The menus aren't part of what the AI edits, so you can still use them:
 
 - **UI → Revert Last UI Change** undoes the last change.
 - **UI → Restore Version** goes back to an earlier one.
-- **UI → Reset to Default UI…** brings back the original app.
+- **UI → Reset to Default UI** brings back the original app.
 
 None of these touch your notes.
 
@@ -101,11 +101,11 @@ The screens your AI builds can't empty the Trash or erase that history.
 disk; it is removed once you remove the note for good.
 
 **Backups.** The app keeps a daily copy of your notes, with their attached files, and holds on to the
-last seven. **File → Restore a Backup…** takes your notes back to how one of them has them, and keeps
+last seven. **File → Restore a Backup** takes your notes back to how one of them has them, and keeps
 what you had just before, so you can change your mind. Backups sit on the same computer, so for a copy
 to keep elsewhere use **File → Export Notes**, which writes ordinary text files and your attachments.
 
-**Import.** **File → Import Notes…** brings back an export, with its dates and attached files, or
+**Import.** **File → Import Notes** brings back an export, with its dates and attached files, or
 turns Markdown and text files from elsewhere into notes (without the pictures they link to). It shows
 what it found before adding anything, and never replaces a note you already have.
 
@@ -130,8 +130,8 @@ tested on Windows.
 
 ## Extras
 
-- **Help → Ideas to Build…** has things to try asking for.
-- **UI → Libraries…** adds ready-made code, for charts or 3D graphics for example, that the AI can
+- **Help → Ideas to Build** has things to try asking for.
+- **UI → Libraries** adds ready-made code, for charts or 3D graphics for example, that the AI can
   use. A library can read your notes, so only add ones you trust.
 - The **AI** menu has setup text you can copy to let another AI tool, such as Claude Desktop or
   Cursor, change the app too.

@@ -93,7 +93,6 @@
       get notesLabel() {
         const n = this.notes.count;
         const shown = n >= 1000 ? '1000+' : n;
-        if (this.notes.archived) return `${shown} archived`;
         return `${shown} ${n === 1 ? 'note' : 'notes'}`;
       },
 

@@ -1,4 +1,4 @@
-// Web links: a click in a note puts up the app's own card, and nothing is opened without it.
+// Web links: a click on one puts up the app's own card, and nothing is opened without it.
 // "Open link" is never clicked here: it would start the real web browser.
 import { test, expect } from '../support/fixtures';
 import type { App } from '../support/app';
@@ -13,20 +13,25 @@ async function card(app: App): Promise<Page> {
   return page;
 }
 
-async function noteWith(ui: Page, body: string) {
-  await ui.getByRole('button', { name: 'New note', exact: true }).click();
-  await ui.locator('.body-input > div').fill(body);
-  await ui.locator('.toolbar-actions').getByRole('button', { name: 'Preview' }).click();
-}
+/** The starting interface draws no links; these stand for ones an AI added. */
+const draw = (ui: Page, links: [words: string, address: string][]) =>
+  ui.evaluate((links) => {
+    const box = document.createElement('div');
+    box.id = 'links';
+    box.style.cssText = 'position:fixed; right:24px; bottom:60px; z-index:1000; display:flex; gap:16px';
+    for (const [words, address] of links) {
+      const a = document.createElement('a');
+      a.href = address;
+      a.textContent = words;
+      box.append(a);
+    }
+    document.body.append(box);
+  }, links);
 
 test.describe('Links', () => {
-  test('a Markdown link asks before opening, and Cancel keeps you in your note', async ({ app, ui }) => {
-    await noteWith(ui, 'See [the docs](https://example.com/a_(b)?q=1) and https://example.org/x.');
-    const link = ui.locator('.body-preview a', { hasText: 'the docs' });
-    await expect(link).toHaveAttribute('href', 'https://example.com/a_(b)?q=1');
-    await expect(ui.locator('.body-preview a').nth(1)).toHaveAttribute('href', 'https://example.org/x');
-
-    await link.click();
+  test('a web link asks before opening, and Cancel keeps you where you were', async ({ app, ui }) => {
+    await draw(ui, [['the docs', 'https://example.com/a_(b)?q=1'], ['elsewhere', 'https://example.org/x']]);
+    await ui.locator('#links a', { hasText: 'the docs' }).click();
     let ask = await card(app);
     await expect(ask.locator('#site')).toHaveText('example.com');
     await expect(ask.locator('#address')).toHaveText('https://example.com/a_(b)?q=1');
@@ -34,11 +39,11 @@ test.describe('Links', () => {
     await ask.getByRole('button', { name: 'Cancel' }).click();
     await expect.poll(() => cards(app).length).toBe(0);
     await expect(ui).toHaveURL(/ui\.localhost/);
-    await expect(ui.locator('.body-preview')).toBeVisible();
+    await expect(ui.locator('#links')).toBeVisible();
 
     // A second question works too: the card is made anew each time.
     await ui.waitForTimeout(800); // links.rs ignores a second ask this soon
-    await ui.locator('.body-preview a').nth(1).click();
+    await ui.locator('#links a', { hasText: 'elsewhere' }).click();
     ask = await card(app);
     await expect(ask.locator('#site')).toHaveText('example.org');
     await ask.keyboard.press('Escape');

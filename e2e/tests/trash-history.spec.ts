@@ -61,7 +61,13 @@ test.describe('Trash and note history', () => {
     await ui.locator('.toolbar-actions').getByRole('button', { name: 'History' }).click();
     await expect(ui.locator('h1')).toHaveText('Speech');
     await expect(ui.locator('.version-text')).toContainText('thank you all for coming');
-    await ui.getByRole('button', { name: 'Restore' }).click();
+    const restore = ui.getByRole('button', { name: 'Restore' });
+    await restore.dblclick(); // one click, as far as it is concerned
+    await expect(restore).toHaveText('Click again to restore');
+    await expect(ui.locator('.version-text')).toHaveCount(1); // nothing restored yet
+    await ui.waitForTimeout(800);
+    await restore.click();
+    await expect(ui.locator('.version-text')).toHaveCount(2); // what was replaced is kept too
 
     await backToNotes(app, ui);
     await expect(ui.locator('.body-input')).toHaveJSProperty('value', 'Friends, thank you all for coming tonight.');

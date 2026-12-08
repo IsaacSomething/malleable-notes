@@ -1,4 +1,4 @@
-// File, Restore a Backup…: put a daily copy of the notes back, undo that, and get going again when
+// File, Restore a Backup: put a daily copy of the notes back, undo that, and get going again when
 // the database is damaged.
 import fs from 'node:fs';
 import os from 'node:os';

@@ -8,11 +8,11 @@ const windows = process.platform === 'win32';
 test.describe('Window, menus and UI history', () => {
   test('Help, About opens the About screen, and Back returns to the notes', async ({ app, ui }) => {
     test.skip(!windows, 'the in-window title bar is Windows only');
-    await ui.keyboard.press('Alt+h'); // Help, with "Welcome Tour…" focused
-    await ui.keyboard.press('ArrowDown'); // "Set Up Ollama…"
-    await ui.keyboard.press('ArrowDown'); // "Keyboard Shortcuts…"
-    await ui.keyboard.press('ArrowDown'); // "App Size and Usage…"
-    await ui.keyboard.press('ArrowDown'); // "Ideas to Build…"
+    await ui.keyboard.press('Alt+h'); // Help, with "Welcome Tour" focused
+    await ui.keyboard.press('ArrowDown'); // "Set Up Ollama"
+    await ui.keyboard.press('ArrowDown'); // "Keyboard Shortcuts"
+    await ui.keyboard.press('ArrowDown'); // "App Size and Usage"
+    await ui.keyboard.press('ArrowDown'); // "Ideas to Build"
     await ui.keyboard.press('ArrowDown'); // "About Malleable Notes"
     await ui.keyboard.press('Enter');
     await expect(ui).toHaveURL(/onboarding\.html/);
@@ -39,9 +39,9 @@ test.describe('Window, menus and UI history', () => {
 
   test('the dialog is reached from the Help menu with the keyboard', async ({ ui }) => {
     test.skip(!windows, 'the in-window title bar is Windows only');
-    await ui.keyboard.press('Alt+h'); // Help, with "Welcome Tour…" focused
-    await ui.keyboard.press('ArrowDown'); // "Set Up Ollama…"
-    await ui.keyboard.press('ArrowDown'); // "Keyboard Shortcuts…"
+    await ui.keyboard.press('Alt+h'); // Help, with "Welcome Tour" focused
+    await ui.keyboard.press('ArrowDown'); // "Set Up Ollama"
+    await ui.keyboard.press('ArrowDown'); // "Keyboard Shortcuts"
     await ui.keyboard.press('Enter');
     await expect(ui.locator('mn-shortcuts')).toBeVisible();
     await ui.keyboard.press('Escape');
@@ -69,8 +69,8 @@ test.describe('Window, menus and UI history', () => {
     await expect(ui).toHaveURL(/onboarding\.html/);
     await expect(ui.locator('h1')).toHaveText('Ideas to build');
     const ideas = ui.locator('.facts > div');
-    await expect(ideas).toHaveCount(8);
-    for (const title of ['Markdown, with or without a preview', 'A tier list', 'Whiteboard scratch pad']) {
+    await expect(ideas).toHaveCount(9);
+    for (const title of ['Markdown, with or without a preview', 'A tier list', 'Whiteboard scratch pad', 'An archive']) {
       await expect(ui.locator('.facts'), title).toContainText(title);
     }
     await ui.getByRole('button', { name: 'Back to my notes' }).click();

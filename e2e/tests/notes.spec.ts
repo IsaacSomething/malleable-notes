@@ -73,21 +73,15 @@ test.describe('Notes', () => {
     await expect(ui.locator('.toolbar-actions').getByRole('button', { name: 'Unpin' })).toBeVisible();
   });
 
-  test('archiving moves a note to the Archive tab, and Restore brings it back', async ({ app, ui }) => {
-    await seed(app, ui, [['Old idea', 'maybe later']]);
-    await ui.locator('.note-row', { hasText: 'Old idea' }).click();
-    await ui.locator('.toolbar-actions').getByRole('button', { name: 'Archive' }).click();
-    await expect(ui.locator('.list-empty')).toHaveText('No notes yet');
-
-    await ui.locator('.tabs').getByRole('button', { name: 'Archive' }).click();
+  test('there is no archive, and a note marked archived is listed and found like any other', async ({ app, ui }) => {
+    await ui.evaluate(() => (window as any).notesApi.upsert({ kind: 'note', title: 'Old idea', body: 'maybe later', archived: true }));
+    await seed(app, ui, [['Shopping', 'eggs']]);
+    await expect(ui.locator('.note-row .row-title')).toHaveText(['Shopping', 'Old idea']);
+    await ui.getByPlaceholder('Search').fill('later maybe');
     await expect(ui.locator('.note-row .row-title')).toHaveText(['Old idea']);
-    await expect(ui.locator('.statusbar')).toContainText('1 archived');
-    await ui.locator('.note-row', { hasText: 'Old idea' }).click();
-    await ui.locator('.toolbar-actions').getByRole('button', { name: 'Restore' }).click();
-    await expect(ui.locator('.list-empty')).toHaveText('Nothing archived');
 
-    await ui.locator('.tabs').getByRole('button', { name: 'Notes' }).click();
-    await expect(ui.locator('.note-row .row-title')).toHaveText(['Old idea']);
+    await ui.locator('.note-row').click();
+    await expect(ui.getByRole('button', { name: 'Archive' })).toHaveCount(0);
   });
 
   test('deleting asks for a second click', async ({ app, ui }) => {

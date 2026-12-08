@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { test, expect } from '../support/fixtures';
 
-// Help, App Size and Usage…: how much memory the app uses and how much disk it takes, so the user can
+// Help, App Size and Usage: how much memory the app uses and how much disk it takes, so the user can
 // see how big it has grown as they keep asking the AI to build on it. The numbers come from the core
 // (`usage.rs`), through the setup screen and through `app_usage` for the notes page; memory is read on
 // Windows only.

@@ -1,4 +1,4 @@
-// Help, Keyboard Shortcuts…: a small dialog over the page that lists the shortcuts. The core runs
+// Help, Keyboard Shortcuts: a small dialog over the page that lists the shortcuts. The core runs
 // this script in the main window's page when the menu item is chosen, with the list filled in from
 // the user's settings (shortcuts.rs), so it works on every platform and over any page: the notes,
 // the setup screens, the recovery page. It lives in a closed shadow root, starts below the title

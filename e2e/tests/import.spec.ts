@@ -1,4 +1,4 @@
-// File, Import Notes…: Markdown and text files, and an export of the app brought into another copy.
+// File, Import Notes: Markdown and text files, and an export of the app brought into another copy.
 // A test can't click in the system's "choose a folder" dialog, so debug builds take the choice from
 // MALLEABLE_NOTES_IMPORT_FROM instead.
 import fs from 'node:fs';

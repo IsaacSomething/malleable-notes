@@ -3,7 +3,7 @@ import { App } from '../support/app';
 import { MockRegistry } from '../support/mock-registry';
 import { test, expect } from '@playwright/test';
 
-// UI, Libraries…: looking a package up, adding it, being told it is out of date, updating and
+// UI, Libraries: looking a package up, adding it, being told it is out of date, updating and
 // removing it (libraries.rs; the screen is librariesView in shell/onboarding.js).
 
 test('a library can be added, found to be out of date, updated, used and removed', async () => {
@@ -57,7 +57,11 @@ test('a library can be added, found to be out of date, updated, used and removed
 
     // A change to its files shows.
     fs.writeFileSync(app.uiFile('vendor/mini/core.js'), "export const answer = 'someone else';\n");
-    await app.menu('ui.libraries');
+    // That late reload can also take the request with it, before the app has it: ask until the screen is there.
+    await expect(async () => {
+      await app.menu('ui.libraries');
+      await expect(page.locator('h1')).toHaveText('Libraries', { timeout: 2_000 });
+    }).toPass({ timeout: 15_000 });
     await expect(row).toContainText('Its files have changed since you added it');
     // Adding the same version again puts it right.
     await page.getByLabel('Package name').fill('mini');

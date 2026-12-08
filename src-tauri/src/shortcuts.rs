@@ -1,4 +1,4 @@
-//! Help, Keyboard Shortcuts…: what the shortcuts are, and the small dialog that shows them.
+//! Help, Keyboard Shortcuts: what the shortcuts are, and the small dialog that shows them.
 //!
 //! The dialog is `shortcuts.js`. When the menu item is chosen the core fills the list in (from the
 //! user's own `config.toml`, so a changed hotkey reads as changed) and runs the script in the main

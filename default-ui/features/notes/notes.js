@@ -19,11 +19,6 @@ Features.register({
           </button>
         </header>
 
-        <nav class="tabs">
-          <button :class="{ on: !showArchived }" @click="setArchived(false)">Notes</button>
-          <button :class="{ on: showArchived }" @click="setArchived(true)">Archive</button>
-        </nav>
-
         <ul class="note-list" id="note-list">
           <template x-for="note in visibleNotes" :key="note.id">
             <li class="note-row" :class="{ active: note.id === selectedId }" @click="select(note.id)">
@@ -36,7 +31,7 @@ Features.register({
             </li>
           </template>
           <li class="list-empty" x-show="visibleNotes.length === 0"
-              x-text="query ? 'No matching notes' : (showArchived ? 'Nothing archived' : 'No notes yet')"></li>
+              x-text="query ? 'No matching notes' : 'No notes yet'"></li>
         </ul>
       </aside>
 
@@ -48,20 +43,16 @@ Features.register({
               <div class="toolbar-actions">
                 <button class="ghost" @mousedown.prevent @click="$refs.picker.click()" title="Add a picture or another file">Attach</button>
                 <input type="file" multiple hidden x-ref="picker" @change="addFiles($event.target.files); $event.target.value = ''">
-                <button class="ghost" @click="togglePreview()" x-text="preview ? 'Edit' : 'Preview'"></button>
                 <button class="ghost" @click="flushSave().then(() => notesApi.showHistory(current.id))">History</button>
                 <button class="ghost" @click="togglePin()" x-text="current.pinned ? 'Unpin' : 'Pin'"></button>
-                <button class="ghost" @click="toggleArchive()" x-text="current.archived ? 'Restore' : 'Archive'"></button>
                 <button class="ghost danger" @click="deleteCurrent()" x-text="confirmDelete ? 'Click again to delete' : 'Delete'"></button>
               </div>
             </div>
             <input class="title-input" placeholder="Untitled" x-model="current.title" @input="scheduleSave()">
-            <div class="body-input" id="editor-body" data-placeholder="Start writing…" x-show="!preview"
+            <div class="body-input" id="editor-body" data-placeholder="Start writing…"
                  x-init="NoteText($el)" x-effect="current && $el.show(current.id, current.body)"
                  @input="current.body = $el.value; scheduleSave()" @focusout="flushSave()"></div>
-            <div class="body-preview" id="preview-body" x-show="preview"
-                 x-effect="preview && $el.replaceChildren(Markdown.render(current?.body))"></div>
-            <ul class="attached" x-show="!preview && attached().length">
+            <ul class="attached" x-show="attached().length">
               <template x-for="file in attached()" :key="file.id">
                 <li><button :title="file.name" @click="openAttached(file.id)" x-text="file.name"></button></li>
               </template>
@@ -86,12 +77,10 @@ function notesFeature() {
     results: null,
     query: uiState.get('query', ''),
     selectedId: uiState.get('selectedId', null),
-    showArchived: uiState.get('showArchived', false),
     current: null,
     saveState: 'saved',
     saveTimer: null,
     confirmDelete: false,
-    preview: uiState.get('preview', false), // the note as formatted Markdown, not the text box
 
     async init() {
       await this.load();
@@ -99,7 +88,7 @@ function notesFeature() {
       if (this.selectedId) await this.select(this.selectedId, { restoreCaret: true });
       this.$watch('query', (v) => uiState.set('query', v));
       // Tell other features (the status bar) how many notes are showing and the open note's stats.
-      for (const key of ['notes', 'showArchived', 'wordCount', 'current?.id', 'current?.updated_at']) {
+      for (const key of ['notes', 'wordCount', 'current?.id', 'current?.updated_at']) {
         this.$watch(key, () => this.announce());
       }
       this.announce();
@@ -111,7 +100,6 @@ function notesFeature() {
       window.dispatchEvent(new CustomEvent('notes:status', {
         detail: {
           count: this.notes.length,
-          archived: this.showArchived,
           words: open ? this.wordCount : null, // null = no note open
           edited: open ? open.updated_at : null, // ISO time of the open note's last save
         },
@@ -119,11 +107,13 @@ function notesFeature() {
     },
 
     async load() {
-      this.notes = await notesApi.list({ archived: this.showArchived, order_by: 'updated_at' });
+      // There is no archive here, so a note marked archived (imported, or by an interface that had
+      // one) is listed like any other.
+      this.notes = await notesApi.list({ archived: null, order_by: 'updated_at' });
     },
 
     get visibleNotes() {
-      if (this.results) return this.results.filter((n) => n.archived === this.showArchived);
+      if (this.results) return this.results;
       return [...this.notes].sort(
         (a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at),
       );
@@ -140,20 +130,16 @@ function notesFeature() {
 
     async runSearch() {
       const q = this.query.trim();
-      this.results = q ? await notesApi.search(q) : null;
+      if (!q) return (this.results = null);
+      // The app's search leaves out notes marked archived, so those are matched here.
+      const words = q.toLowerCase().split(/\s+/);
+      const has = (n) => words.every((w) => `${n.title}\n${n.body}`.toLowerCase().includes(w));
+      this.results = [...(await notesApi.search(q)), ...this.notes.filter((n) => n.archived && has(n))];
     },
 
     clearSearch() {
       this.query = '';
       this.results = null;
-    },
-
-    async setArchived(value) {
-      await this.flushSave();
-      this.showArchived = value;
-      uiState.set('showArchived', value);
-      this.deselect();
-      await this.load();
     },
 
     deselect() {
@@ -176,9 +162,7 @@ function notesFeature() {
 
     async createNote() {
       await this.flushSave();
-      if (this.showArchived) await this.setArchived(false);
       this.clearSearch();
-      if (this.preview) this.togglePreview(); // a new note is for typing in
       const note = await notesApi.upsert({ kind: 'note', title: '', body: '' });
       this.notes.unshift(note);
       await this.select(note.id);
@@ -223,24 +207,11 @@ function notesFeature() {
       }
     },
 
-    togglePreview() {
-      this.preview = !this.preview;
-      uiState.set('preview', this.preview);
-    },
-
     async togglePin() {
       await this.flushSave();
       const saved = await notesApi.upsert({ id: this.current.id, pinned: !this.current.pinned });
       this.current.pinned = saved.pinned;
       this.replace(saved);
-    },
-
-    async toggleArchive() {
-      await this.flushSave();
-      const saved = await notesApi.upsert({ id: this.current.id, archived: !this.current.archived });
-      this.notes = this.notes.filter((n) => n.id !== saved.id);
-      if (this.results) this.results = this.results.filter((n) => n.id !== saved.id);
-      this.deselect();
     },
 
     async deleteCurrent() {

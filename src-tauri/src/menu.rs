@@ -40,12 +40,12 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
         .item(&MenuItemBuilder::with_id("file.open_ui", "Open &UI Folder").build(app)?)
         .item(&MenuItemBuilder::with_id("file.open_data", "Open &Data Folder").build(app)?)
         .item(&MenuItemBuilder::with_id("file.export", "&Export Notes").build(app)?)
-        .item(&MenuItemBuilder::with_id("file.import", "&Import Notes…").build(app)?)
-        .item(&MenuItemBuilder::with_id("file.backups", "Restore a &Backup…").build(app)?)
-        .item(&MenuItemBuilder::with_id("file.history", "Note &History…").build(app)?)
-        .item(&MenuItemBuilder::with_id("file.trash", "&Trash…").build(app)?)
+        .item(&MenuItemBuilder::with_id("file.import", "&Import Notes").build(app)?)
+        .item(&MenuItemBuilder::with_id("file.backups", "Restore a &Backup").build(app)?)
+        .item(&MenuItemBuilder::with_id("file.history", "Note &History").build(app)?)
+        .item(&MenuItemBuilder::with_id("file.trash", "&Trash").build(app)?)
         .separator()
-        .item(&MenuItemBuilder::with_id("file.start_over", "Start &Over…").build(app)?)
+        .item(&MenuItemBuilder::with_id("file.start_over", "Start &Over").build(app)?)
         .item(&PredefinedMenuItem::quit(app, Some("&Quit"))?)
         .build()?;
 
@@ -66,11 +66,11 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
                 .build(app)?,
         )
         .item(&history)
-        .item(&MenuItemBuilder::with_id("ui.reset", "Reset to &Default UI…").build(app)?)
-        .item(&MenuItemBuilder::with_id("ui.tidy", "Tidy &Up UI…").build(app)?)
+        .item(&MenuItemBuilder::with_id("ui.reset", "Reset to &Default UI").build(app)?)
+        .item(&MenuItemBuilder::with_id("ui.tidy", "Tidy &Up UI").build(app)?)
         .separator()
         .item(&theme)
-        .item(&MenuItemBuilder::with_id("ui.libraries", "L&ibraries…").build(app)?)
+        .item(&MenuItemBuilder::with_id("ui.libraries", "L&ibraries").build(app)?)
         .item(
             &MenuItemBuilder::with_id("ui.reload", "Re&load UI")
                 .accelerator(&hk.reload)
@@ -85,20 +85,20 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
                 .accelerator(&hk.command_bar)
                 .build(app)?,
         )
-        .item(&MenuItemBuilder::with_id("ai.setup", "Set &Up AI…").build(app)?)
+        .item(&MenuItemBuilder::with_id("ai.setup", "Set &Up AI").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("ai.copy_claude", "Copy Claude Code &Setup Command").build(app)?)
         .item(&MenuItemBuilder::with_id("ai.copy_json", "Copy MCP Config (&JSON)").build(app)?)
-        .item(&MenuItemBuilder::with_id("ai.http", "&HTTP Endpoint and Token…").build(app)?)
+        .item(&MenuItemBuilder::with_id("ai.http", "&HTTP Endpoint and Token").build(app)?)
         .build()?;
 
     let about = MenuItemBuilder::with_id("help.about", about_label(&state.ai.app_name())).build(app)?;
     let help = SubmenuBuilder::new(app, "&Help")
-        .item(&MenuItemBuilder::with_id("help.welcome", "&Welcome Tour…").build(app)?)
-        .item(&MenuItemBuilder::with_id("help.ollama", "Set Up &Ollama…").build(app)?)
-        .item(&MenuItemBuilder::with_id("help.shortcuts", "&Keyboard Shortcuts…").build(app)?)
-        .item(&MenuItemBuilder::with_id("help.usage", "App &Size and Usage…").build(app)?)
-        .item(&MenuItemBuilder::with_id("help.ideas", "&Ideas to Build…").build(app)?)
+        .item(&MenuItemBuilder::with_id("help.welcome", "&Welcome Tour").build(app)?)
+        .item(&MenuItemBuilder::with_id("help.ollama", "Set Up &Ollama").build(app)?)
+        .item(&MenuItemBuilder::with_id("help.shortcuts", "&Keyboard Shortcuts").build(app)?)
+        .item(&MenuItemBuilder::with_id("help.usage", "App &Size and Usage").build(app)?)
+        .item(&MenuItemBuilder::with_id("help.ideas", "&Ideas to Build").build(app)?)
         .separator()
         .item(&about)
         .build()?;
@@ -153,7 +153,7 @@ pub fn refresh_about(app: &AppHandle) {
 }
 
 /// Rebuild the "Restore Version" submenu from git history: the newest few versions, then
-/// "View All Changes…".
+/// "View All Changes".
 pub fn refresh_history(app: &AppHandle) {
     let (Some(state), Some(menu)) = (
         app.try_state::<Arc<AppState>>(),
@@ -185,7 +185,7 @@ pub fn refresh_history(app: &AppHandle) {
     }
     if let (Ok(separator), Ok(all)) = (
         PredefinedMenuItem::separator(app),
-        MenuItemBuilder::with_id(ALL_CHANGES_ID, "View &All Changes…").build(app),
+        MenuItemBuilder::with_id(ALL_CHANGES_ID, "View &All Changes").build(app),
     ) {
         let _ = sub.append(&separator);
         let _ = sub.append(&all);

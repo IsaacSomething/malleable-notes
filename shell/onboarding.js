@@ -539,7 +539,7 @@ function resetView() {
 
 // ---------------------------------------------------------------- reset the interface
 
-// "UI, Reset to Default UI…".
+// "UI, Reset to Default UI".
 function resetUiView() {
   const guard = guardedAction(
     () => ({
@@ -564,7 +564,7 @@ function resetUiView() {
       'div',
       { class: 'facts' },
       fact('Your notes are not touched', 'Only the interface changes. The notes, and everything else stored in the app, stay as they are.'),
-      fact('The interface you have now is kept as a version', 'It stays in the list under UI, Restore Version, so it can be brought back. View All Changes…, at the end of that list, shows every version.'),
+      fact('The interface you have now is kept as a version', 'It stays in the list under UI, Restore Version, so it can be brought back. View All Changes, at the end of that list, shows every version.'),
     ),
     guard.field,
     guard.note,
@@ -625,7 +625,7 @@ function describeVersion(v) {
   return { kind: m ? VERSION_KINDS[m[1]] || '' : '', title: (m ? m[2] : v.summary) || 'Untitled change' };
 }
 
-// UI menu, Restore Version, View All Changes…: every version of the interface, newest first, each
+// UI menu, Restore Version, View All Changes: every version of the interface, newest first, each
 // with a Restore link. Restoring saves the old version as a new one, so it deletes nothing.
 function historyView() {
   const status = h('div');
@@ -687,7 +687,7 @@ function historyView() {
 
 // ---------------------------------------------------------------- HTTP endpoint and token
 
-// AI menu, HTTP Endpoint and Token…: what another AI tool on this computer needs to reach the app
+// AI menu, HTTP Endpoint and Token: what another AI tool on this computer needs to reach the app
 // over HTTP. The token never comes to this page. Copy asks the core to put it on the clipboard, so
 // it is handed out only by a click here: the notes page can open this screen, but opening it
 // replaces the notes page, so it can't press Copy.
@@ -749,7 +749,7 @@ function httpView() {
 
 // ---------------------------------------------------------------- app size and usage
 
-// Help, App Size and Usage…: how much memory and processor the app is using, by part, and how much
+// Help, App Size and Usage: how much memory and processor the app is using, by part, and how much
 // space it takes on disk (the core works them out).
 // Memory is measured again every 2 seconds while the page is visible. Processor time comes as a
 // running total, so the share is worked out here from the last two samples.
@@ -872,7 +872,7 @@ function usageView() {
 
 // ---------------------------------------------------------------- ideas to build
 
-// Help, Ideas to Build…: things the app could become that it is not yet. Each is a change to the
+// Help, Ideas to Build: things the app could become that it is not yet. Each is a change to the
 // interface, so each can be built by describing it to the AI, or by someone writing it by hand. A
 // fixed list: add a line here to add an idea.
 const IDEAS = [
@@ -884,6 +884,7 @@ const IDEAS = [
   ['Decision matrix and trade-off grid', 'Drop in the raw pros, cons and constraints of a choice, such as comparing hardware specs or project architectures, and let the interface morph into a weighted scoring grid. Sliders test different priorities.'],
   ['Whiteboard scratch pad', 'A freehand canvas for quick sketches and rough diagrams, kept next to your notes and saved with the note it belongs to.'],
   ['Reminders and a focus timer', 'Give a note a date and time and get a desktop notification when it comes, or run a Pomodoro timer that tells you when to take a break. The app can already send the notifications while it is open, and shows the ones you missed the next time you start it.'],
+  ['An archive', 'Put finished notes out of the way without deleting them: an Archive button on a note, and an Archive tab where you can bring it back. The app can already mark a note as archived.'],
 ];
 
 function ideasView() {
@@ -903,7 +904,7 @@ function ideasView() {
 
 // ---------------------------------------------------------------- set up Ollama
 
-// Help, Set Up Ollama…: running a model on this computer, step by step, with where each step stands
+// Help, Set Up Ollama: running a model on this computer, step by step, with where each step stands
 // now. It asks the core for nothing new: it looks, tests and saves the way "connect an AI" does.
 
 const OLLAMA_DOWNLOAD = 'https://ollama.com/download';
@@ -1033,7 +1034,7 @@ function ollamaView() {
 
 // ---------------------------------------------------------------- libraries
 
-// UI menu, Libraries…: code libraries from npm for the AI to use. The core does the downloading, and
+// UI menu, Libraries: code libraries from npm for the AI to use. The core does the downloading, and
 // only for this screen (libraries.rs). What a package says about itself was written by a stranger:
 // it is only ever inserted as text.
 const FEW_DOWNLOADS = 1000; // a week
@@ -1249,7 +1250,7 @@ const when = (iso) => {
 
 const oneLine = (text) => text.replace(/\s+/g, ' ').trim().slice(0, 100);
 
-/** A word that removes something for good, so it asks to be clicked twice. */
+/** A word that removes something for good, or replaces what is there, so it asks to be clicked twice. */
 function twiceBtn(label, again, action, cls = 'small danger') {
   let armedAt = 0;
   let timer = null;
@@ -1372,7 +1373,7 @@ function noteHistoryView() {
         'div',
         { class: 'row' },
         h('div', { class: 'grow' }, h('div', { class: 'title' }, `As it was ${when(v.edited_at)}`)),
-        btn('Restore', () => restore(v.key), 'small primary'),
+        twiceBtn('Restore', 'Click again to restore', () => restore(v.key), 'small primary'),
       ),
       h('pre', { class: 'version-text' }, `${v.title.trim() || 'Untitled'}\n\n${v.body}${v.more ? ' …' : ''}`),
       v.fields ? h('div', { class: 'muted small' }, `Fields: ${v.fields}`) : null,
@@ -1422,7 +1423,7 @@ function noteHistoryView() {
 
 const several = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-// File menu, Import Notes…: an export of this app, or Markdown and text files. The core opens the
+// File menu, Import Notes: an export of this app, or Markdown and text files. The core opens the
 // system's dialog and reads what was chosen; nothing is added until the button under what it found.
 function importView() {
   const status = h('div', { role: 'status' });
@@ -1531,7 +1532,7 @@ function describeCopy(holds) {
   return changes.length ? `${count}. Restoring it would ${listed(changes)}.` : `${count}, the same as you have now.`;
 }
 
-// File menu, Restore a Backup…: the daily copies of the notes, and the ones made by restoring.
+// File menu, Restore a Backup: the daily copies of the notes, and the ones made by restoring.
 function backupsView() {
   const status = h('div', { role: 'status' });
   const list = h('div', {}, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));

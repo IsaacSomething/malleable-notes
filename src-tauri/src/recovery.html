@@ -34,7 +34,7 @@
   const msg = (t) => { document.getElementById('msg').textContent = t; };
   document.getElementById('revert').onclick = () =>
     window.notesApi.revert(1).catch((e) => msg(String(e)));
-  // Opens the same confirmation screen as UI, Reset to Default UI…: the reset needs a word typed
+  // Opens the same confirmation screen as UI, Reset to Default UI: the reset needs a word typed
   // and two clicks, and runs only from that screen.
   document.getElementById('reset').onclick = () =>
     window.__TAURI_INTERNALS__.invoke('menu_action', { id: 'ui.reset' }).catch((e) => msg(String(e)));

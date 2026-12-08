@@ -73,7 +73,7 @@ function noteAttachments() {
       }
       const box = document.getElementById('editor-body');
       const body = this.current.body;
-      const at = box && !this.preview ? box.selectionEnd : body.length;
+      const at = box ? box.selectionEnd : body.length;
       const before = body.slice(0, at);
       const added = `${before && !before.endsWith('\n') ? '\n' : ''}${line}\n`;
       this.current.body = before + added + body.slice(at).replace(/^\n/, '');

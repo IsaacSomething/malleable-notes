@@ -1,5 +1,5 @@
 //! What the app takes up: space on disk, and memory and processor time while it runs.
-//! Help, App Size and Usage… shows it (the setup screen's `usage` operation), so the user can see
+//! Help, App Size and Usage shows it (the setup screen's `usage` operation), so the user can see
 //! how big the app has become as they keep asking the AI to build on it. The notes page can ask
 //! for the same figures (`window.appStatus.usage()`, the `app_usage` command), for an interface
 //! that wants to show them.

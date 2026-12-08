@@ -70,27 +70,27 @@ pub enum Step {
     ResetUi,
     /// The About screen (Help menu).
     About,
-    /// Every version of the interface (UI menu, Restore Version, View All Changes…).
+    /// Every version of the interface (UI menu, Restore Version, View All Changes).
     History,
     /// The HTTP endpoint and its token, for connecting another AI tool (AI menu).
     Http,
-    /// How big the app is and what it takes to run (Help menu, App Size and Usage…).
+    /// How big the app is and what it takes to run (Help menu, App Size and Usage).
     Usage,
-    /// Things the app could become, for someone to build (Help menu, Ideas to Build…). A fixed
+    /// Things the app could become, for someone to build (Help menu, Ideas to Build). A fixed
     /// list on the page itself: it asks the core for nothing, so there is no operation for it.
     Ideas,
-    /// Running a model on this computer, step by step (Help menu, Set Up Ollama…). It uses the
+    /// Running a model on this computer, step by step (Help menu, Set Up Ollama). It uses the
     /// same operations as connecting any AI.
     Ollama,
-    /// Adding, removing and checking code libraries (UI menu, Libraries…). See `libraries.rs`.
+    /// Adding, removing and checking code libraries (UI menu, Libraries). See `libraries.rs`.
     Libraries,
-    /// Deleted notes: restore them or remove them for good (File menu, Trash…).
+    /// Deleted notes: restore them or remove them for good (File menu, Trash).
     Trash,
-    /// Earlier versions of notes (File menu, Note History…, or an interface's History button).
+    /// Earlier versions of notes (File menu, Note History, or an interface's History button).
     NoteHistory,
-    /// Bringing notes in from an export or from text files (File menu, Import Notes…).
+    /// Bringing notes in from an export or from text files (File menu, Import Notes).
     Import,
-    /// Putting a backup of the notes back (File menu, Restore a Backup…). The app also opens here
+    /// Putting a backup of the notes back (File menu, Restore a Backup). The app also opens here
     /// when it found its database damaged ([`Damaged`]).
     Backups,
     /// A settings file could not be read, or written: what happened and what to do ([`Problem`]).

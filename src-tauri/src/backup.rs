@@ -7,7 +7,7 @@
 //! * an export to plain files (`<home>/exports/notes-<time>/`: `items.json` with
 //!   everything, plus one Markdown file per item) that opens in any editor.
 //!
-//! A backup is put back from File, Restore a Backup… ([`restore`]), which first keeps the notes as
+//! A backup is put back from File, Restore a Backup ([`restore`]), which first keeps the notes as
 //! they are (`backups/before-restore-<time>.db`), so that can be undone. A database too damaged to
 //! open is set aside at startup ([`open_notes`]), so the app can still get that far. By hand: quit
 //! the app, delete `notes.db` (and `notes.db-wal` / `notes.db-shm` if present) in the data folder,
