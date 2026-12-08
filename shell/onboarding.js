@@ -678,7 +678,7 @@ function historyView() {
     }
   }
 
-  function row(v, current) {
+  function row(v) {
     const { kind, title } = describeVersion(v);
     const when = new Date(v.time);
     const detail = [Number.isNaN(when.getTime()) ? '' : when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }), kind, v.short_id].filter(Boolean).join(' · ');
@@ -689,8 +689,8 @@ function historyView() {
       h(
         'div',
         { class: 'row' },
-        h('div', { class: 'grow' }, h('div', { class: 'title' }, title, current ? h('span', { class: 'badge ok' }, 'current') : null), h('div', { class: 'detail' }, detail)),
-        current ? null : button,
+        h('div', { class: 'grow' }, h('div', { class: 'title' }, title, v.current ? h('span', { class: 'badge ok' }, 'current') : null, v.undone ? h('span', { class: 'badge' }, 'undone') : null), h('div', { class: 'detail' }, detail)),
+        v.current ? null : button,
       ),
     );
   }
@@ -698,7 +698,7 @@ function historyView() {
   async function load() {
     try {
       const { versions, more } = await call('history');
-      const rows = versions.length ? versions.map((v, i) => row(v, i === 0)) : [h('p', { class: 'muted' }, 'No versions yet.')];
+      const rows = versions.length ? versions.map(row) : [h('p', { class: 'muted' }, 'No versions yet.')];
       if (more) rows.push(h('div', { class: 'note' }, `Showing the newest ${versions.length} versions.`));
       list.replaceChildren(...rows);
     } catch (e) {
@@ -712,7 +712,7 @@ function historyView() {
     'div',
     { class: 'page' },
     h('h1', {}, 'All changes'),
-    h('p', { class: 'lead' }, 'Every version of the interface, newest first. Restoring one deletes nothing: it is saved as a new version, so you can undo that too. Your notes are never touched.'),
+    h('p', { class: 'lead' }, 'Every version of the interface, newest first, including any you undid. Restoring one deletes nothing: it is saved as a new version, so you can undo that too. Your notes are never touched.'),
     status,
     list,
     h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),

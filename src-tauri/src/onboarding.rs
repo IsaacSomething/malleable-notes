@@ -670,11 +670,11 @@ pub async fn setup_call(
             appearance::apply(&app, chosen);
             Ok(Value::Null)
         }
-        // The "All changes" screen: every version, newest first (the first is the current one).
+        // The "All changes" screen: every version, newest first, with those an undo took away.
         "history" => {
             let mut versions = state
                 .inner()
-                .blocking(|s| s.snapshots.history(HISTORY_PAGE + 1))
+                .blocking(|s| s.snapshots.all_versions(HISTORY_PAGE + 1))
                 .await
                 .map_err(err)?;
             let more = versions.len() > HISTORY_PAGE;

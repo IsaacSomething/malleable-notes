@@ -2,11 +2,12 @@
 //!
 //! Every UI change becomes a commit, so any state can be restored.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{anyhow, bail, Context, Result};
-use git2::{IndexAddOption, Oid, Repository, ResetType, Signature};
+use git2::{IndexAddOption, Oid, Repository, ResetType, Signature, Sort};
 use serde::Serialize;
 
 use crate::paths::{self, ERRORS_LOG};
@@ -46,6 +47,20 @@ pub struct CommitInfo {
     pub time: String,
 }
 
+/// A version as the "All changes" screen lists it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ListedVersion {
+    #[serde(flatten)]
+    pub info: CommitInfo,
+    /// The one in use.
+    pub current: bool,
+    /// Taken away by an undo: not part of how the current one came to be.
+    pub undone: bool,
+}
+
+/// Where what an undo took away stays reachable, so that it can be listed and restored.
+const UNDONE_REFS: &str = "refs/undone/";
+
 /// Agent writes within this many seconds of each other (same session) are
 /// grouped into one commit.
 pub const BURST_WINDOW_SECS: i64 = 90;
@@ -81,6 +96,18 @@ fn agent_message(items: &[String], trailer: &str) -> String {
 
 fn summary_of(c: &git2::Commit<'_>) -> String {
     c.summary().ok().flatten().unwrap_or("").to_string()
+}
+
+fn info_of(c: &git2::Commit<'_>) -> CommitInfo {
+    let id = c.id().to_string();
+    CommitInfo {
+        short_id: id[..8].to_string(),
+        id,
+        summary: summary_of(c),
+        time: chrono::DateTime::from_timestamp(c.time().seconds(), 0)
+            .map(|t| t.to_rfc3339())
+            .unwrap_or_default(),
+    }
 }
 
 /// What is never part of a version: the app's error log, and the folder where Claude Code, which
@@ -303,15 +330,33 @@ impl Snapshots {
         walk.simplify_first_parent()?;
         let mut out = Vec::new();
         for oid in walk.take(limit.max(1)) {
-            let c = repo.find_commit(oid?)?;
-            let id = c.id().to_string();
-            out.push(CommitInfo {
-                short_id: id[..8].to_string(),
-                id,
-                summary: summary_of(&c),
-                time: chrono::DateTime::from_timestamp(c.time().seconds(), 0)
-                    .map(|t| t.to_rfc3339())
-                    .unwrap_or_default(),
+            out.push(info_of(&repo.find_commit(oid?)?));
+        }
+        Ok(out)
+    }
+
+    /// Every version, newest first: the current one, those it came from and those an undo took
+    /// away. (`history` has only the first two.)
+    pub fn all_versions(&self, limit: usize) -> Result<Vec<ListedVersion>> {
+        let repo = self.repo()?;
+        let head = repo.head()?.peel_to_commit()?.id();
+        let mut kept = repo.revwalk()?;
+        kept.push_head()?;
+        kept.simplify_first_parent()?;
+        let kept: HashSet<Oid> = kept.collect::<Result<_, _>>()?;
+
+        let mut walk = repo.revwalk()?;
+        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+        walk.simplify_first_parent()?;
+        walk.push_head()?;
+        walk.push_glob(&format!("{UNDONE_REFS}*"))?;
+        let mut out = Vec::new();
+        for oid in walk.take(limit.max(1)) {
+            let oid = oid?;
+            out.push(ListedVersion {
+                info: info_of(&repo.find_commit(oid)?),
+                current: oid == head,
+                undone: !kept.contains(&oid),
             });
         }
         Ok(out)
@@ -319,14 +364,15 @@ impl Snapshots {
 
     /// Undo the last `steps` UI changes by hard-resetting to `HEAD~steps`.
     /// Uncommitted edits count as the most recent change. Never goes past the
-    /// initial commit. The discarded commits remain reachable via the reflog.
+    /// initial commit. What is taken away stays listed by `all_versions`.
     pub fn revert(&self, steps: usize) -> Result<CommitInfo> {
         let steps = steps.max(1);
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let _moved = Moved(self);
         self.commit_locked("[auto] snapshot before revert")?;
         let repo = self.repo()?;
-        let mut commit = repo.head()?.peel_to_commit()?;
+        let head = repo.head()?.peel_to_commit()?;
+        let mut commit = head.clone();
         for i in 0..steps {
             commit = match commit.parent(0) {
                 Ok(p) => p,
@@ -338,6 +384,8 @@ impl Snapshots {
                 }
             };
         }
+        // Before the history moves back, so that nothing is ever without a name.
+        repo.reference(&format!("{UNDONE_REFS}{}", head.id()), head.id(), true, "undo")?;
         let mut co = git2::build::CheckoutBuilder::new();
         co.force().remove_untracked(true);
         repo.reset(commit.as_object(), ResetType::Hard, Some(&mut co))?;
@@ -522,6 +570,42 @@ mod tests {
         std::fs::write(d.path().join("index.html"), "v4").unwrap();
         s.commit_all("v4").unwrap();
         assert!(s.revert(5).is_err());
+    }
+
+    #[test]
+    fn what_undo_takes_away_stays_listed_and_can_be_restored() {
+        let (d, s) = setup();
+        let edit = |text: &str| std::fs::write(d.path().join("index.html"), text).unwrap();
+        let find = |s: &Snapshots, summary: &str| {
+            s.all_versions(20).unwrap().into_iter().find(|v| v.info.summary == summary)
+        };
+        edit("v2");
+        s.commit_all("[agent] v2").unwrap().unwrap();
+        edit("v3");
+        s.commit_all("[agent] v3").unwrap().unwrap();
+        edit("never committed");
+
+        s.revert(3).unwrap(); // the uncommitted edit, v3 and v2
+        assert_eq!(s.history(20).unwrap().len(), 1);
+        let all = s.all_versions(20).unwrap();
+        assert_eq!(all.len(), 4);
+        for v in &all {
+            let first = v.info.summary == "Initial baseline UI";
+            assert_eq!((v.current, v.undone), (first, !first), "{v:?}");
+        }
+
+        // One undone twice over, from a different line of changes, is listed too.
+        edit("other");
+        s.commit_all("[agent] other").unwrap().unwrap();
+        s.revert(1).unwrap();
+        assert!(find(&s, "[agent] other").unwrap().undone);
+        assert_eq!(s.all_versions(20).unwrap().len(), 5);
+
+        let v3 = find(&s, "[agent] v3").unwrap().info.id;
+        s.restore(&v3).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(d.path().join("index.html")).unwrap(), "v3");
+        assert!(s.all_versions(20).unwrap().iter().any(|v| v.current && v.info.summary.starts_with("[restore]")));
+        assert_eq!(s.all_versions(2).unwrap().len(), 2, "the limit holds");
     }
 
     #[test]
