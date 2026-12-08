@@ -30,7 +30,8 @@ This file is the map of the app's interface. **Read it first; update it with eve
   (`noteSaving()`, also part of it: saving the open note), `notes.css`.
 - Slot: `content`.
 - What it does: note list with search, pin and delete; a plain-text title and body editor with autosave.
-  A note that can't be saved stays open until it can be: call `keepSaved()` before leaving one.
+  A note that can't be saved stays open until it can be: call `keepSaved()` before leaving one. Typing is saved
+  after a short pause, at least every 2 seconds, and on `pagehide` (the app sends one before it closes).
   Delete moves the note to the app's Trash; History opens the app's screen of its earlier versions
   (`notesApi.showHistory(id)`).
   Files are attached with the Attach button, by pasting or by dropping them on the editor (`notesApi.attach`);

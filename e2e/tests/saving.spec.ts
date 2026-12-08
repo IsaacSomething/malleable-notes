@@ -1,4 +1,5 @@
 // Nothing typed may be lost: not to a save that fails, a reload, a screen or closing the app.
+import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
@@ -74,5 +75,71 @@ test.describe('A save that fails', () => {
     await ui.keyboard.insertText('x'.repeat(2500));
     await expect(ui.locator('.save-state')).toHaveText('Saved');
     expect(stored(app)[0].title).toBe('x'.repeat(2000));
+  });
+});
+
+test.describe('Words not saved yet', () => {
+  const words = 'the last words typed';
+  const bodies = (app: App) => stored(app).map((n) => n.body);
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const exited = (app: App) => expect.poll(() => app.proc.exitCode, { timeout: 15_000, message: 'the app to close' }).not.toBeNull();
+
+  /** Type, and leave at once: well inside the pause the editor waits for before saving. */
+  async function typeThen(ui: Page, leave: () => unknown) {
+    await newNote(ui, 'Draft');
+    await body(ui).fill(words);
+    await leave();
+  }
+
+  test('typing without a pause is still saved every couple of seconds', async ({ app, ui }) => {
+    await newNote(ui, 'Draft');
+    await body(ui).focus();
+    const typing = ui.keyboard.type('more words '.repeat(7), { delay: 100 }); // never a 400 ms pause
+    await sleep(4_000);
+    expect(bodies(app)[0]).toContain('more words');
+    await typing;
+    await expect(ui.locator('.save-state')).toHaveText('Saved');
+    expect(bodies(app)).toEqual(['more words '.repeat(7)]);
+  });
+
+  test('survive a reload of the interface', async ({ app, ui }) => {
+    await typeThen(ui, () => app.reloadUi());
+    await expect(ui.locator('.body-input')).toHaveJSProperty('value', words);
+    expect(bodies(app)).toEqual([words]);
+  });
+
+  test("survive one of the app's own screens taking over", async ({ app, ui }) => {
+    await typeThen(ui, () => app.menu('help.about'));
+    await expect(ui).toHaveURL(/onboarding\.html/);
+    await expect.poll(() => bodies(app)).toEqual([words]);
+  });
+
+  test('survive Quit', async ({ app, ui }) => {
+    await typeThen(ui, () => app.menu('file.quit'));
+    await exited(app);
+    expect(bodies(app)).toEqual([words]);
+  });
+
+  test("survive the title bar's close button", async ({ app, ui }) => {
+    await typeThen(ui, () => app.invoke('window_control', { action: 'close' }).catch(() => {}));
+    await exited(app);
+    expect(bodies(app)).toEqual([words]);
+  });
+
+  test('survive closing the window from outside, as Alt+F4 does', async ({ app, ui }) => {
+    // Without /F, taskkill asks the window to close (WM_CLOSE), which is what Alt+F4 sends.
+    await typeThen(ui, () => spawnSync('taskkill', ['/pid', String(app.proc.pid)]));
+    await exited(app);
+    expect(bodies(app)).toEqual([words]);
+  });
+
+  test('survive closing under an interface that only saves after a pause', async ({ app, ui }) => {
+    // An interface written before this one, or by an AI: a 400 ms timer and nothing on the way out.
+    await ui.evaluate(() => {
+      setTimeout(() => (window as any).notesApi.upsert({ kind: 'note', title: 'From a timer', body: 'saved late' }), 400);
+    });
+    await app.invoke('window_control', { action: 'close' }).catch(() => {});
+    await exited(app);
+    expect(bodies(app)).toEqual(['saved late']);
   });
 });

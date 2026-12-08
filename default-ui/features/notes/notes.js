@@ -91,7 +91,10 @@ function notesFeature() {
         this.$watch(key, () => this.announce());
       }
       this.announce();
-      window.addEventListener('pagehide', () => this.rememberCaret());
+      window.addEventListener('pagehide', () => {
+        this.saveOnLeaving();
+        this.rememberCaret();
+      });
     },
 
     announce() {
@@ -189,8 +192,9 @@ function notesFeature() {
         setTimeout(() => (this.confirmDelete = false), 3000);
         return;
       }
-      clearTimeout(this.saveTimer);
       const id = this.current.id;
+      await this.flushSave(); // so the Trash gets the newest text, and no save arrives after it
+      clearTimeout(this.saveTimer);
       await notesApi.remove(id);
       this.notes = this.notes.filter((n) => n.id !== id);
       if (this.results) this.results = this.results.filter((n) => n.id !== id);

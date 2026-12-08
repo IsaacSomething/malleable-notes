@@ -273,7 +273,7 @@ pub fn open(app: &AppHandle, step: Step) -> Result<()> {
         // Already there: just switch step.
         app.emit_to("main", "setup:goto", step)?;
     } else {
-        main.navigate(mode.url())?;
+        crate::leaving::to_screen(app, main, mode.url());
     }
     Ok(())
 }

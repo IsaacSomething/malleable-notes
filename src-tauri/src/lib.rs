@@ -12,6 +12,7 @@ pub mod config;
 pub mod db;
 pub mod import;
 pub mod jail;
+pub mod leaving;
 pub mod libraries;
 pub mod links;
 pub mod mcp;
@@ -135,7 +136,7 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
             // Screens of the core: opening one changes nothing, so an interface may ask for it.
             "file.history" => onboarding::open_note_history(app, None)?,
             "file.trash" => onboarding::open(app, onboarding::Step::Trash)?,
-            "file.quit" => app.exit(0),
+            "file.quit" => leaving::quit(app),
             "ui.revert" => {
                 if state.throttle("revert", std::time::Duration::from_millis(400)) {
                     state.revert(1)?;
@@ -338,6 +339,13 @@ fn try_run() -> anyhow::Result<()> {
         ])
         .on_menu_event(|app, event| run_menu_action(app, event.id().as_ref()))
         .on_window_event(|window, event| {
+            // Alt+F4, the title bar's close button and the like: the page saves first.
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    leaving::quit(window.app_handle());
+                }
+            }
             // The AI panel is docked inside the main window, so it follows the window's size.
             if window.label() == "main"
                 && matches!(
