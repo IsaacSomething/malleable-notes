@@ -135,6 +135,24 @@ fn keep_out_of_versions(ui_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Remove the `*.lock` files in `dir`, and with `deeper` in the folders under it (no branch or
+/// other reference can have such a name, so each one is a lock).
+fn remove_locks(dir: &Path, deeper: bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.is_dir() {
+            if deeper {
+                remove_locks(&path, true);
+            }
+        } else if path.extension().is_some_and(|e| e == "lock") {
+            match std::fs::remove_file(&path) {
+                Ok(()) => tracing::warn!("removed a leftover lock: {}", path.display()),
+                Err(e) => tracing::warn!("could not remove {}: {e}", path.display()),
+            }
+        }
+    }
+}
+
 fn signature() -> Result<Signature<'static>> {
     Ok(Signature::now("Malleable Notes", "ui@malleable-notes.local")?)
 }
@@ -142,6 +160,10 @@ fn signature() -> Result<Signature<'static>> {
 impl Snapshots {
     /// Open the repository in `ui_dir`, creating it (with an initial commit of
     /// the current contents) when missing.
+    ///
+    /// For startup only: it takes away any lock on the repository. A crash or a power cut can leave
+    /// one, and while it is there no version can be saved or gone back to. Nothing of the app's is
+    /// writing at that point (a second copy of the app never gets this far).
     pub fn open_or_init(ui_dir: &Path) -> Result<Self> {
         let s = Self {
             ui_dir: ui_dir.to_path_buf(),
@@ -152,6 +174,10 @@ impl Snapshots {
         if fresh {
             Repository::init(ui_dir).context("initializing UI git repository")?;
         }
+        let git = ui_dir.join(".git");
+        remove_locks(&git, false);
+        remove_locks(&git.join("refs"), true);
+        remove_locks(&git.join("logs"), true);
         // Also for a history made before one of these was left out.
         keep_out_of_versions(ui_dir)?;
         // Files must round-trip byte for byte (exact-match patches depend on
@@ -606,6 +632,33 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.path().join("index.html")).unwrap(), "v3");
         assert!(s.all_versions(20).unwrap().iter().any(|v| v.current && v.info.summary.starts_with("[restore]")));
         assert_eq!(s.all_versions(2).unwrap().len(), 2, "the limit holds");
+    }
+
+    #[test]
+    fn locks_left_by_a_crash_are_cleared_at_startup() {
+        let (d, s) = setup();
+        let index = || std::fs::read_to_string(d.path().join("index.html")).unwrap();
+        std::fs::write(d.path().join("index.html"), "v2").unwrap();
+        s.commit_all("v2").unwrap().unwrap();
+        let leave = |lock: &str| std::fs::write(d.path().join(".git").join(lock), "").unwrap();
+
+        leave("index.lock");
+        let first = s.history(10).unwrap().last().unwrap().id.clone();
+        assert!(s.revert(1).is_err() && s.restore(&first).is_err() && s.reset_to_default().is_err());
+        assert_eq!(index(), "v2", "nothing was changed");
+
+        // Whatever else a power cut can leave locked, too.
+        for lock in ["HEAD.lock", "config.lock", "refs/heads/master.lock", "refs/heads/main.lock", "logs/HEAD.lock"] {
+            leave(lock);
+        }
+        drop(s);
+        let s = Snapshots::open_or_init(d.path()).unwrap();
+        s.revert(1).unwrap();
+        assert_eq!(index(), "v1");
+        let v2 = s.all_versions(10).unwrap().into_iter().find(|v| v.info.summary == "v2").unwrap();
+        s.restore(&v2.info.id).unwrap().unwrap();
+        assert_eq!(index(), "v2");
+        s.reset_to_default().unwrap().unwrap();
     }
 
     #[test]
