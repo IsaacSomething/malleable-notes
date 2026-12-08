@@ -11,26 +11,83 @@ When something is done, tick its box and strike it through.
 
 ## Before other people use it
 
-- [ ] **License.** There isn't one, so others have no clear right to use or change the code.
-- [ ] **Download.** The README asks users to install Rust and build the app. There is no published installer and no code signing, so expect Windows to warn people.
-- [ ] **Logs.** They only go to the console, which the release build doesn't have. When something fails, a user has nothing to send.
-- [ ] **Updates to the interface.** The default interface is copied out on first run, so later improvements don't reach existing users unless they reset and lose their changes.
-- [ ] **Automated builds.** There are none. They are also a cheap way to find out whether the app builds on macOS and Linux.
-- [ ] **A screenshot or short clip in the README.** "A note app you can reshape by asking" is easier to believe when seen.
-- [ ] **Version numbers and release notes,** so a bug report can say which build it is about.
-- [ ] **A "check for updates" link in About,** once there is somewhere to check.
-- [ ] **Commit the developer notes.** `.claude/` is ignored by git, so `.claude/CLAUDE.md` exists on one computer only.
+From a read-only diagnostic on 8 December 2026. The code behind each item was re-read unless it says
+*reported*. Nothing had been built, run or reproduced.
+
+Close, but not ready to hand out: two security holes, a few ways to lose work, and no license,
+installer or logs.
+
+The default interface is copied out once, so a fix in `default-ui/` never reaches people who installed
+before it. **B1, B2 and B4 must be in before the first release.** Your own interface will not receive the
+`default-ui/` fixes by itself either: ask before copying them in.
+
+**Don't make the repository public before A1 and A2 are fixed:** this file describes both holes.
+
+**How to work through the list:** one item at a time, starting with 0.1. For each, say what will change;
+for a bug, write a test that shows it first; fix it; run the tests; tick it and strike it through with a
+one-line note; commit that item alone (never push); then stop and wait.
+
+### 0. Starting point
+
+- [x] ~~**0.1** Build, clippy, `cargo test`, then `npm run build:app` and `npm test` in `e2e/`. Use a separate target folder if the app is running.~~ Done: at `c668a57` all 294 Rust and 97 end-to-end tests passed; clippy had warnings only.
+- [x] ~~**0.2** Commit the uncommitted work (38 files), so the fixes can be told apart.~~ Done: the working tree was clean at `c668a57`.
+
+### A. Security
+
+- [x] ~~**A1. An AI can plant a program that runs outside the sandbox.** High. Command-line agents start inside the interface folder. The app's file tool accepts any extension, including `.cmd` and `.bat`, and is approved without asking. Windows looks in that folder first, so a planted `node.cmd` can run in place of Node when an npm-installed agent (Gemini CLI, a custom one) starts. Fix: set `NoDefaultCurrentDirectoryInExePath=1` for the agent (`process.rs`) and refuse Windows program and script extensions, not `.js` (`jail.rs`). Test in `e2e/tests/agent-process.spec.ts`.~~ Done: the variable is set; the write tools already refused those extensions (so `jail.rs` is unchanged) and now also refuse files starting with `#!`.
+- [ ] **A2. The setup screen's permission is judged by what is showing now, not by who asked.** High if the timing can be won. The interface can open a setup screen and fire setup calls at the same moment; those can erase notes or set the program run as the AI. Fix: a random token in the setup page's address, required by `setup_call` (`onboarding.rs`).
+- [ ] **A3. The "read your notes?" card names the panel's AI even when an outside tool asked.** It can say Ollama, and Allow permits every AI. Pass the real caller to the card (`acp/mod.rs:260`).
+- [ ] **A4. The tool permission card cuts input at 1,200 characters without saying so.** Show it all in a scrolling box (`command-bar.js:873`).
+- [ ] **A5. Small.** Block `AGENTS.override.md` like the other agent files. *Reported:* the interface can run any menu action unasked (export in a loop, quit), and agent error text with local paths reaches it through `appStatus`.
+
+### B. Losing work
+
+- [ ] **B1. A save that fails is thrown away when you switch notes** (title over 2,000 characters, full disk, note over 5 MB). Block switching while unsaved and cap the title (`notes.js`).
+- [ ] **B2. The last words are lost on reload or close.** The save waits for a 400 ms pause, so continuous typing is never saved, and nothing saves on quit. Save at least every 2 seconds and on `pagehide`; test Quit, Alt+F4 and reload.
+- [ ] **B3. Ctrl+Shift+Z removes the undone version from every list,** though About says Restore Version brings any back. Keep a reference to what undo removed, list it under View All Changes, and ignore key repeat (`snapshot.rs`).
+- [ ] **B4. Only the newest 1,000 notes are listed,** while import allows 5,000.
+- [ ] **B5. Saved API keys can be overwritten with nothing** (typo in `secrets.toml` at startup, fixed, then any setting changed before a restart). Merge with the file (`ai/mod.rs:700`).
+- [ ] **B6. Start Over can erase the notes but keep every backup** if removing an attached file fails first. Remove the backups regardless (`onboarding.rs:521`).
+- [ ] **B7.** *Reported:* a leftover `ui/.git/index.lock` disables Revert, Restore and Reset. Clear it at startup.
+- [ ] **B8. Low.** For notes of several megabytes, the 20 MB history cap can delete earlier days.
+
+### C. Things that fail without a word
+
+- [ ] **C1. A startup failure shows nothing in a release build.** Show a message box (`rfd` is already a dependency) and write a log file. Logs only go to the console today, which the release build doesn't have, so a user has nothing to send.
+- [ ] **C2. A failed Export, Revert or Restore is silent.** Reuse the `Step::Problem` screen.
+- [ ] **C3. An answered "Allow" card stops the next one appearing** until New session (`command-bar.js:643`, and line 677).
+- [ ] **C4. The automatic follow-up after Allow wipes a half-typed message** and sends your pasted images with it.
+- [ ] **C5. "Remove" deletes an AI and its key on one click,** and Connect then Cancel still switches to that AI.
+
+### D. Dependencies and instructions
+
+- [ ] **D1.** `cargo audit` (data from 27 November) flags `url` 2.5.8 and `cookie` 0.18.2, and a withdrawn `pin-project-lite`. Update all three and re-run with fresh data.
+- [ ] **D2.** `guidelines.md`: its example puts a kanban in the overlay slot, which its own rules forbid. Also fix the slot count (4, not 3) and the button size.
+- [ ] **D3. Wording:** "command bar" in onboarding, two lines in `FEATURES.md`, LM Studio suggesting `ollama pull`.
+- [ ] **D4. Tests still missing** after the above: connecting an AI through the form.
+
+### E. Release
+
+- [ ] **E1. License.** There isn't one, so others have no clear right to use or change the code. Your choice; MIT or Apache-2.0 allow reuse.
+- [ ] **E2. Say it is Windows only at first.** macOS and Linux have never run, including the network block.
+- [ ] **E3. Stamp the default interface's version into each installation,** so a later release knows what a user started from. Today later improvements don't reach existing users unless they reset and lose their changes.
+- [ ] **E4. Build a new installer and try it on a clean Windows account.** The one in `target/release` is from 15 November; don't publish it. The README asks users to install Rust and build the app. Unsigned, Windows will warn people.
+- [ ] **E5. Automated tests and installer on GitHub.** Also a cheap way to find out whether the app builds on macOS and Linux. Don't require `cargo fmt`: it would change 837 places.
+- [ ] **E6. Version number, release notes, README screenshot, and commit `.claude/CLAUDE.md`** (ignored by git today). A version number lets a bug report say which build it is about, and a screenshot or short clip makes the app easier to believe.
+
+### F. By hand, with the real thing
+
+- [ ] **F1.** An Ollama cloud model, Codex and Gemini CLI.
+- [ ] **F2.** A desktop notification, and the Open button on a web link.
+- [ ] **F3.** Drag a file in from Explorer, paste a real screenshot, and open a file from the card. The tests stand in for all three.
 
 ## Things to fix or try
 
 - [x] ~~**A screen can bounce back to the notes.** If the interface reloads just as one of the app's own screens opens, the reload can win. Seen once in the end-to-end tests.~~
-- [ ] **Closing the app mid-sentence.** The default interface saves a moment after typing stops, and nothing saves on quit. Check that the last words survive.
 - [ ] **macOS and Linux.** Run the app there. The block that keeps the interface off the internet has never been run on either, and programs started by a command-line AI can outlive the app.
-- [ ] **Try with the real thing:** an Ollama cloud model, Codex, Gemini CLI, a desktop notification, and the Open button on a web link.
 - [ ] **API keys in the system's key store** instead of a plain text file.
-- [ ] **Attachments by hand:** drag a file in from Explorer, paste a real screenshot, and open a file from the
-  card. The tests stand in for all three.
 - [ ] **Remove one attached file for good.** Taking it out of a note leaves it on disk until the note is removed.
+- [ ] **A "check for updates" link in About,** once there is somewhere to check.
 
 ## Left out on purpose
 

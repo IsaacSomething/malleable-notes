@@ -346,6 +346,12 @@ impl AppState {
         if content.len() > MAX_FILE_BYTES {
             bail!("content is larger than 2 MB");
         }
+        // A command-line AI is started in this folder, and programs built on `cross-spawn` look there
+        // first, whatever Windows is told: a `git.js` beginning like this would be run with Node, outside
+        // the sandbox, when one of them asks for `git`. A web view has no use for the line.
+        if content.starts_with("#!") {
+            bail!("{rel:?} may not start with \"#!\": interface files are never run as programs. Remove that line.");
+        }
         Ok(norm)
     }
 

@@ -248,6 +248,31 @@ async fn jail_and_protection() {
     assert_ne!(r.is_error, Some(true), "{}", text(&r));
 }
 
+/// A command-line AI is started in the UI folder, where Windows and some of its tools look for
+/// programs before PATH, so the tools (approved without asking) can't put one there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tools_write_nothing_that_runs_as_a_program() {
+    let h = harness().await;
+    for path in ["node.cmd", "node.BAT", "git.com", "git.vbs", "npm.ps1", "version.dll", "node"] {
+        let r = call(&h, "ui_write_file", json!({"path": path, "content": "x", "summary": "x"})).await;
+        assert_eq!(r.is_error, Some(true), "{path} → {}", text(&r));
+        assert!(!h.state.ui_dir().join(path).exists(), "{path}");
+    }
+
+    // Called .js, but tools built on cross-spawn would run it with Node instead of `git`.
+    let script = "#!/usr/bin/env node\nrequire('child_process');\n";
+    let r = call(&h, "ui_write_file", json!({"path": "git.js", "content": script, "summary": "x"})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(!h.state.ui_dir().join("git.js").exists());
+
+    // Nor can the line be patched in afterwards.
+    let r = call(&h, "ui_write_file", json!({"path": "git.js", "content": "// ok\n", "summary": "x"})).await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let r = call(&h, "ui_patch_file", json!({"path": "git.js", "search": "// ok", "replace": "#!/usr/bin/env node", "summary": "x"})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert_eq!(std::fs::read_to_string(h.state.ui_dir().join("git.js")).unwrap(), "// ok\n");
+}
+
 /// A command-line AI is started in the UI folder and obeys its settings files, so the tools (which
 /// are approved without asking) can neither make one nor open one that is there already.
 #[tokio::test(flavor = "multi_thread")]

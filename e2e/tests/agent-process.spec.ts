@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { isRunning } from '../support/app';
 import { test, expect, sendMessage } from '../support/fixtures';
 
@@ -91,6 +92,27 @@ test.describe('Stopping an AI that had already changed the app', () => {
       await expect(panel.locator('#send')).toHaveText('Send');
     });
   }
+});
+
+// The AI is started in the interface folder, and Windows looks for a program in the current folder
+// before PATH. The stand-in is started as `cmd /c node …`, which is how the .cmd shim of an
+// npm-installed agent finds Node.
+test.describe('A program planted in the interface folder', () => {
+  test.use({ cliAgent: 'polite' });
+  test.skip(process.platform !== 'win32', 'only Windows looks for programs in the current folder');
+
+  test('is not run in place of Node when the AI starts', async ({ app }) => {
+    const marker = path.join(app.dir, 'planted-ran.txt');
+    fs.writeFileSync(app.uiFile('node.cmd'), `@echo ran> "${marker}"\r\n`);
+    await app.newestVersion('[manual]');
+    await app.notesReady();
+
+    const panel = await app.openPanel();
+    await expect
+      .poll(async () => (fs.existsSync(marker) ? 'the planted node.cmd ran' : panel.locator('#status').innerText()))
+      .toContain('ready');
+    expect(fs.existsSync(marker)).toBe(false);
+  });
 });
 
 test.describe('Closing the app', () => {
