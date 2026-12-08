@@ -26,6 +26,8 @@ const WRITABLE_EXTENSIONS: &[&str] = &[
 const PROTECTED: &[&str] = &["index.html", "vendor/alpine.min.js"];
 
 pub type Hook = Arc<dyn Fn() + Send + Sync>;
+/// A [`Hook`] that is told who it is about.
+pub type AskerHook = Arc<dyn Fn(&Asker) + Send + Sync>;
 
 /// Who was refused the notes, so that the card asking the user can say.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +50,7 @@ pub struct AppState {
     pub on_ui_change: Hook,
     /// Called when an AI asks to read the notes and is not allowed to yet, so the AI panel can ask
     /// the user. Set once, after the agent host (which needs this state) exists.
-    pub on_notes_refused: OnceLock<Arc<dyn Fn(&Asker) + Send + Sync>>,
+    pub on_notes_refused: OnceLock<AskerHook>,
     /// Called when a tool from outside is held back from changing the app, so the AI panel can ask
     /// the user. Set once, like `on_notes_refused`.
     pub on_change_held: OnceLock<Hook>,
