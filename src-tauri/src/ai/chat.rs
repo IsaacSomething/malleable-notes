@@ -479,7 +479,8 @@ fn message_chars(m: &Value) -> usize {
 /// Keep the conversation inside `max_chars` by dropping the oldest whole
 /// request/response groups. The system message (index 0) and the newest group
 /// are always kept, and a group always starts at a user message so no tool
-/// result is left without the call that produced it.
+/// result is left without the call that produced it. The app's own prod to
+/// continue is sent as a user message but starts no group.
 pub fn trim_history(messages: &mut Vec<Value>, max_chars: usize) {
     loop {
         let total: usize = messages.iter().map(message_chars).sum();
@@ -489,7 +490,7 @@ pub fn trim_history(messages: &mut Vec<Value>, max_chars: usize) {
         let users: Vec<usize> = messages
             .iter()
             .enumerate()
-            .filter(|(i, m)| *i > 0 && m["role"] == "user")
+            .filter(|(i, m)| *i > 0 && m["role"] == "user" && m["content"] != CONTINUE_NUDGE)
             .map(|(i, _)| i)
             .collect();
         if users.len() < 2 {
@@ -1066,6 +1067,25 @@ mod tests {
         let mut one = vec![json!({"role":"system","content":"s"}), json!({"role":"user","content":big})];
         trim_history(&mut one, 10);
         assert_eq!(one.len(), 2);
+    }
+
+    #[test]
+    fn a_nudge_is_not_mistaken_for_a_new_request() {
+        let big = "x".repeat(1000);
+        let nudge = json!({"role":"user","content":CONTINUE_NUDGE});
+        let mut m = vec![
+            json!({"role":"system","content":"s"}),
+            json!({"role":"user","content":"older"}),
+            nudge.clone(),
+            json!({"role":"assistant","content":big}),
+            json!({"role":"user","content":"add a timer"}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function","function":{"name":"n","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"c","content":big}),
+            nudge,
+        ];
+        trim_history(&mut m, 500);
+        assert_eq!(m[1]["content"], "add a timer", "the request being worked on survives, the older one goes whole");
+        assert_eq!(m.len(), 5);
     }
 
     #[test]

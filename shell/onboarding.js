@@ -530,8 +530,22 @@ function resetView() {
     return { box, row: h('div', {}, h('label', { class: 'check' }, box, h('span', {}, h('strong', {}, title), h('br'), h('span', { class: 'muted' }, text)))) };
   };
   const notes = option(true, 'Erase my notes', ['Permanently deletes every note, and ', count, ', along with attached files, the Trash and the note history. There is no undo. The automatic backups of your notes are deleted too; exports you made yourself stay in the data folder.']);
-  const ui = option(true, 'Restore the default interface', 'Replaces the interface your AI built with the original design. The current one stays under UI, Restore Version.');
+  const ui = option(true, 'Restore the default interface', 'Replaces the interface your AI built with the original design.');
+  const past = option(
+    true,
+    'Forget the history of interface changes',
+    'Deletes every earlier version, so UI, Restore Version starts again with only the original design. There is no undo. Left unticked, the interface you have now stays there.',
+  );
   const ai = option(false, 'Disconnect my AI', 'Removes the saved AI connections and API keys from this computer.');
+  // There is no history to forget unless the interface is being replaced: the choice reads unticked
+  // meanwhile, and comes back as it was.
+  const forgets = () => ui.box.checked && past.box.checked;
+  let pastChoice = past.box.checked;
+  past.box.addEventListener('change', () => (pastChoice = past.box.checked));
+  ui.box.addEventListener('change', () => {
+    past.box.disabled = !ui.box.checked;
+    past.box.checked = ui.box.checked && pastChoice;
+  });
 
   // A copy to keep, offered before anything is erased.
   const { button: exportButton, status: exported } = exporter({
@@ -553,19 +567,21 @@ function resetView() {
 
   const guard = guardedAction(
     () => {
-      const what = notes.box.checked ? 'erase and start over' : 'start over';
+      // Whatever is deleted for good is named, so that agreeing to it is agreeing to that.
+      const erased = [notes.box.checked && 'your notes', forgets() && 'the history of interface changes'].filter(Boolean).join(' and ');
+      const what = erased ? 'erase and start over' : 'start over';
       return {
         label: what[0].toUpperCase() + what.slice(1),
         again: `Click again to ${what}`,
         busy: 'Starting over…',
-        warning: `Click the button again within 5 seconds to ${notes.box.checked ? 'erase your notes and start over' : 'start over'}. Nothing has changed yet.`,
+        warning: `Click the button again within 5 seconds to ${erased ? `erase ${erased} and start over` : 'start over'}. Nothing has changed yet.`,
       };
     },
     // The core sends us to the welcome screen.
     async (confirm) => {
       exportButton.disabled = true;
       try {
-        await call('start_over', { confirm, erase_notes: notes.box.checked, reset_ui: ui.box.checked, forget_ai: ai.box.checked });
+        await call('start_over', { confirm, erase_notes: notes.box.checked, reset_ui: ui.box.checked, forget_history: forgets(), forget_ai: ai.box.checked });
       } catch (e) {
         exportButton.disabled = false;
         throw e;
@@ -573,7 +589,7 @@ function resetView() {
     },
   );
   // A changed choice is a different thing to agree to.
-  for (const { box } of [notes, ui, ai]) box.addEventListener('change', guard.disarm);
+  for (const { box } of [notes, ui, past, ai]) box.addEventListener('change', guard.disarm);
 
   call('reset_info')
     .then((info) => {
@@ -586,7 +602,7 @@ function resetView() {
     { class: 'page' },
     h('h1', {}, 'Start over'),
     h('p', { class: 'lead' }, 'Take the app back to how it was the first time you opened it. Choose what to clear:'),
-    h('div', { class: 'facts' }, notes.row, ui.row, ai.row),
+    h('div', { class: 'facts' }, notes.row, ui.row, past.row, ai.row),
     h('div', { class: 'note' }, 'Either way, the welcome screens show again and the appearance goes back to following your system.'),
     guard.ask,
     h('div', { class: 'actions' }, linkBtn('Cancel', () => call('close').catch((e) => toast(String(e)))), h('span', { class: 'spacer' }), guard.go),

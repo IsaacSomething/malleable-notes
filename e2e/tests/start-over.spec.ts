@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect, type Page } from '../support/fixtures';
+import type { Locator } from '@playwright/test';
 import type { App } from '../support/app';
 
 // File, Start Over can erase every note for good, so its screen is guarded like Reset to Default
@@ -19,7 +20,23 @@ async function openStartOver(app: App, ui: Page) {
     word: ui.locator('#confirm-word'),
     button: ui.locator('.actions .btn.erase'),
     eraseNotes: ui.getByRole('checkbox', { name: /Erase my notes/ }),
+    restoreUi: ui.getByRole('checkbox', { name: /Restore the default interface/ }),
+    forgetHistory: ui.getByRole('checkbox', { name: /Forget the history of interface changes/ }),
   };
+}
+
+/** The versions of the interface, newest first, as UI, Restore Version lists them. */
+const versions = (app: App) => app.invoke<Array<{ summary: string }>>('ui_history').then((all) => all.map((v) => v.summary));
+
+/** Click the button twice, as the guard wants, and come out on the notes again. */
+async function startOver(ui: Page, app: App, word: Locator, button: Locator) {
+  await word.fill('reset');
+  await button.click();
+  await ui.waitForTimeout(900);
+  await button.click();
+  await ui.getByRole('button', { name: 'Skip for now' }).click({ timeout: 15_000 });
+  await expect(ui).toHaveURL(/ui\.localhost/, { timeout: 15_000 });
+  await app.notesReady();
 }
 
 test.describe('Start Over', () => {
@@ -66,8 +83,9 @@ test.describe('Start Over', () => {
   });
 
   test('changing a choice takes the first click back', async ({ app, ui }) => {
-    const { word, button, eraseNotes } = await openStartOver(app, ui);
+    const { word, button, eraseNotes, forgetHistory } = await openStartOver(app, ui);
     await eraseNotes.uncheck();
+    await forgetHistory.uncheck(); // that is deleted for good too
     await word.fill('RESET');
     await button.click();
     await expect(button).toHaveText('Click again to start over');
@@ -82,6 +100,62 @@ test.describe('Start Over', () => {
     await ui.getByRole('button', { name: 'Cancel' }).click();
     await expect(ui).toHaveURL(/ui\.localhost/, { timeout: 15_000 });
     expect(await titles(ui)).toContain('Keep me');
+  });
+
+  test('the history of interface changes is named when it is to go, and only goes with the interface', async ({ app, ui }) => {
+    const { word, button, eraseNotes, restoreUi, forgetHistory } = await openStartOver(app, ui);
+    await expect(forgetHistory).toBeChecked(); // a blank slate, unless it is asked to keep them
+    await eraseNotes.uncheck();
+    await word.fill('RESET');
+    await button.click();
+    await expect(button).toHaveText('Click again to erase and start over');
+    await expect(ui.locator('.status.warn')).toContainText('erase the history of interface changes and start over');
+
+    // Agreeing to that is not agreeing to the one before it, and it is not there to choose without the interface.
+    await restoreUi.uncheck();
+    await expect(forgetHistory).toBeDisabled();
+    await expect(forgetHistory).not.toBeChecked(); // it would not happen, so it does not say it will
+    await expect(button).toHaveText('Start over', { timeout: 2_000 });
+    await restoreUi.check();
+    await expect(forgetHistory).toBeEnabled();
+    await expect(forgetHistory).toBeChecked();
+    await expect(button).toHaveText('Erase and start over');
+    await ui.getByRole('button', { name: 'Cancel' }).click();
+    await expect(ui).toHaveURL(/ui\.localhost/, { timeout: 15_000 });
+  });
+
+  test('with the history forgotten there is nothing to restore but the original interface', async ({ app, ui }) => {
+    // Something to forget: a change to the interface, which becomes a version, and what an agent saved.
+    fs.writeFileSync(app.uiFile('scratch.txt'), 'mine');
+    fs.mkdirSync(app.uiFile('.claude'), { recursive: true });
+    fs.writeFileSync(app.uiFile('.claude/settings.local.json'), '{}');
+    await app.newestVersion('[manual]');
+    expect((await versions(app)).length).toBeGreaterThan(1);
+
+    const { word, button, eraseNotes } = await openStartOver(app, ui);
+    await eraseNotes.uncheck();
+    await startOver(ui, app, word, button);
+
+    expect(await versions(app)).toEqual(['Initial baseline UI']);
+    expect(fs.existsSync(app.uiFile('scratch.txt'))).toBe(false);
+    expect(fs.existsSync(app.uiFile('.claude'))).toBe(false);
+    expect(fs.readdirSync(app.home).filter((name) => name.startsWith('.forgotten-ui-history-'))).toEqual([]);
+    expect(await titles(ui)).toContain('Keep me'); // only the history was asked to go
+  });
+
+  test('with it ticked off, the interface in use stays under Restore Version', async ({ app, ui }) => {
+    fs.writeFileSync(app.uiFile('scratch.txt'), 'mine');
+    await app.newestVersion('[manual]');
+
+    const { word, button, eraseNotes, forgetHistory } = await openStartOver(app, ui);
+    await eraseNotes.uncheck();
+    await forgetHistory.uncheck();
+    await startOver(ui, app, word, button);
+
+    const all = await versions(app);
+    expect(all[0]).toBe('[reset] Restored the default UI');
+    expect(all.some((summary) => summary.startsWith('[manual]'))).toBe(true);
+    expect(fs.existsSync(app.uiFile('scratch.txt'))).toBe(false); // the interface itself is the default
   });
 
   test('the notes can be exported first, and the copy outlives starting over', async ({ app, ui }) => {
@@ -108,7 +182,7 @@ test.describe('Start Over', () => {
     await openStartOver(app, ui);
     const key = new URL(ui.url()).searchParams.get('key'); // as the screen itself sends it
     for (const confirm of ['', 'yes']) {
-      const args = { confirm, erase_notes: true, reset_ui: true, forget_ai: true };
+      const args = { confirm, erase_notes: true, reset_ui: true, forget_history: true, forget_ai: true };
       await expect(app.invoke('setup_call', { op: 'start_over', args, key })).rejects.toThrow(/Type RESET to confirm/);
     }
     await ui.getByRole('button', { name: 'Cancel' }).click();

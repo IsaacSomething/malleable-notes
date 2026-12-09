@@ -113,12 +113,19 @@ screen any time from **AI → Set Up AI**; **Help → Welcome
 Tour** shows the introduction again, and **Help → About …** shows the version and what the
 app is, in a small dialog over the page you are on, like the keyboard shortcuts. The AI panel's own *AI settings* link shows the same screens
 (your AIs, what was found on this computer, the forms to add one) inside the panel, so you never leave your notes. **File → Start Over** goes back to a first launch: a confirm
-screen in the same window lists what will be cleared (your notes, the interface your AI built, the
-saved AI connections and keys; each is a checkbox) and nothing happens until you type `RESET` and click the button
+screen in the same window lists what will be cleared (your notes, the interface your AI built, the history of its
+versions, the saved AI connections and keys; each is a checkbox, and the history one reads unticked while the interface
+one is) and nothing happens until you type `RESET` and click the button
 twice, exactly as for *Reset to Default UI* below (one `guardedAction` in `shell/onboarding.js`; changing a checkbox
 takes the first click back, and `start_over` checks the word itself). Under *Erase my notes*, **Export my notes**
 makes the same export as *File → Export Notes* (setup-only `export_notes`), and the erase button is off while it runs.
-Erasing notes is permanent; the old interface stays under *UI → Restore Version*.
+Erasing notes is permanent. The old interface stays under *UI → Restore Version*, unless *Forget the history of
+interface changes* is ticked (it is by default, so Start Over is a blank slate): then `start_over` gets `forget_history`
+and every version is deleted, and the history begins again with the default as its only version
+(`Snapshots::reset_and_forget_history`). The old `.git` is moved next to `ui/` first, so a history that can't be moved
+(Windows: a file of it is open) changes nothing, and a failure to make the new one puts the old one back; it is deleted
+last, and what can't be is deleted at the next start (`sweep_forgotten`) or the next try, with the screen saying so.
+This is the one place a version is deleted: *Reset to Default UI* and *Restore Version* always keep them.
 
 **UI → Reset to Default UI** replaces the interface with the original one, so it is hard to do by accident. The
 menu item only opens a confirmation screen in the same window (a bundled page, like Start Over, so it works when the
@@ -448,6 +455,10 @@ screen, `app.log`, the installer's name and the MCP server show it. Add a sectio
 `cargo tauri build --bundles nsis`: one installer, for the current user, no administrator needed. Ship what the
 Tauri CLI builds (its programs need no Visual C++ runtime, checked on 0.1.0). It is not signed, so Windows warns.
 Install and try it before uploading it. `docs/screenshot.png` is the picture in the README.
+**Attach the installer to the GitHub release as `Malleable-Notes-setup.exe`** (copy the built file under that name; its
+own name has the version in it, and GitHub turns its spaces into dots). The website's Download button links to
+`<repo>/releases/latest/download/Malleable-Notes-setup.exe` (`DOWNLOAD_URL` in `note-ai-site/src/content.ts`), which GitHub
+sends to that file of the newest release, so the link needs no change per version, and breaks if the name differs.
 
 ## Your notes are safe
 

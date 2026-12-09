@@ -42,7 +42,7 @@ Keeping your notes safe
 - Export Notes, in the File menu, writes every note to a new folder as one Markdown file per note, plus your attached files and a file called items.json with everything in it. Click Export my notes, then Open the folder. Any editor can read them.
 - Import Notes, in the File menu, brings such a folder back in, or turns Markdown and text files from elsewhere into notes. It only adds: the notes you have are not replaced.
 - Open Data Folder, in the File menu, shows where everything is kept: notes.db (your notes), the attachments folder (your files), config.toml (settings), the ui folder (the interface your AI edits) and backups.
-- Start Over, in the File menu, takes the app back to how it was the first time you opened it. It lists what will be cleared (your notes, the interface your AI built, the saved AI connections) and nothing happens until you confirm. That screen can export your notes first.
+- Start Over, in the File menu, takes the app back to how it was the first time you opened it. It lists what will be cleared (your notes, the interface your AI built and the history of its versions, the saved AI connections) and nothing happens until you confirm. That screen can export your notes first.
 
 Using other AI tools with the app
 

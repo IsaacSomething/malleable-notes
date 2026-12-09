@@ -417,6 +417,10 @@ struct StartOver {
     confirm: String,
     erase_notes: bool,
     reset_ui: bool,
+    /// With `reset_ui`: also delete every earlier version of the interface, so there is nothing to
+    /// restore. Without it, the interface in use stays under UI, Restore Version.
+    #[serde(default)]
+    forget_history: bool,
     forget_ai: bool,
 }
 
@@ -547,15 +551,17 @@ pub async fn setup_call(
         "start_over" => {
             let o: StartOver = parse_args(a)?;
             confirmed(&o.confirm)?;
-            // The only irreversible step goes last, so a failure before it
-            // leaves the notes alone. The old interface stays in the history.
+            // The only irreversible step goes last, so a failure before it leaves the notes alone.
+            // The old interface stays in the history, unless the user asked for that to go too.
             if o.reset_ui {
+                let forget = o.forget_history;
                 state
                     .inner()
-                    .blocking(|s| {
-                        s.snapshots.reset_to_default()?;
+                    .blocking(move |s| {
+                        let done = if forget { s.snapshots.reset_and_forget_history() } else { s.snapshots.reset_to_default().map(|_| ()) };
+                        // Also when the old history could not be deleted in full: the interface was replaced.
                         (s.on_ui_change)();
-                        Ok(())
+                        done
                     })
                     .await
                     .map_err(err)?;

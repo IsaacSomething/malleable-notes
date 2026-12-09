@@ -6,7 +6,8 @@
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: var(--sidebar-width) 1fr;
+  /* The list gives way too when the window is narrow or the AI panel takes part of it. */
+  grid-template-columns: clamp(180px, 42%, var(--sidebar-width)) minmax(0, 1fr);
 }
 
 /* Sidebar */
@@ -25,6 +26,7 @@
 
 .search {
   flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -94,6 +96,7 @@
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0; /* or the title box's own width pushes the column off a narrow window */
   min-height: 0;
   max-width: 1320px; /* the text column: wide, but it stops growing on very large windows */
   margin: 0 auto;
@@ -102,13 +105,14 @@
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   min-height: 32px;
 }
-.toolbar-actions { display: flex; gap: 2px; flex-shrink: 0; }
+.toolbar-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; flex-shrink: 0; max-width: 100%; margin-left: auto; }
 
-.save-state { font-size: 12px; color: var(--text-muted); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.save-state { flex: 1 1 3.5em; font-size: 12px; color: var(--text-muted); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .save-state.error { color: var(--danger); }
 
 .title-input {

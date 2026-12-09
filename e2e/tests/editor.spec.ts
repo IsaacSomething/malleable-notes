@@ -166,6 +166,22 @@ test.describe('The note text box', () => {
     await card.getByRole('button', { name: 'Cancel' }).click();
   });
 
+  test('the note stays on screen beside the AI panel in a narrow window', async ({ app, ui }) => {
+    await newNote(ui, 'Narrow');
+    await app.openPanel();
+    // Half of a 1536px screen. Wider than 720px, where the stylesheet's own narrow rules start.
+    await ui.setViewportSize({ width: 768, height: 600 });
+    const spill = () =>
+      ui.evaluate(() =>
+        Math.max(
+          ...[...document.querySelectorAll('.editor-inner, .title-input, .toolbar-actions button')].map(
+            (el) => el.getBoundingClientRect().right - window.innerWidth,
+          ),
+        ),
+      );
+    await expect.poll(spill).toBeLessThanOrEqual(0);
+  });
+
   test('the cursor is where it was after the interface reloads', async ({ app, ui }) => {
     await newNote(ui, 'Reload');
     await ui.keyboard.type('hello world');

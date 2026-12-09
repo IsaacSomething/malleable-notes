@@ -157,6 +157,35 @@ fn signature() -> Result<Signature<'static>> {
     Ok(Signature::now("Malleable Notes", "ui@malleable-notes.local")?)
 }
 
+/// What a history that is being replaced is called while it waits to be deleted. It sits next to the
+/// UI folder, not in it, so nothing that watches or lists the UI sees it.
+const FORGOTTEN: &str = ".forgotten-ui-history-";
+
+/// Delete the histories set aside by [`Snapshots::reset_and_forget_history`] that are still there:
+/// one whose files were open somewhere when it was meant to go, or one left by a crash.
+fn sweep_forgotten(ui_dir: &Path) -> std::io::Result<()> {
+    let Some(home) = ui_dir.parent() else { return Ok(()) };
+    let mut failed = None;
+    for entry in std::fs::read_dir(home)?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(FORGOTTEN) {
+            failed = failed.or(crate::attachments::remove_tree(&entry.path()).err());
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// Remove the folders that have nothing in them (a folder is not part of a version, but it is a
+/// leftover of the interface that was).
+fn prune_empty_dirs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            prune_empty_dirs(&entry.path());
+            let _ = std::fs::remove_dir(entry.path()); // only if nothing is left in it
+        }
+    }
+}
+
 impl Snapshots {
     /// Open the repository in `ui_dir`, creating it (with an initial commit of
     /// the current contents) when missing.
@@ -178,18 +207,27 @@ impl Snapshots {
         remove_locks(&git, false);
         remove_locks(&git.join("refs"), true);
         remove_locks(&git.join("logs"), true);
-        // Also for a history made before one of these was left out.
-        keep_out_of_versions(ui_dir)?;
-        // Files must round-trip byte for byte (exact-match patches depend on
-        // it), whatever the user's global git settings are.
-        let mut cfg = s.repo()?.config()?;
-        cfg.set_bool("core.autocrlf", false)?;
-        cfg.set_str("core.eol", "native").ok();
-        cfg.set_bool("core.safecrlf", false).ok();
+        s.configure()?;
         if fresh {
             s.commit_locked("Initial baseline UI")?;
         }
+        if let Err(e) = sweep_forgotten(ui_dir) {
+            tracing::warn!("could not finish deleting an old interface history: {e}");
+        }
         Ok(s)
+    }
+
+    /// What every history in the UI folder needs, an old one included.
+    fn configure(&self) -> Result<()> {
+        // Also for a history made before one of these was left out.
+        keep_out_of_versions(&self.ui_dir)?;
+        // Files must round-trip byte for byte (exact-match patches depend on
+        // it), whatever the user's global git settings are.
+        let mut cfg = self.repo()?.config()?;
+        cfg.set_bool("core.autocrlf", false)?;
+        cfg.set_str("core.eol", "native").ok();
+        cfg.set_bool("core.safecrlf", false).ok();
+        Ok(())
     }
 
     pub fn ui_dir(&self) -> &Path {
@@ -462,6 +500,45 @@ impl Snapshots {
         self.commit_locked("[reset] Restored the default UI")
     }
 
+    /// [`reset_to_default`](Self::reset_to_default), and every earlier version is forgotten: the
+    /// history is deleted and a new one begins with the default as its only version. Nothing can bring
+    /// the old interface back, so this is only for Start Over, when the user has asked for exactly this.
+    ///
+    /// The old history is moved aside first and deleted last. If it can't be moved (a program has a
+    /// file of it open, which Windows won't allow) nothing has changed, and if the new one can't be
+    /// made the old one is put back. If the old one is moved but can't be fully deleted, the new one
+    /// is in place all the same, the error says so, and the rest goes at the next start or the next try.
+    pub fn reset_and_forget_history(&self) -> Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _moved = Moved(self);
+        let git = self.ui_dir.join(".git");
+        let aside = self.ui_dir.with_file_name(format!("{FORGOTTEN}{}", uuid::Uuid::new_v4().simple()));
+        if git.exists() {
+            std::fs::rename(&git, &aside).context("could not set the old history aside")?;
+        }
+        let begun = (|| {
+            for entry in crate::jail::list_files(&self.ui_dir)? {
+                let _ = std::fs::remove_file(self.ui_dir.join(&entry.path));
+            }
+            prune_empty_dirs(&self.ui_dir);
+            paths::extract_default_ui(&self.ui_dir)?;
+            Repository::init(&self.ui_dir).context("initializing UI git repository")?;
+            self.configure()?;
+            self.commit_locked("Initial baseline UI")?;
+            Ok(())
+        })();
+        if let Err(e) = begun {
+            let _ = crate::attachments::remove_tree(&git);
+            if aside.exists() {
+                let _ = std::fs::rename(&aside, &git);
+            }
+            return Err(e);
+        }
+        sweep_forgotten(&self.ui_dir).context(
+            "The interface is back to the default, but not every file of its old history could be deleted. Close any program that has one of them open, and try again",
+        )
+    }
+
     /// Whether the working tree differs from HEAD.
     pub fn is_dirty(&self) -> Result<bool> {
         let repo = self.repo()?;
@@ -659,6 +736,109 @@ mod tests {
         s.restore(&v2.info.id).unwrap().unwrap();
         assert_eq!(index(), "v2");
         s.reset_to_default().unwrap().unwrap();
+    }
+
+    /// A home folder holding `ui/`, as in the app, so that what is set aside next to it is not shared with other tests.
+    fn setup_in_home() -> (tempfile::TempDir, PathBuf, Snapshots) {
+        let home = tempfile::tempdir().unwrap();
+        let ui = home.path().join("ui");
+        std::fs::create_dir(&ui).unwrap();
+        std::fs::write(ui.join("index.html"), "v1").unwrap();
+        let s = Snapshots::open_or_init(&ui).unwrap();
+        (home, ui, s)
+    }
+
+    fn set_aside(home: &Path) -> Vec<String> {
+        let names = std::fs::read_dir(home).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+        names.filter(|n| n.starts_with(FORGOTTEN)).collect()
+    }
+
+    #[test]
+    fn forgetting_the_history_leaves_the_default_and_one_version() {
+        let (home, ui, s) = setup_in_home();
+        // Some history: edits, an undo (which keeps what it took away under refs/undone), a folder of the
+        // agent's own, an old file of the interface's and a nested one.
+        std::fs::create_dir_all(ui.join("features/old")).unwrap();
+        std::fs::write(ui.join("features/old/old.js"), "old").unwrap();
+        std::fs::create_dir_all(ui.join(".claude")).unwrap();
+        std::fs::write(ui.join(".claude/settings.local.json"), "{}").unwrap();
+        s.commit_all("[agent] one").unwrap().unwrap();
+        std::fs::write(ui.join("index.html"), "v2").unwrap();
+        s.commit_all("[agent] two").unwrap().unwrap();
+        let old = s.head_id().unwrap();
+        s.revert(1).unwrap();
+        assert!(s.all_versions(20).unwrap().iter().any(|v| v.undone), "something is under refs/undone");
+
+        s.reset_and_forget_history().unwrap();
+
+        let all = s.all_versions(20).unwrap();
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all[0].info.summary, "Initial baseline UI");
+        assert!(all[0].current && !all[0].undone);
+        assert_eq!(s.history(20).unwrap().len(), 1);
+        assert_eq!(s.newest().unwrap().unwrap().summary, "Initial baseline UI", "the remembered newest version moved too");
+        assert!(Repository::open(&ui).unwrap().find_commit(old).is_err(), "the old versions are gone from the disk");
+        assert!(Repository::open(&ui).unwrap().references().unwrap().flatten().all(|r| !r.name().unwrap().contains("undone")));
+
+        // The interface is the default, with nothing of the old one left, folders included.
+        assert_eq!(std::fs::read_to_string(ui.join(paths::DEFAULT_UI_STAMP)).unwrap(), paths::default_ui_stamp());
+        assert!(ui.join("index.html").exists() && ui.join("core/features.js").exists());
+        assert!(!ui.join("features/old").exists() && !ui.join(".claude").exists());
+        assert!(!s.is_dirty().unwrap());
+        assert!(set_aside(home.path()).is_empty(), "the old history is not left lying beside the folder");
+
+        // And the new history works like any other: a change, then an undo.
+        std::fs::write(ui.join("index.html"), "mine").unwrap();
+        s.commit_all("[manual] mine").unwrap().unwrap();
+        assert_eq!(s.history(20).unwrap().len(), 2);
+        s.revert(1).unwrap();
+        assert_ne!(std::fs::read_to_string(ui.join("index.html")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_folder_with_no_history_is_no_excuse_to_fail() {
+        let (home, ui, s) = setup_in_home();
+        std::fs::remove_dir_all(ui.join(".git")).unwrap();
+        s.reset_and_forget_history().unwrap();
+        assert_eq!(s.history(20).unwrap().len(), 1);
+        assert!(set_aside(home.path()).is_empty());
+    }
+
+    /// Windows refuses to move a folder with a file open in it, which is what a program scanning the
+    /// history (or an AI's helper) can cause. Then nothing may have changed: not the history, not the interface.
+    #[cfg(windows)]
+    #[test]
+    fn a_history_that_cannot_be_set_aside_changes_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (home, ui, s) = setup_in_home();
+        std::fs::write(ui.join("index.html"), "v2").unwrap();
+        s.commit_all("[agent] two").unwrap().unwrap();
+        let before = s.history(20).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(ui.join(".git").join("HEAD")).unwrap();
+
+        let said = format!("{:#}", s.reset_and_forget_history().unwrap_err());
+        assert!(said.contains("set the old history aside"), "{said}");
+        assert_eq!(s.history(20).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(ui.join("index.html")).unwrap(), "v2");
+        assert!(set_aside(home.path()).is_empty() && !s.is_dirty().unwrap());
+
+        // Once nothing holds it, it works.
+        drop(held);
+        s.reset_and_forget_history().unwrap();
+        assert_eq!(s.history(20).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn what_an_earlier_run_could_not_delete_goes_at_the_next_start() {
+        let (home, ui, s) = setup_in_home();
+        drop(s);
+        let left = home.path().join(format!("{FORGOTTEN}abc"));
+        std::fs::create_dir_all(left.join("objects")).unwrap();
+        std::fs::write(left.join("objects/pack"), "x").unwrap();
+        std::fs::create_dir(home.path().join("backups")).unwrap(); // not ours: left alone
+        Snapshots::open_or_init(&ui).unwrap();
+        assert!(set_aside(home.path()).is_empty());
+        assert!(home.path().join("backups").exists());
     }
 
     #[test]
