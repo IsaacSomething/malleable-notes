@@ -84,23 +84,26 @@
 
 .list-empty { color: var(--text-muted); padding: 24px 12px; text-align: center; font-size: 13px; }
 
-/* Editor: a calm column of text on the page itself. */
+/* Editor: a calm column of text on the page itself.
+   The pane spans the full width so the text box's scrollbar sits on the window's edge; the text
+   column is made by --gutter, a side margin on each part: 40px, or more when the window is wide
+   enough that the column would pass 1288px (it stops growing there and stays centred).
+   cqw is the pane's own width, so every part gets the same gutter. */
 .editor {
   min-width: 0;
   min-height: 0;
   display: flex;
-  padding: 0 24px;
 }
 
 .editor-inner {
+  --gutter: max(40px, calc((100cqw - 1288px) / 2));
+  container-type: inline-size;
   flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0; /* or the title box's own width pushes the column off a narrow window */
   min-height: 0;
-  max-width: 1320px; /* the text column: wide, but it stops growing on very large windows */
-  margin: 0 auto;
-  padding: 14px 16px 12px;
+  padding: 14px 0 12px;
 }
 
 .toolbar {
@@ -109,6 +112,7 @@
   align-items: center;
   justify-content: space-between;
   min-height: 32px;
+  padding: 0 var(--gutter);
 }
 .toolbar-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; flex-shrink: 0; max-width: 100%; margin-left: auto; }
 
@@ -123,10 +127,12 @@
   font-size: 28px;
   font-weight: 650;
   letter-spacing: -0.02em;
-  padding: 18px 0 6px;
+  padding: 18px var(--gutter) 6px;
 }
 .title-input::placeholder { color: var(--text-muted); opacity: 0.6; }
 
+/* The box scrolls, so it has no side padding of its own (that would keep the scrollbar off the edge);
+   the gutter is on the text inside, which also makes a click beside the text land in the text. */
 .body-input {
   flex: 1;
   min-height: 0;
@@ -135,6 +141,8 @@
   line-height: 1.75;
   padding: 6px 0 20px;
 }
+.body-input > div { padding: 0 var(--gutter); }
+.note-text.empty::before { left: var(--gutter); }
 
 /* Attached files other than pictures, by name, under the text box. */
 .attached {
@@ -144,7 +152,7 @@
   max-height: 30%;
   overflow-y: auto;
   list-style: none;
-  margin: 0;
+  margin: 0 var(--gutter);
   padding: 10px 0 0;
   border-top: 1px solid var(--border);
 }
@@ -168,5 +176,5 @@
 
 @media (max-width: 720px) {
   .notes { --sidebar-width: 220px; }
-  .editor { padding: 0 8px; }
+  .editor-inner { --gutter: max(24px, calc((100cqw - 1288px) / 2)); }
 }

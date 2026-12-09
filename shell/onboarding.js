@@ -39,24 +39,39 @@ const state = {
 // settings view (ai-connect.js).
 const { h, btn, linkBtn, twiceBtn, toast, setStatus, ARMED_FOR_MS, SETTLE_MS } = window.AiConnect;
 
-// Step 4, connecting an AI. A saved AI moves on to the last step.
+// The "connect an AI" screens, in two places that share one set of AIs and one look:
+//  * step 4 of the welcome flow: Skip, Continue, and a saved AI moves on to the last step;
+//  * the AI menu's Set Up AI (`aisettings`), a screen of its own for any time after the welcome
+//    flow: no step count, no Skip, and a saved AI leaves you on the list, ending in Back to my notes.
+const inSettings = () => state.step === 'aisettings';
 const connectAi = window.AiConnect.create({
   call,
   rerender: () => render(),
-  heading: () => [
-    h('h1', {}, 'Connect your AI'),
-    h(
-      'p',
-      { class: 'lead' },
-      'Pick any AI you already use, including models running on your own computer. You can change this later from the AI menu.',
-    ),
-  ],
-  footer: (connected) => [
-    linkBtn('Skip for now', () => finish(false)),
-    h('span', { class: 'spacer' }),
-    connected ? btn('Continue', () => setStep('try'), 'primary') : '',
-  ],
-  onConnected: () => setStep('try'),
+  heading: () =>
+    inSettings()
+      ? [
+          h('h1', {}, 'Set up AI'),
+          h('p', { class: 'lead' }, 'Choose which AI your app uses, switch between the ones you have added, or add another. A change applies as soon as you make it.'),
+        ]
+      : [
+          h('h1', {}, 'Connect your AI'),
+          h(
+            'p',
+            { class: 'lead' },
+            'Pick any AI you already use, including models running on your own computer. You can change this later from the AI menu.',
+          ),
+        ],
+  footer: (connected) =>
+    inSettings()
+      ? [h('span', { class: 'spacer' }), backToNotes()]
+      : [linkBtn('Skip for now', () => finish(false)), h('span', { class: 'spacer' }), connected ? btn('Continue', () => setStep('try'), 'primary') : ''],
+  onConnected: () => {
+    if (!inSettings()) return setStep('try');
+    connectAi.reset(); // out of the form, back to the list
+    const now = connectAi.active();
+    toast(now ? `${now.label} is your AI now` : 'Saved');
+    render();
+  },
 });
 const active = () => connectAi.active();
 
@@ -67,10 +82,11 @@ function setStep(step) {
 }
 
 // The step to show for a name sent by the core: the numbered ones, or the
-// separate "Start over", "Reset to the default interface", "All changes", HTTP,
+// separate "Set up AI", "Start over", "Reset to the default interface", "All changes", HTTP,
 // "App size and usage", "Ideas to build", "Set up Ollama", "Libraries", "Trash", "Note history",
-// "Import notes", "Export notes", "Restore a backup" and settings problem screens.
-const stepFrom = (name) => (['ai', 'reset', 'resetui', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'trash', 'notehistory', 'import', 'export', 'backups', 'problem'].includes(name) ? name : 'welcome');
+// "Import notes", "Export notes", "Restore a backup" and settings problem screens. (The welcome
+// flow's own "ai" step is never sent by the core: the page moves to it itself.)
+const stepFrom = (name) => (['aisettings', 'reset', 'resetui', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'trash', 'notehistory', 'import', 'export', 'backups', 'problem'].includes(name) ? name : 'welcome');
 
 // Set by a screen that keeps working while it is showing (the usage screen measures every couple of
 // seconds): called when another screen takes its place, so it stops.
@@ -86,7 +102,7 @@ function render() {
   progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
   onLookChange = null;
-  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, try: tryView, reset: resetView, resetui: resetUiView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, trash: trashView, notehistory: noteHistoryView, import: importView, export: exportView, backups: backupsView, problem: problemView }[state.step]();
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, aisettings: aiView, try: tryView, reset: resetView, resetui: resetUiView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, trash: trashView, notehistory: noteHistoryView, import: importView, export: exportView, backups: backupsView, problem: problemView }[state.step]();
   view.replaceChildren(page);
   document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }

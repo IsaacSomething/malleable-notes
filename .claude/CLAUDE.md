@@ -108,8 +108,10 @@ menu bar paints in dark mode, so any bar (native or the in-window one) and the p
 
 **Connect** sends one small request (including a tool definition, as real use will) and
 only then saves the provider, so a wrong key, address or model is caught with a plain-English
-message (for example "The model "x" may not be installed. Run: ollama pull x"). Reopen the
-screen any time from **AI → Set Up AI**; **Help → Welcome
+message (for example "The model "x" may not be installed. Run: ollama pull x"). **AI → Set Up AI** is
+not that step: it opens a screen of its own (`Step::AiSettings`, `aisettings` in `shell/onboarding.js`) with the same
+lists and forms but no step count, no Skip, no jump to "Try it" (a saved AI leaves you on the list with a toast), and
+**Back to my notes** at the bottom. The welcome flow's step 4 is reached only inside the page, never by the core; **Help → Welcome
 Tour** shows the introduction again, and **Help → About …** shows the version and what the
 app is, in a small dialog over the page you are on, like the keyboard shortcuts. The AI panel's own *AI settings* link shows the same screens
 (your AIs, what was found on this computer, the forms to add one) inside the panel, so you never leave your notes. **File → Start Over** goes back to a first launch: a confirm

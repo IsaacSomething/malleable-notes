@@ -162,7 +162,7 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
                     command_bar::show(app)?;
                 }
             }
-            "ai.setup" => onboarding::open(app, onboarding::Step::Ai)?,
+            "ai.setup" => onboarding::open(app, onboarding::Step::AiSettings)?,
             "help.welcome" => onboarding::open(app, onboarding::Step::Welcome)?,
             // Small dialogs over the page that is showing, not screens of their own.
             "help.shortcuts" => dialogs::show(app, &dialogs::shortcuts(&state.config.hotkeys, CUSTOM_TITLEBAR))?,

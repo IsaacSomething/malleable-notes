@@ -69,6 +69,21 @@ test.describe('Window, menus and UI history', () => {
     await app.notesReady();
   });
 
+  // Set Up AI is a screen of its own, not step 4 of the welcome flow: no step count, no Skip, and
+  // the only way out is back to the notes. (The flow's own step is checked in first-run.spec.ts.)
+  test('AI, Set Up AI is its own screen, apart from the welcome flow, and Back returns to the notes', async ({ app, ui }) => {
+    await app.menu('ai.setup');
+    await expect(ui).toHaveURL(/onboarding\.html/);
+    await expect(ui.locator('h1')).toHaveText('Set up AI');
+    await expect(ui.getByRole('heading', { name: 'Found on this computer' })).toBeVisible();
+    await expect(ui.locator('#step-label')).toHaveText('');
+    await expect(ui.locator('.progress')).toBeHidden();
+    await expect(ui.getByRole('button', { name: 'Skip for now' })).toHaveCount(0);
+    await expect(ui.getByRole('button', { name: 'Continue' })).toHaveCount(0);
+    await ui.getByRole('button', { name: 'Back to my notes' }).click();
+    await app.notesReady();
+  });
+
   test('Help, Ideas to Build lists the ideas, and Back returns to the notes', async ({ app, ui }) => {
     await app.menu('help.ideas');
     await expect(ui).toHaveURL(/onboarding\.html/);

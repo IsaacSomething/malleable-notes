@@ -68,8 +68,10 @@ const PANEL_OPS: &[&str] = &[
 pub enum Step {
     /// The introduction (first run, or "Welcome tour").
     Welcome,
-    /// Straight to connecting an AI.
-    Ai,
+    /// Choosing, adding and removing AIs (AI menu, Set Up AI). A screen of its own, apart from the
+    /// welcome flow's "Connect your AI" step (which is only reached inside the page): no step
+    /// count, no Skip, and connecting one leaves you here instead of moving on to "Try it".
+    AiSettings,
     /// The "Start over" confirmation (File menu).
     Reset,
     /// The "Reset to the default interface" confirmation (UI menu): a word to type, then a button
@@ -1005,6 +1007,7 @@ mod tests {
     #[test]
     fn screen_names_match_what_the_page_expects() {
         // shell/onboarding.js `stepFrom` knows these names.
+        assert_eq!(serde_json::to_value(Step::AiSettings).unwrap(), json!("aisettings"));
         assert_eq!(serde_json::to_value(Step::History).unwrap(), json!("history"));
         assert_eq!(serde_json::to_value(Step::Http).unwrap(), json!("http"));
         assert_eq!(serde_json::to_value(Step::Usage).unwrap(), json!("usage"));
