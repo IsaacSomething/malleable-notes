@@ -68,7 +68,7 @@ one-line note; commit that item alone (never push); then stop and wait.
 
 ### E. Release
 
-- [x] ~~**E1. License.** There isn't one, so others have no clear right to use or change the code. Your choice; MIT or Apache-2.0 allow reuse.~~ Done: MIT, in `LICENSE`.
+- [x] ~~**E1. License.** There isn't one, so others have no clear right to use or change the code. Your choice; MIT or Apache-2.0 allow reuse.~~ Done: GPL-3.0-or-later, in `LICENSE` (it was MIT until 10 December 2026).
 - [x] ~~**E2. Say it is Windows only at first.** macOS and Linux have never run, including the network block.~~ Done: the README's install steps and the release notes say so.
 - [x] ~~**E3. Stamp the default interface's version into each installation,** so a later release knows what a user started from. Today later improvements don't reach existing users unless they reset and lose their changes.~~ Done: `ui/.default-ui.json`, kept with each version (`paths.rs`). Nothing reads it yet, so improvements still don't reach existing users.
 - [ ] **E4. Build a new installer and try it on a clean Windows account.** The one in `target/release` is from 15 November; don't publish it. The README asks users to install Rust and build the app. Unsigned, Windows will warn people. *So far:* new installer built and the README now points to it; installed, used, updated and uninstalled on your own account with a fresh data folder; needs no Visual C++ runtime. Rebuilt on 9 December with G1 and G2 fixed and Start Over able to forget the interface history; the 8 December build installed, started and uninstalled. **Left:** a clean account, the SmartScreen warning on a downloaded copy, and uploading it.

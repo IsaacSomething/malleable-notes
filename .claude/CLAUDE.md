@@ -509,7 +509,9 @@ installed app needs no other files (only WebView2, which the installer downloads
 screen, `app.log`, the installer's name and the MCP server show it. Add a section to `RELEASE_NOTES.md`, then
 `cargo tauri build --bundles nsis`: one installer, for the current user, no administrator needed. Ship what the
 Tauri CLI builds (its programs need no Visual C++ runtime, checked on 0.1.0). It is not signed, so Windows warns.
-Install and try it before uploading it. `docs/screenshot.png` is the picture in the README.
+Install and try it before uploading it. The installer has no licence page on purpose: Tauri's NSIS page can only say "I Agree",
+and the GPL needs no acceptance to run a program (section 9). Showing one with a plain "Next" would need our own copy of the
+bundler's `installer.nsi` (`bundle.windows.nsis.template`). `docs/screenshot.png` is the picture in the README.
 The release profile (`Cargo.toml`) is `lto = "thin"`, `codegen-units = 1`, `strip = true`; **never `panic = "abort"`**: the
 database and snapshot code take back a lock that a panic poisoned (`unwrap_or_else(|e| e.into_inner())`), which needs
 unwinding. With the default profile the exe was 36 MB and the installer 11 MB. What the new profile gives has not been

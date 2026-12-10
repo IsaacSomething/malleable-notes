@@ -9,7 +9,7 @@ Your notes are stored on your own computer. There is no account.
 
 Read [this-is-just-an-experiment](#this-is-just-an-experiment) before you trust it with anything important.
 
-[![Screenshot of Malleable Notes](screenshot.png)](./docs/screenshot.png)
+[![Screenshot of Malleable Notes](/docs/screenshot.png)](/docs/screenshot.png)
 
 ## What you can do
 
@@ -178,8 +178,13 @@ I have found that there are still a lot limitations using local models with addi
 Cloud models seem to be a lot more capable and most of the time one shot prompts are enough to get the desired result. I have
 only used Claude, Gemini and QWEN so results may vary. I also only have a RTX 3060 and set the context length set at 16,384 tokens.
 
-Just be aware that this is just an experiment.
+This is just an experiment, this is not a product, there is no support, there is no subscription.
 
 ## License
 
-[MIT](LICENSE). You can use, change, share and sell it, as long as you keep the license text with it.
+Malleable Notes is free software under the
+[GNU General Public License, version 3 or later](LICENSE). You can use it, change it and share it. If you share a
+copy, changed or not, you have to give the people you share it with the source code and the same license. There is
+no warranty.
+
+[![Copyleft](/docs/copyleft.png)](/docs/copyleft.png)

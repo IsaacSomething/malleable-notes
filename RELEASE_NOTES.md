@@ -32,6 +32,5 @@ See [Install](README.md#install). The installer isn't signed yet, so Windows may
 
 ### Reporting a problem
 
-Say which version you have (**Help → About**). If you can, attach `app.log` from the app's folder
-(**File → Open Data Folder**). The app doesn't write your notes into it, but it does name folders on
-your computer, so look it over before you share it.
+Dont. Download the code and fix it, change it, this is not a product, there is no subscription, there is no support.
+PR's will be left open. If you dont know how to fix it, figure it out.
