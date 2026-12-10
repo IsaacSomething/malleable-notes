@@ -85,6 +85,25 @@ pub struct WriteArgs {
     pub summary: String,
 }
 
+// Inline, so the tool's schema has no reference for a small model to trip over. (A plain comment: a doc
+// comment would become the description the model reads.)
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(inline)]
+pub struct FileContent {
+    /// Path relative to the UI folder. Missing folders are created.
+    pub path: String,
+    /// The complete new file content (UTF-8 text).
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WriteFilesArgs {
+    /// The files to create or overwrite, at most 20, each with its path and complete content.
+    pub files: Vec<FileContent>,
+    /// Short, user-facing description of the whole change; becomes the commit message.
+    pub summary: String,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PatchArgs {
     /// Path relative to the UI folder.
@@ -320,6 +339,16 @@ impl NotesMcp {
         self.check_may_change_ui()?;
         self.state
             .write_file(&args.path, &args.content, &args.summary, &self.session, self.may_read_notes())
+            .await
+            .map_err(alt)
+    }
+
+    #[tool(description = "Create or overwrite several UI files in one step: one commit, one reload and one report of the page's runtime errors, instead of one of each per file. Use it when a change needs more than one file to work (a feature's script, its stylesheet, the line in index.html that loads them, and FEATURES.md). All the files are checked before any is written, so either all of them are written or none. Same rules as ui_write_file; at most 20 files.")]
+    async fn ui_write_files(&self, Parameters(args): Parameters<WriteFilesArgs>) -> Result<String, String> {
+        self.check_may_change_ui()?;
+        let files: Vec<(String, String)> = args.files.into_iter().map(|f| (f.path, f.content)).collect();
+        self.state
+            .write_files(&files, &args.summary, &self.session, self.may_read_notes())
             .await
             .map_err(alt)
     }

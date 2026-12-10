@@ -68,7 +68,7 @@
     remove: (id) => invoke('items_delete', { id }),
     // Shows the app's own screen of a note's earlier versions (with no id, of all notes).
     showHistory: (id) => invoke('menu_action', { id: id ? `file.history:${id}` : 'file.history' }),
-    search: (query) => invoke('items_search', { query: String(query ?? '') }),
+    search: (query, options) => invoke('items_search', { query: String(query ?? ''), options: options ?? null }),
     revert: (steps = 1) => invoke('ui_revert', { steps }),
     // Files kept with a note. A page can add and show them, not remove them.
     attach,

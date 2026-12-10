@@ -26,6 +26,25 @@ pub struct Difference {
     pub older: u64,
 }
 
+/// A few numbers that change whenever the notes do, to tell whether a copy is still current without
+/// reading either side's text: how many notes, when the newest was changed, and how many are in the
+/// Trash. Saving a note changes its time, adding or removing one changes the count, so no change to a note
+/// or to what is in the Trash goes unseen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    pub notes: i64,
+    pub newest: Option<String>,
+    pub trashed: i64,
+}
+
+fn summarize(conn: &Connection) -> DbResult<Summary> {
+    Ok(conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM items), (SELECT MAX(updated_at) FROM items), (SELECT COUNT(*) FROM trash)",
+        [],
+        |r| Ok(Summary { notes: r.get(0)?, newest: r.get(1)?, trashed: r.get(2)? }),
+    )?)
+}
+
 fn damaged() -> DbError {
     DbError::Invalid("that copy is damaged, or is not a copy of your notes".into())
 }
@@ -84,6 +103,17 @@ impl Db {
         }
     }
 
+    /// What the notes hold now, in the terms of [`Summary`].
+    pub fn summary(&self) -> DbResult<Summary> {
+        summarize(&self.read())
+    }
+
+    /// The same for the copy at `path`, which is opened read-only and not checked any further (a
+    /// copy that can't be read, or is from before the Trash, is an error).
+    pub fn summary_of_copy(path: &Path) -> DbResult<Summary> {
+        summarize(&Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?)
+    }
+
     /// Whether the copy at `path` could be put back.
     pub fn check_copy(path: &Path) -> DbResult<()> {
         open_copy(path).map(|_| ())
@@ -95,6 +125,8 @@ impl Db {
         let source = open_copy(path)?;
         let mut conn = self.conn();
         copy_pages(&source, &mut conn)?;
+        // Holding `conn` is fine: nothing takes the readers' lock and then waits for `conn`.
+        self.forget_readers();
         Self::prepare(&conn)?; // tables added since the copy was made
         quiet_all_past(&conn)
     }

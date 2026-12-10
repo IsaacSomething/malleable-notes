@@ -114,7 +114,12 @@ async fn openai_agent_edits_the_ui_through_the_real_tools() {
     let system = first["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("Malleable Notes") && system.contains("FEATURES.md"));
     let tools = first["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 13);
+    // The batch tool's file entries are written out in place: a model that can't follow `$ref` still sees them.
+    let batch = tools.iter().find(|t| t["function"]["name"] == "ui_write_files").unwrap();
+    let batch_schema = batch["function"]["parameters"].to_string();
+    assert!(!batch_schema.contains("$ref") && !batch_schema.contains("$defs"), "{batch_schema}");
+    assert!(batch_schema.contains("\"path\"") && batch_schema.contains("\"content\"") && batch_schema.contains("\"summary\""), "{batch_schema}");
     for t in tools {
         let schema = t["function"]["parameters"].to_string();
         assert!(!schema.contains("$schema") && !schema.contains("\"format\""), "schema not simplified: {schema}");

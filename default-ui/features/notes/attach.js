@@ -79,6 +79,7 @@ function noteAttachments() {
       const added = `${before && !before.endsWith('\n') ? '\n' : ''}${line}\n`;
       this.current.body = before + added + body.slice(at).replace(/^\n/, '');
       this.scheduleSave();
+      this.countSoon();
       await this.$nextTick();
       box?.setSelectionRange(at + added.length, at + added.length);
     },

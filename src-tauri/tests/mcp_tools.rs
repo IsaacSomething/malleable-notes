@@ -19,6 +19,8 @@ use common::WATCHED_FILE;
 struct Harness {
     client: RunningService<RoleClient, ()>,
     state: Arc<AppState>,
+    /// How many times the page was reloaded.
+    reloads: Arc<std::sync::atomic::AtomicUsize>,
     _dir: tempfile::TempDir,
 }
 
@@ -39,6 +41,7 @@ async fn harness_as(caller: Caller) -> Harness {
     Harness {
         client,
         state: app.state,
+        reloads: app.reloads,
         _dir: app._dir,
     }
 }
@@ -57,7 +60,7 @@ fn text(r: &CallToolResult) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn lists_twelve_tools_and_guidelines() {
+async fn lists_thirteen_tools_and_guidelines() {
     let h = harness().await;
     let tools = h.client.list_all_tools().await.unwrap();
     let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
@@ -76,7 +79,8 @@ async fn lists_twelve_tools_and_guidelines() {
             "ui_patch_file",
             "ui_read_file",
             "ui_revert",
-            "ui_write_file"
+            "ui_write_file",
+            "ui_write_files"
         ]
     );
     let info = h.client.peer_info().unwrap();
@@ -172,6 +176,129 @@ async fn write_commit_reload_and_self_heal() {
     assert!(t.starts_with("Success: UI reloaded cleanly."), "{t}");
     let notes = std::fs::read_to_string(h.state.ui_dir().join(WATCHED_FILE)).unwrap();
     assert!(notes.contains("function notesFeature"));
+}
+
+/// How many versions of the UI there are, newest first: the summaries.
+async fn summaries(h: &Harness) -> Vec<String> {
+    let hist: Value = serde_json::from_str(&text(&call(h, "ui_history", json!({"limit": 50})).await)).unwrap();
+    hist.as_array().unwrap().iter().map(|v| v["summary"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_files_are_one_change_with_one_reload_and_one_report() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let h = harness().await;
+    let before = h.reloads.load(SeqCst);
+    let batch = json!({
+        "files": [
+            {"path": "features/clock/clock.js", "content": "// clock\n"},
+            {"path": "features/clock/clock.css", "content": ".clock { padding: 4px; }\n"},
+            {"path": "FEATURES.md", "content": "features/notes/ features/status/ features/clock/\n"},
+        ],
+        "summary": "Add a clock",
+    });
+    let r = call(&h, "ui_write_files", batch.clone()).await;
+    let t = text(&r);
+    assert!(t.starts_with("Success: UI reloaded cleanly."), "{t}");
+    assert!(t.contains("Wrote 3 files (features/clock/clock.js, features/clock/clock.css, FEATURES.md)"), "{t}");
+    // The map was written in the same call, so the feature is not reported as missing from it.
+    assert!(!t.contains("Housekeeping"), "{t}");
+    assert_eq!(h.reloads.load(SeqCst) - before, 1, "one page load for three files");
+    assert_eq!(std::fs::read_to_string(h.state.ui_dir().join("features/clock/clock.js")).unwrap(), "// clock\n");
+
+    // One version, so one undo takes all three away.
+    let versions = summaries(&h).await;
+    assert_eq!(&versions[..2], ["[agent] Add a clock", "Initial baseline UI"]);
+    h.state.revert(1).unwrap();
+    assert!(!h.state.ui_dir().join("features/clock").exists());
+
+    // The same files again change nothing, and nothing is reloaded for it.
+    call(&h, "ui_write_files", batch.clone()).await;
+    let reloads = h.reloads.load(SeqCst);
+    let r = call(&h, "ui_write_files", batch).await;
+    assert!(text(&r).starts_with("No changes: all 3 files already had this content"), "{}", text(&r));
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(h.reloads.load(SeqCst), reloads);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_reports_the_pages_errors_once_and_each_piece_of_advice_once() {
+    let h = harness().await;
+    let r = call(
+        &h,
+        "ui_write_files",
+        json!({
+            "files": [
+                {"path": WATCHED_FILE, "content": "// BROKEN\n\nfilteredNotes();\n"},
+                {"path": "features/x/a.js", "content": "// a\n"},
+                {"path": "features/x/b.js", "content": "// b\n"},
+            ],
+            "summary": "Add x",
+        }),
+    )
+    .await;
+    let t = text(&r);
+    assert!(t.contains("ACTION REQUIRED"), "{t}");
+    assert_eq!(t.matches("filteredNotes is not defined").count(), 1, "{t}");
+    // Both files of the new feature are missing from the map; that is said once.
+    assert_eq!(t.matches("no entry for features/x/").count(), 1, "{t}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_with_one_bad_file_writes_nothing() {
+    let h = harness().await;
+    let versions = summaries(&h).await;
+    let ok = json!({"path": "ok.js", "content": "// ok\n"});
+    let many: Vec<Value> = (0..21).map(|n| json!({"path": format!("features/f{n}/f.js"), "content": "// f"})).collect();
+    let cases = [
+        ("not a text file", vec![ok.clone(), json!({"path": "evil.exe", "content": "x"})], "only text files"),
+        ("outside the folder", vec![ok.clone(), json!({"path": "../escape.js", "content": "x"})], ""),
+        ("the history", vec![ok.clone(), json!({"path": ".git/config", "content": "x"})], ""),
+        ("a program", vec![ok.clone(), json!({"path": "git.js", "content": "#!/usr/bin/env node\n"})], "#!"),
+        ("too big", vec![ok.clone(), json!({"path": "big.js", "content": "a".repeat(2 * 1024 * 1024 + 1)})], "2 MB"),
+        ("listed twice", vec![ok.clone(), json!({"path": "OK.js", "content": "// again"})], "twice"),
+        ("none at all", vec![], "no files"),
+        ("too many", many, "at most 20"),
+    ];
+    for (what, files, says) in cases {
+        let r = call(&h, "ui_write_files", json!({"files": files, "summary": "x"})).await;
+        assert_eq!(r.is_error, Some(true), "{what}: {}", text(&r));
+        assert!(text(&r).contains(says), "{what}: {}", text(&r));
+        assert!(!h.state.ui_dir().join("ok.js").exists(), "{what}: the good file was written");
+    }
+    assert!(!h.state.ui_dir().join("features/f0").exists());
+    assert_eq!(summaries(&h).await, versions, "no new version");
+}
+
+// Making the file writable again is for the temporary folder's clean-up (Windows won't delete a read-only file).
+#[allow(clippy::permissions_set_readonly_false)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_fails_part_way_puts_the_earlier_files_back() {
+    let h = harness().await;
+    call(&h, "ui_write_file", json!({"path": "locked.js", "content": "// as it was\n", "summary": "Add locked"})).await;
+    let versions = summaries(&h).await;
+    let locked = h.state.ui_dir().join("locked.js");
+    let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&locked, permissions.clone()).unwrap();
+
+    // The first file can be written, the second cannot.
+    let r = call(
+        &h,
+        "ui_write_files",
+        json!({"files": [
+            {"path": "features/new/new.js", "content": "// new\n"},
+            {"path": "locked.js", "content": "// changed\n"},
+        ], "summary": "Both"}),
+    )
+    .await;
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&locked, permissions).unwrap();
+
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(!h.state.ui_dir().join("features/new/new.js").exists(), "the first file was taken back");
+    assert_eq!(std::fs::read_to_string(&locked).unwrap(), "// as it was\n");
+    assert_eq!(summaries(&h).await, versions);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -397,6 +524,7 @@ async fn a_tool_from_outside_that_read_notes_needs_an_ok_to_change_the_app() {
     json_of(&call(&h, "data_list_notes", json!({})).await);
     for (tool, args) in [
         ("ui_write_file", write("held")),
+        ("ui_write_files", json!({"files": [{"path": "features/held/held.js", "content": "// ok"}], "summary": "Add"})),
         ("ui_patch_file", json!({"path": "core/theme.css", "search": "--bg-primary", "replace": "--x", "summary": "x"})),
         ("ui_delete_file", json!({"path": "features/status/status.css"})),
         ("ui_revert", json!({"steps": 1})),
@@ -632,6 +760,7 @@ async fn a_request_that_has_read_notes_may_not_change_the_app() {
     let ui_tools = || {
         [
             ("ui_write_file", json!({"path": "features/x/x.js", "content": "// x", "summary": "Add x"})),
+            ("ui_write_files", json!({"files": [{"path": "features/x/x.js", "content": "// x"}], "summary": "Add x"})),
             ("ui_patch_file", json!({"path": "core/theme.css", "search": "--bg-primary", "replace": "--bg-primary", "summary": "x"})),
             ("ui_delete_file", json!({"path": "features/status/status.css"})),
             ("ui_revert", json!({"steps": 1})),

@@ -12,6 +12,9 @@ use serde::Serialize;
 
 use crate::paths::{self, ERRORS_LOG};
 
+mod pack;
+pub use pack::{start_housekeeping, Packed};
+
 pub struct Snapshots {
     ui_dir: PathBuf,
     lock: Mutex<()>,

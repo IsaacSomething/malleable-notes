@@ -510,8 +510,15 @@ pub fn trim_history(messages: &mut Vec<Value>, max_chars: usize) {
 const WITHHELD: &str = "(Withheld: it may hold text from the user's notes, and this model does not run on this computer.)";
 
 /// The tools whose answers are cut down for a model that may not read the notes (see `redact`).
-const TOOLS_THAT_SHOW_MORE: [&str; 6] =
-    ["ui_write_file", "ui_patch_file", "ui_delete_file", "ui_revert", "ui_get_errors", "data_inspect_shape"];
+const TOOLS_THAT_SHOW_MORE: [&str; 7] = [
+    "ui_write_file",
+    "ui_write_files",
+    "ui_patch_file",
+    "ui_delete_file",
+    "ui_revert",
+    "ui_get_errors",
+    "data_inspect_shape",
+];
 
 /// Take everything the models and the tools said out of the conversation. A tool result can be a
 /// note's text, and any reply after it can quote it. What the user typed stays, and so does the
@@ -568,9 +575,19 @@ fn rejects_thinking(status: u16, body: &str) -> bool {
 }
 
 fn tool_title(name: &str, args: &Map<String, Value>) -> String {
-    match args.get("path").and_then(Value::as_str) {
-        Some(p) => format!("{name} {p}"),
-        None => name.to_string(),
+    if let Some(p) = args.get("path").and_then(Value::as_str) {
+        return format!("{name} {p}");
+    }
+    // A call that writes several files: the first few names.
+    let paths: Vec<&str> = args
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|files| files.iter().filter_map(|f| f.get("path").and_then(Value::as_str)).collect())
+        .unwrap_or_default();
+    match paths.len() {
+        0 => name.to_string(),
+        1..=3 => format!("{name} {}", paths.join(", ")),
+        n => format!("{name} {} and {} more", paths[..2].join(", "), n - 2),
     }
 }
 

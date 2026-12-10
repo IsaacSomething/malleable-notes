@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -19,6 +20,8 @@ pub const WATCHED_FILE: &str = "features/notes/notes.js";
 
 pub struct TestApp {
     pub state: Arc<AppState>,
+    /// How many times the page was reloaded.
+    pub reloads: Arc<AtomicUsize>,
     pub _dir: tempfile::TempDir,
 }
 
@@ -40,7 +43,10 @@ pub async fn test_app() -> TestApp {
     let bus_cell: Arc<OnceLock<Arc<ReloadBus>>> = Arc::new(OnceLock::new());
     let cell = bus_cell.clone();
     let ui_dir = paths.ui_dir.clone();
+    let reloads = Arc::new(AtomicUsize::new(0));
+    let counted = reloads.clone();
     let sink = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
         let cell = cell.clone();
         let ui_dir = ui_dir.clone();
         tokio::spawn(async move {
@@ -64,5 +70,5 @@ pub async fn test_app() -> TestApp {
         bus,
         Arc::new(|| {}),
     ));
-    TestApp { state, _dir: dir }
+    TestApp { state, reloads, _dir: dir }
 }

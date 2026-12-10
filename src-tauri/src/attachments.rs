@@ -103,16 +103,24 @@ fn store<T>(
     let sha: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
     let folder = dir(home);
     std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
-    // Written under another name and renamed, so a file named after its content always holds it.
-    let partial = folder.join(format!("{}.partial", uuid::Uuid::new_v4().simple()));
-    std::fs::write(&partial, bytes).context("writing the file")?;
     let target = folder.join(&sha);
+    // Written under another name and renamed, so a file named after its content always holds it.
+    // Not at all when the file is there already (the same picture pasted twice): a file is named after
+    // what it holds, so writing it again would only be a copy of up to 50 MB thrown away.
+    let partial = folder.join(format!("{}.partial", uuid::Uuid::new_v4().simple()));
+    let written = !target.is_file();
+    if written {
+        std::fs::write(&partial, bytes).context("writing the file")?;
+    }
     let recorded = record(&sha, &|| {
         if target.is_file() {
-            Ok(())
-        } else {
-            std::fs::rename(&partial, &target)
+            return Ok(());
         }
+        if !written {
+            // It was there a moment ago and was removed since (see `drop_unused`): write it now.
+            std::fs::write(&partial, bytes)?;
+        }
+        std::fs::rename(&partial, &target)
     });
     let _ = std::fs::remove_file(&partial); // gone already if it was renamed
     Ok(recorded?)
@@ -191,7 +199,7 @@ pub(crate) fn remove_tree(path: &Path) -> std::io::Result<()> {
 }
 
 /// Windows will not remove a read-only file; elsewhere it is the folder that decides.
-fn make_writable(path: &Path) {
+pub(crate) fn make_writable(path: &Path) {
     #[cfg(windows)]
     if let Ok(meta) = std::fs::metadata(path) {
         let mut allowed = meta.permissions();
@@ -258,7 +266,13 @@ fn served_type(mime: &str) -> &str {
     }
 }
 
-/// The part a `Range` header asks of `size` bytes, as first and last. `None`: send all of it.
+/// The most one answer to a `Range` request holds. The whole answer is built in memory, and a player
+/// that asks for `bytes=0-` of a long video means "from here, as much as you like": it asks again for the
+/// next part when it needs it, so a short answer costs it nothing and keeps the app from reading 50 MB.
+const MAX_RANGE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The part a `Range` header asks of `size` bytes, as first and last, shortened to [`MAX_RANGE_BYTES`].
+/// `None`: send all of it.
 fn range(header: &str, size: u64) -> Option<(u64, u64)> {
     let (from, to) = header.strip_prefix("bytes=")?.split_once('-')?;
     let last = size.checked_sub(1)?;
@@ -268,14 +282,14 @@ fn range(header: &str, size: u64) -> Option<(u64, u64)> {
         (Err(_), Ok(tail)) if from.is_empty() => (size.saturating_sub(tail), last),
         _ => return None,
     };
-    (from <= to).then_some((from, to))
+    (from <= to).then_some((from, to.min(from.saturating_add(MAX_RANGE_BYTES - 1))))
 }
 
-fn respond(status: StatusCode, mime: &str, body: Vec<u8>) -> tauri::http::response::Builder {
+fn respond(status: StatusCode, mime: &str, length: u64) -> tauri::http::response::Builder {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, mime)
-        .header(header::CONTENT_LENGTH, body.len())
+        .header(header::CONTENT_LENGTH, length)
         // Not kept by the web view: erased files must not live on in its cache.
         .header(header::CACHE_CONTROL, "no-store")
         .header("Content-Security-Policy", "sandbox; default-src 'none'")
@@ -283,8 +297,19 @@ fn respond(status: StatusCode, mime: &str, body: Vec<u8>) -> tauri::http::respon
 }
 
 fn plain(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
-    let body = msg.as_bytes().to_vec();
-    respond(status, "text/plain; charset=utf-8", body.clone()).body(body).unwrap()
+    respond(status, "text/plain; charset=utf-8", msg.len() as u64).body(msg.as_bytes().to_vec()).unwrap()
+}
+
+/// What [`serve`] read of a file.
+struct Piece {
+    /// What is sent: nothing for a HEAD.
+    body: Vec<u8>,
+    /// How long the answer is (a HEAD says so without sending it).
+    length: u64,
+    /// The part asked for, as first and last byte.
+    part: Option<(u64, u64)>,
+    /// The whole file's size.
+    size: u64,
 }
 
 /// Answer a request for one attachment. Players ask for parts of a video or a sound (`Range`).
@@ -294,30 +319,31 @@ pub fn serve(db: &Db, home: &Path, id: &str, request: &Request<Vec<u8>>) -> Resp
     }
     let Ok(Some(found)) = db.attachment(id) else { return plain(StatusCode::NOT_FOUND, "not found") };
     let asked = request.headers().get(header::RANGE).and_then(|v| v.to_str().ok());
-    let read = || -> std::io::Result<(Vec<u8>, Option<(u64, u64)>, u64)> {
+    let head = request.method() == Method::HEAD;
+    let read = || -> std::io::Result<Piece> {
         let path = locate(home, &found.sha256).ok_or(std::io::ErrorKind::NotFound)?;
         let mut file = std::fs::File::open(path)?;
         let size = file.metadata()?.len();
         let part = asked.and_then(|h| range(h, size));
+        let length = part.map_or(size, |(from, to)| to - from + 1);
         let mut body = Vec::new();
-        match part {
-            Some((from, to)) => {
+        if !head {
+            if let Some((from, _)) = part {
                 file.seek(SeekFrom::Start(from))?;
-                file.take(to - from + 1).read_to_end(&mut body)?;
             }
-            None => {
-                file.read_to_end(&mut body)?;
-            }
+            body.reserve_exact(length as usize);
+            file.take(length).read_to_end(&mut body)?;
         }
-        Ok((body, part, size))
+        let length = if head { length } else { body.len() as u64 };
+        Ok(Piece { body, length, part, size })
     };
-    let Ok((body, part, size)) = read() else { return plain(StatusCode::NOT_FOUND, "the file is missing") };
+    let Ok(Piece { body, length, part, size }) = read() else { return plain(StatusCode::NOT_FOUND, "the file is missing") };
     let status = if part.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
-    let mut answer = respond(status, served_type(&found.mime), body.clone()).header(header::ACCEPT_RANGES, "bytes");
+    let mut answer = respond(status, served_type(&found.mime), length).header(header::ACCEPT_RANGES, "bytes");
     if let Some((from, to)) = part {
         answer = answer.header(header::CONTENT_RANGE, format!("bytes {from}-{to}/{size}"));
     }
-    answer.body(if request.method() == Method::HEAD { Vec::new() } else { body }).unwrap()
+    answer.body(body).unwrap()
 }
 
 // ------------------------------------------------------------------ opening
@@ -453,6 +479,89 @@ mod tests {
         assert_eq!(get(&db, home.path(), &a.id, Some("bytes=7-")).body(), b"789");
         assert_eq!(get(&db, home.path(), &a.id, Some("bytes=50-60")).status(), 200);
         assert_eq!(get(&db, home.path(), "nothing", None).status(), 404);
+    }
+
+    #[test]
+    fn an_answer_to_a_range_request_is_never_longer_than_a_few_megabytes() {
+        let (home, db, note) = setup();
+        let size = MAX_RANGE_BYTES as usize + 1_000_000;
+        let bytes: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let a = add(&db, home.path(), &note, "film.mp4", "", &bytes).unwrap();
+        let cap = MAX_RANGE_BYTES as usize;
+
+        // "From here to the end", the way a player asks for a film.
+        let open = get(&db, home.path(), &a.id, Some("bytes=0-"));
+        assert_eq!(open.status(), 206);
+        assert_eq!(open.body().as_slice(), &bytes[..cap]);
+        assert_eq!(open.headers()["content-length"], cap.to_string().as_str());
+        assert_eq!(open.headers()["content-range"], format!("bytes 0-{}/{size}", cap - 1).as_str());
+        // ...and it asks again for the rest.
+        let rest = get(&db, home.path(), &a.id, Some(&format!("bytes={cap}-")));
+        assert_eq!((rest.status().as_u16(), rest.body().as_slice()), (206, &bytes[cap..]));
+        // An explicit range that is too long is cut the same way; a short one is as it was.
+        let long = get(&db, home.path(), &a.id, Some(&format!("bytes=100-{}", size - 1)));
+        assert_eq!(long.body().len(), cap);
+        assert_eq!(long.headers()["content-range"], format!("bytes 100-{}/{size}", 100 + cap - 1).as_str());
+        assert_eq!(get(&db, home.path(), &a.id, Some("bytes=5-9")).body().as_slice(), &bytes[5..10]);
+        assert_eq!(get(&db, home.path(), &a.id, Some("bytes=-4")).body().as_slice(), &bytes[size - 4..]);
+        // Without a Range the whole file is sent: nothing is said about asking again.
+        assert_eq!(get(&db, home.path(), &a.id, None).body().len(), size);
+    }
+
+    #[test]
+    fn a_head_request_says_how_long_the_file_is_without_sending_it() {
+        let (home, db, note) = setup();
+        let a = add(&db, home.path(), &note, "pic.png", "", b"0123456789").unwrap();
+        let request = Request::builder()
+            .method(Method::HEAD)
+            .uri(format!("http://ui.localhost/{URL_PREFIX}{}", a.id))
+            .header(header::RANGE, "bytes=2-4")
+            .body(Vec::new())
+            .unwrap();
+        let answer = serve(&db, home.path(), &a.id, &request);
+        assert_eq!((answer.status().as_u16(), answer.body().len()), (206, 0));
+        assert_eq!(answer.headers()["content-length"], "3");
+        assert_eq!(answer.headers()["content-range"], "bytes 2-4/10");
+    }
+
+    #[test]
+    fn a_file_that_is_already_kept_is_not_written_again() {
+        let (home, _db, _note) = setup();
+        let folder = dir(home.path());
+        let partials = || {
+            std::fs::read_dir(&folder)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+                .count()
+        };
+        let keep = |bytes: &[u8]| {
+            // `record` runs after the point where a copy would have been written.
+            let mut seen = None;
+            store(home.path(), bytes, |_, place| {
+                seen = Some(partials());
+                place().unwrap();
+                Ok(())
+            })
+            .unwrap();
+            seen.unwrap()
+        };
+        assert_eq!(keep(b"new picture"), 1, "a file that is new is written, then put in place");
+        assert_eq!(keep(b"new picture"), 0, "the same bytes again need no copy");
+        assert_eq!(partials(), 0, "nothing is left behind");
+
+        // The file went (removed for good by someone else) after the check but before the row was written:
+        // it is written then, so the record never points at nothing.
+        let mut seen = None;
+        store(home.path(), b"new picture", |sha, place| {
+            std::fs::remove_file(dir(home.path()).join(sha)).unwrap();
+            place().unwrap();
+            seen = Some(dir(home.path()).join(sha));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(seen.unwrap()).unwrap(), b"new picture");
+        assert_eq!(partials(), 0);
     }
 
     #[test]

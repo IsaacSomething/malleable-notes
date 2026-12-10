@@ -103,7 +103,8 @@ The screens your AI builds can't empty the Trash or erase that history.
 disk; it is removed once you remove the note for good.
 
 **Backups.** The app keeps a daily copy of your notes, with their attached files, and holds on to the
-last seven. **File → Restore a Backup** takes your notes back to how one of them has them, and keeps
+last seven. Today's copy is made again while you write, so it is at most about a quarter of an hour
+behind. **File → Restore a Backup** takes your notes back to how one of them has them, and keeps
 what you had just before, so you can change your mind. Backups sit on the same computer, so for a copy
 to keep elsewhere use **File → Export Notes**, which writes ordinary text files and your attachments.
 

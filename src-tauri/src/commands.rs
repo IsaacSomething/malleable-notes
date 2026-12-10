@@ -4,12 +4,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State, Webview, Window};
 
 use crate::acp::{AgentHub, Status};
-use crate::db::{Attachment, Item, ItemUpsertInput, ListFilter};
+use crate::db::{Attachment, Item, ItemUpsertInput, ListFilter, SearchOptions};
 use crate::snapshot::CommitInfo;
 use crate::state::AppState;
 use crate::usage::{self, DiskCache, Usage};
@@ -50,8 +50,8 @@ pub async fn items_delete(state: S<'_>, id: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn items_search(state: S<'_>, query: String) -> Result<Vec<Item>, String> {
-    blocking(state, move |s| Ok(s.db.search(&query)?)).await
+pub async fn items_search(state: S<'_>, query: String, options: Option<SearchOptions>) -> Result<Vec<Item>, String> {
+    blocking(state, move |s| Ok(s.db.search_with(&query, &options.unwrap_or_default())?)).await
 }
 
 /// Attach a file to a note (`notesApi.attach`). The file's bytes are the whole request; what it is
@@ -63,12 +63,21 @@ pub async fn attachment_add(state: S<'_>, request: Request<'_>) -> Result<Attach
     // Percent-encoded: a header holds plain ASCII only.
     let name = percent_encoding::percent_decode_str(&header("x-name")).decode_utf8_lossy().into_owned();
     let kind = header("x-type");
-    let bytes: Vec<u8> = match request.body() {
-        InvokeBody::Raw(bytes) => bytes.clone(),
+    // The file is used where it arrived: a copy of up to 50 MB, held next to it for as long as the file
+    // is hashed and written, bought nothing. `request` only lends it, so `blocking` (which needs what it
+    // runs to own its data) can't be used; `block_in_place` hands this worker's other tasks to another one
+    // for the time being, which is what `blocking` is for.
+    let from_array: Vec<u8>;
+    let bytes: &[u8] = match request.body() {
+        InvokeBody::Raw(bytes) => bytes,
         // The IPC's fallback transport sends bytes as an array of numbers.
-        InvokeBody::Json(list) => serde_json::from_value(list.clone()).map_err(|_| "expected the file's bytes")?,
+        InvokeBody::Json(list) => {
+            from_array = Vec::<u8>::deserialize(list).map_err(|_| "expected the file's bytes")?;
+            &from_array
+        }
     };
-    blocking(state, move |s| crate::attachments::add(&s.db, &s.paths.home, &item_id, &name, &kind, &bytes)).await
+    let s = state.inner();
+    tokio::task::block_in_place(|| crate::attachments::add(&s.db, &s.paths.home, &item_id, &name, &kind, bytes)).map_err(err)
 }
 
 /// Turn a recording into text with the speech-to-text model the user set up under AI, Local Models

@@ -26,7 +26,7 @@ pub use attachments::Attachment;
 mod import;
 pub use import::{Incoming, ImportCounts};
 mod restore;
-pub use restore::Difference;
+pub use restore::{Difference, Summary};
 
 pub const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_META_BYTES: usize = 256 * 1024;
@@ -110,6 +110,10 @@ pub struct Item {
     pub kind: String,
     pub title: String,
     pub body: String,
+    /// Set when `body` is only the start of the text, because a list or search asked for
+    /// `body_chars`. Such an item must not be saved back as it is: see [`check`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub body_truncated: bool,
     pub meta: Value,
     pub position: f64,
     pub pinned: bool,
@@ -138,6 +142,9 @@ pub struct ItemUpsertInput {
     pub pinned: Option<bool>,
     #[serde(default, deserialize_with = "flexible_bool")]
     pub archived: Option<bool>,
+    /// Only to catch a mistake: set on an item that came from a list or search with `body_chars`.
+    #[serde(default, deserialize_with = "flexible_bool")]
+    pub body_truncated: Option<bool>,
     // Accepted and ignored so a whole item can be passed back unchanged.
     #[serde(default)]
     pub created_at: Option<Value>,
@@ -181,6 +188,21 @@ pub struct ListFilter {
     pub limit: Option<u32>,
     #[serde(default)]
     pub offset: Option<u32>,
+    /// Cut each item's `body` to this many characters (and mark it `body_truncated`), so a list of
+    /// thousands of long notes is not sent whole. Absent: the whole text.
+    #[serde(default)]
+    pub body_chars: Option<u32>,
+}
+
+/// What `items_search` may be asked besides the words.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SearchOptions {
+    /// Also find notes marked archived, which are otherwise left out.
+    #[serde(default)]
+    pub include_archived: bool,
+    /// As in [`ListFilter`].
+    #[serde(default)]
+    pub body_chars: Option<u32>,
 }
 
 fn default_archived() -> Option<bool> {
@@ -197,15 +219,56 @@ impl Default for ListFilter {
             order: None,
             limit: None,
             offset: None,
+            body_chars: None,
         }
     }
 }
 
 pub struct Db {
+    /// The connection everything is written through (and read through, where there is no file: see
+    /// [`Db::read`]).
     conn: Mutex<Connection>,
     /// The database file (`None` for an in-memory one), so a long read can use a connection of
     /// its own instead of holding up `conn`. See [`Db::reader`].
     path: Option<PathBuf>,
+    /// Read-only connections that are not in use at the moment, for [`Db::read`] to lend.
+    readers: Mutex<Vec<Connection>>,
+}
+
+/// How many idle read-only connections are kept. More can be open at once (one per read going on); the
+/// ones beyond these are closed when their read is done.
+const KEPT_READERS: usize = 4;
+
+/// A connection for reading, from [`Db::read`]: one of the pool's read-only connections, which goes back
+/// to the pool when this is dropped, or (an in-memory database has no second connection to open) the
+/// shared one.
+enum Reading<'a> {
+    Pooled { db: &'a Db, conn: Option<Connection> },
+    Shared(std::sync::MutexGuard<'a, Connection>),
+}
+
+impl std::ops::Deref for Reading<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        match self {
+            Reading::Pooled { conn, .. } => conn.as_ref().expect("the connection is only taken when it is dropped"),
+            Reading::Shared(guard) => guard,
+        }
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        if let Reading::Pooled { db, conn } = self {
+            if let Some(conn) = conn.take() {
+                let mut idle = db.readers.lock().unwrap_or_else(|e| e.into_inner());
+                if idle.len() < KEPT_READERS {
+                    idle.push(conn);
+                }
+            }
+        }
+    }
 }
 
 fn now() -> String {
@@ -222,6 +285,7 @@ fn row_to_item(row: &Row<'_>) -> rusqlite::Result<Item> {
         kind: row.get(1)?,
         title: row.get(2)?,
         body: row.get(3)?,
+        body_truncated: false,
         meta: serde_json::from_str(&meta_text).unwrap_or_else(|_| Value::Object(Map::new())),
         position: row.get(5)?,
         pinned: row.get::<_, i64>(6)? != 0,
@@ -229,6 +293,32 @@ fn row_to_item(row: &Row<'_>) -> rusqlite::Result<Item> {
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
     })
+}
+
+/// The columns of an item. With `body_chars`, the text is cut in SQL to one character more than
+/// that, so a long note is not read into memory whole, and one more than asked for tells a text that
+/// was cut from one that just fits (see [`row_to_item_cut`]). `prefix` is a table alias with its dot.
+fn item_cols(prefix: &str, body_chars: Option<u32>) -> String {
+    ITEM_COLS
+        .split(", ")
+        .map(|col| match (col, body_chars) {
+            ("body", Some(n)) => format!("substr({prefix}body, 1, {}) AS body", u64::from(n) + 1),
+            _ => format!("{prefix}{col}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// [`row_to_item`] for columns made by [`item_cols`] with the same `body_chars`.
+fn row_to_item_cut(row: &Row<'_>, body_chars: Option<u32>) -> rusqlite::Result<Item> {
+    let mut item = row_to_item(row)?;
+    if let Some(n) = body_chars {
+        if let Some((at, _)) = item.body.char_indices().nth(n as usize) {
+            item.body.truncate(at);
+            item.body_truncated = true;
+        }
+    }
+    Ok(item)
 }
 
 fn valid_ident(s: &str, max: usize) -> bool {
@@ -262,6 +352,13 @@ fn check(input: &ItemUpsertInput) -> DbResult<Option<String>> {
     if let Some(b) = &input.body {
         if b.len() > MAX_BODY_BYTES {
             return Err(DbError::Invalid("body larger than 5 MB".into()));
+        }
+        if input.body_truncated == Some(true) {
+            return Err(DbError::Invalid(
+                "this item's text was cut short by body_chars, so saving it would replace the note with the cut text: \
+                 read the whole note with notesApi.get(id) first, or leave `body` out to keep the stored text"
+                    .into(),
+            ));
         }
     }
     let meta_text = match &input.meta {
@@ -298,6 +395,7 @@ impl Db {
         Ok(Self {
             conn: Mutex::new(conn),
             path,
+            readers: Mutex::new(Vec::new()),
         })
     }
 
@@ -318,6 +416,7 @@ impl Db {
             conn.execute_batch("DROP TRIGGER items_au")?;
         }
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(&reminders::index_sql())?;
         conn.execute_batch(history::SCHEMA)?;
         conn.execute_batch(attachments::SCHEMA)?;
         Ok(())
@@ -343,8 +442,43 @@ impl Db {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// A connection to read through, for a query that changes nothing: listing, searching, opening a
+    /// note, counting. `conn` is one connection that every write and every read waited for in turn, so a
+    /// save, an import or the first read after a restore held up the page's list, the AI's note tools and
+    /// the reminder check. In write-ahead mode a reader never waits for the writer and sees what was
+    /// committed when it began, which is everything this program has finished writing: a read that
+    /// starts after `upsert` returned finds the note.
+    ///
+    /// The connections are kept for the next read (a new one has to learn the schema and has an empty
+    /// cache). Anything that attaches a database, or reads for as long as a backup does, uses
+    /// [`Db::reader`] and a connection of its own instead. If a read-only connection can't be had the shared
+    /// one is used, as before.
+    fn read(&self) -> Reading<'_> {
+        let Some(path) = &self.path else { return Reading::Shared(self.conn()) };
+        let idle = self.readers.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let conn = match idle {
+            Some(conn) => conn,
+            None => match self.reader() {
+                Ok(Some(conn)) => conn,
+                Ok(None) => return Reading::Shared(self.conn()),
+                Err(e) => {
+                    tracing::warn!("could not open {} to read: {e}; using the writing connection", path.display());
+                    return Reading::Shared(self.conn());
+                }
+            },
+        };
+        Reading::Pooled { db: self, conn: Some(conn) }
+    }
+
+    /// Close the idle read connections, after the whole database was replaced under them (see
+    /// `restore_from`). They would carry on correctly (SQLite notices a changed file), but there is
+    /// no reason to rely on that for the one operation that rewrites every page.
+    fn forget_readers(&self) {
+        self.readers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     pub fn list(&self, filter: &ListFilter) -> DbResult<Vec<Item>> {
-        let mut sql = format!("SELECT {ITEM_COLS} FROM items WHERE 1=1");
+        let mut sql = format!("SELECT {} FROM items WHERE 1=1", item_cols("", filter.body_chars));
         let mut args: Vec<rusqlite::types::Value> = Vec::new();
         match &filter.kind {
             Some(KindFilter::One(k)) => {
@@ -392,14 +526,14 @@ impl Db {
         let limit = filter.limit.unwrap_or(1000).min(10_000);
         let offset = filter.offset.unwrap_or(0);
         sql.push_str(&format!(" ORDER BY {col} {dir}, rid {dir} LIMIT {limit} OFFSET {offset}"));
-        let conn = self.conn();
+        let conn = self.read();
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args), row_to_item)?;
+        let rows = stmt.query_map(params_from_iter(args), |r| row_to_item_cut(r, filter.body_chars))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn get(&self, id: &str) -> DbResult<Option<Item>> {
-        let conn = self.conn();
+        let conn = self.read();
         Ok(conn
             .query_row(
                 &format!("SELECT {ITEM_COLS} FROM items WHERE id = ?1"),
@@ -491,7 +625,7 @@ impl Db {
 
     /// How many items are stored, of every kind (what "Start over" would erase).
     pub fn count(&self) -> DbResult<u64> {
-        let n: i64 = self.conn().query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))?;
+        let n: i64 = self.read().query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))?;
         Ok(n.max(0) as u64)
     }
 
@@ -547,27 +681,29 @@ impl Db {
     /// Full-text search over title and body. User text is turned into quoted
     /// prefix terms, so FTS5 syntax characters can never cause an error.
     pub fn search(&self, query: &str) -> DbResult<Vec<Item>> {
+        self.search_with(query, &SearchOptions::default())
+    }
+
+    /// [`search`](Self::search) with the choices of [`SearchOptions`].
+    pub fn search_with(&self, query: &str, options: &SearchOptions) -> DbResult<Vec<Item>> {
         let Some(fts) = fts_query(query) else {
             return Ok(Vec::new());
         };
-        let conn = self.conn();
+        let archived = if options.include_archived { "" } else { " AND i.archived = 0" };
+        let conn = self.read();
         let mut stmt = conn.prepare(&format!(
             "SELECT {cols} FROM items_fts f JOIN items i ON i.rid = f.rowid
-             WHERE items_fts MATCH ?1 AND i.archived = 0
+             WHERE items_fts MATCH ?1{archived}
              ORDER BY bm25(items_fts, 5.0, 1.0) LIMIT 200",
-            cols = ITEM_COLS
-                .split(", ")
-                .map(|c| format!("i.{c}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            cols = item_cols("i.", options.body_chars)
         ))?;
-        let rows = stmt.query_map([fts], row_to_item)?;
+        let rows = stmt.query_map([fts], |r| row_to_item_cut(r, options.body_chars))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Structural summary of the data for AI agents, with note text redacted.
     pub fn inspect_shape(&self, share_enum_values: bool) -> DbResult<Value> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut stmt = conn.prepare(
             "SELECT kind, meta, length(title), length(body), pinned, archived FROM items
              ORDER BY updated_at DESC",
@@ -744,6 +880,90 @@ mod tests {
             body: Some(body.into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_list_can_ask_for_the_start_of_each_text_and_is_told_which_were_cut() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert(note("long", &"word ".repeat(1000))).unwrap();
+        db.upsert(note("exact", "12345")).unwrap();
+        db.upsert(note("short", "abc")).unwrap();
+        db.upsert(note("accents", "éééééééééé")).unwrap();
+        let by_title = |cut| {
+            let filter = ListFilter { body_chars: cut, ..Default::default() };
+            let mut items = db.list(&filter).unwrap();
+            items.sort_by(|a, b| a.title.cmp(&b.title));
+            items
+        };
+
+        let whole = by_title(None);
+        assert!(whole.iter().all(|i| !i.body_truncated));
+        assert_eq!(whole.iter().find(|i| i.title == "long").unwrap().body.len(), 5000);
+
+        let cut = by_title(Some(5));
+        let get = |title: &str| cut.iter().find(|i| i.title == title).unwrap().clone();
+        assert_eq!((get("long").body.as_str(), get("long").body_truncated), ("word ", true));
+        assert_eq!((get("exact").body.as_str(), get("exact").body_truncated), ("12345", false), "a text that just fits is not cut");
+        assert_eq!((get("short").body.as_str(), get("short").body_truncated), ("abc", false));
+        // Characters, not bytes: never in the middle of one.
+        assert_eq!((get("accents").body.as_str(), get("accents").body_truncated), ("ééééé", true));
+
+        let none = by_title(Some(0));
+        assert!(none.iter().all(|i| i.body.is_empty()));
+        assert_eq!(none.iter().filter(|i| i.body_truncated).count(), 4, "all have text, so all are cut");
+        // Everything but the text is as it was.
+        assert_eq!(none[0].title, whole[0].title);
+        assert_eq!(none[0].meta, whole[0].meta);
+    }
+
+    #[test]
+    fn a_cut_item_is_not_serialised_with_a_flag_unless_cut() {
+        let db = Db::open_in_memory().unwrap();
+        let saved = db.upsert(note("a", "short")).unwrap();
+        assert!(serde_json::to_value(&saved).unwrap().get("body_truncated").is_none());
+        let cut = db.list(&ListFilter { body_chars: Some(2), ..Default::default() }).unwrap();
+        assert_eq!(serde_json::to_value(&cut[0]).unwrap()["body_truncated"], true);
+    }
+
+    #[test]
+    fn a_cut_text_cannot_be_saved_over_the_whole_one() {
+        let db = Db::open_in_memory().unwrap();
+        let whole = "line\n".repeat(500);
+        let saved = db.upsert(note("long", &whole)).unwrap();
+        let cut = db.list(&ListFilter { body_chars: Some(10), ..Default::default() }).unwrap().remove(0);
+        assert!(cut.body_truncated);
+
+        // What a page does to "pass a whole item back": sent as JSON, flag and all.
+        let back: ItemUpsertInput = serde_json::from_value(serde_json::to_value(&cut).unwrap()).unwrap();
+        let err = db.upsert(back).unwrap_err().to_string();
+        assert!(err.contains("body_chars") && err.contains("notesApi.get"), "{err}");
+        assert_eq!(db.get(&saved.id).unwrap().unwrap().body, whole, "the stored text is as it was");
+
+        // Without the text, the other fields can still be changed.
+        let mut without = serde_json::to_value(&cut).unwrap();
+        without.as_object_mut().unwrap().remove("body");
+        let pinned: ItemUpsertInput = serde_json::from_value(without).unwrap();
+        db.upsert(ItemUpsertInput { pinned: Some(true), ..pinned }).unwrap();
+        let after = db.get(&saved.id).unwrap().unwrap();
+        assert!(after.pinned);
+        assert_eq!(after.body, whole);
+    }
+
+    #[test]
+    fn a_search_can_include_archived_notes_and_cut_the_text() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert(note("fence", &format!("paint the fence {}", "x".repeat(300)))).unwrap();
+        let old = db.upsert(note("old fence", "rotten")).unwrap();
+        db.upsert(ItemUpsertInput { id: Some(old.id.clone()), archived: Some(true), ..Default::default() }).unwrap();
+
+        assert_eq!(db.search("fence").unwrap().len(), 1, "archived notes are left out unless asked for");
+        let options = SearchOptions { include_archived: true, body_chars: Some(20) };
+        let found = db.search_with("fence", &options).unwrap();
+        assert_eq!(found.len(), 2);
+        let live = found.iter().find(|i| i.title == "fence").unwrap();
+        assert_eq!(live.body, "paint the fence xxxx");
+        assert!(live.body_truncated);
+        assert!(!found.iter().find(|i| i.id == old.id).unwrap().body_truncated);
     }
 
     /// What the search index holds, as bytes: it changes whenever anything is (re)indexed.
@@ -966,6 +1186,89 @@ mod tests {
 
         assert_eq!(exported, 1);
         assert_eq!(Db::open(&copy).unwrap().count().unwrap(), 1, "the copy has the note");
+    }
+
+    #[test]
+    fn reading_the_notes_does_not_wait_for_the_writing_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Db::open(&dir.path().join("n.db")).unwrap());
+        let saved = db.upsert(note("kept", "some text about gardens")).unwrap();
+
+        // A long write (an import, the first save after a restore) has the notes connection.
+        let busy = db.conn();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = db.clone();
+        let id = saved.id.clone();
+        std::thread::spawn(move || {
+            let read = || -> DbResult<_> {
+                let listed = worker.list(&ListFilter::default())?.len();
+                let got = worker.get(&id)?.is_some();
+                let found = worker.search("garden")?.len();
+                let counted = worker.count()?;
+                worker.inspect_shape(false)?;
+                let brief = worker.list_notes(&NoteFilter::default(), NoteSort::Updated, true, 10, 0)?.total_matching;
+                let hits = worker.search_notes("gardens", &NoteFilter::default(), 5)?.hits.len();
+                let slice = worker.read_note(&id, 0, 100)?.is_some();
+                let reminders = worker.unsent_reminders()?.len();
+                Ok((listed, got, found, counted, brief, hits, slice, reminders))
+            };
+            let _ = tx.send(read().map_err(|e| e.to_string()));
+        });
+        let read = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a read waited for the notes connection")
+            .expect("a read failed");
+        drop(busy);
+        assert_eq!(read, (1, true, 1, 1, 1, 1, true, 0));
+    }
+
+    #[test]
+    fn a_read_after_a_write_has_finished_sees_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("n.db")).unwrap();
+        for round in 0..30 {
+            let saved = db.upsert(note(&format!("note {round}"), "first text")).unwrap();
+            assert_eq!(db.list(&ListFilter::default()).unwrap().len(), round + 1);
+            assert_eq!(db.get(&saved.id).unwrap().unwrap().body, "first text");
+            db.upsert(ItemUpsertInput { id: Some(saved.id.clone()), body: Some("second text".into()), ..Default::default() })
+                .unwrap();
+            assert_eq!(db.get(&saved.id).unwrap().unwrap().body, "second text", "round {round}");
+            assert_eq!(db.search("second").unwrap().len(), round + 1);
+            assert_eq!(db.search("first").unwrap().len(), 0, "the old text is not found any more");
+        }
+        let one = db.list(&ListFilter::default()).unwrap().remove(0);
+        db.delete(&one.id).unwrap();
+        assert!(db.get(&one.id).unwrap().is_none(), "a deleted note is gone at once");
+        assert_eq!(db.count().unwrap(), 29);
+    }
+
+    #[test]
+    fn read_connections_are_reused_and_not_hoarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("n.db")).unwrap();
+        db.upsert(note("a", "b")).unwrap();
+        let idle = |db: &Db| db.readers.lock().unwrap().len();
+        assert_eq!(idle(&db), 0, "none is opened before it is needed");
+        db.get("x").unwrap();
+        db.list(&ListFilter::default()).unwrap();
+        assert_eq!(idle(&db), 1, "the same connection serves one read after another");
+
+        // Many reads at once: each has a connection, and only a few are kept afterwards.
+        let lent: Vec<_> = (0..KEPT_READERS + 3).map(|_| db.read()).collect();
+        assert!(lent.iter().all(|c| c.query_row("SELECT COUNT(*) FROM items", [], |r| r.get::<_, i64>(0)).unwrap() == 1));
+        drop(lent);
+        assert_eq!(idle(&db), KEPT_READERS);
+        db.forget_readers();
+        assert_eq!(idle(&db), 0);
+        assert_eq!(db.count().unwrap(), 1, "and they are opened again as needed");
+    }
+
+    #[test]
+    fn an_in_memory_database_reads_through_its_only_connection() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert(note("a", "b")).unwrap();
+        assert_eq!(db.list(&ListFilter::default()).unwrap().len(), 1);
+        assert_eq!(db.readers.lock().unwrap().len(), 0);
     }
 
     #[test]

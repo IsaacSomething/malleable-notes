@@ -66,7 +66,7 @@ Libraries
 
 Keeping your notes safe
 
-- Backups: while the app is open it keeps a copy of your notes for each day, in the backups folder inside the data folder, and keeps the newest seven. Restore a Backup, in the File menu, takes your notes back to one of those days, and keeps what you had just before so you can undo it.
+- Backups: while the app is open it keeps a copy of your notes for each day, in the backups folder inside the data folder, and keeps the newest seven. Today's copy is made again every so often while you write, so it is never more than about a quarter of an hour behind. Restore a Backup, in the File menu, takes your notes back to one of those days, and keeps what you had just before so you can undo it.
 - Export Notes, in the File menu, writes every note to a new folder as one Markdown file per note, plus your attached files and a file called items.json with everything in it. Click Export my notes, then Open the folder. Any editor can read them.
 - Import Notes, in the File menu, brings such a folder back in, or turns Markdown and text files from elsewhere into notes. It only adds: the notes you have are not replaced.
 - Open Data Folder, in the File menu, shows where everything is kept: notes.db (your notes), the attachments folder (your files), config.toml (settings), the ui folder (the interface your AI edits) and backups.

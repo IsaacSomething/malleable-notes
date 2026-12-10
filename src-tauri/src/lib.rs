@@ -437,6 +437,7 @@ fn set_up(
     app.manage(state.clone());
     app.manage(Arc::new(usage::DiskCache::default())); // the size readout's kept disk figures
     backup::start(state.clone()); // a daily copy of the notes database
+    snapshot::start_housekeeping(snapshots.clone()); // packs the interface history's files now and then
     reminders::start(state.clone(), app.config().identifier.clone()); // desktop notifications
     let hub = acp::AgentHub::new(handle.clone(), state.clone());
     // When an AI asks for notes it may not read yet, the panel asks the user. (A weak

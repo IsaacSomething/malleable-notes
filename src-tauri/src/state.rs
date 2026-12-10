@@ -20,6 +20,9 @@ use crate::reload::{ReloadBus, Settled};
 use crate::snapshot::{CommitInfo, Snapshots};
 
 pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+/// What one `write_files` call may carry: how many files, and how much text altogether.
+pub const MAX_BATCH_FILES: usize = 20;
+pub const MAX_BATCH_BYTES: usize = 6 * 1024 * 1024;
 const WRITABLE_EXTENSIONS: &[&str] = &[
     "html", "htm", "css", "js", "mjs", "json", "svg", "md", "txt", "webmanifest",
 ];
@@ -408,6 +411,108 @@ impl AppState {
         out.push_str(note);
         out.push_str(&self.nudges_for(&norm).await?);
         Ok(out)
+    }
+
+    /// Write several files as one change: one commit, one reload, one report of what the reloaded page
+    /// logged. Each `write_file` waits for its own reload (150 ms to gather changes, the page loading, and
+    /// 350 ms for late errors), so a feature of five files cost five page loads and the model waited for
+    /// each. Everything is checked before anything is written, and if a write fails part way the files
+    /// written so far are put back, so it is all or nothing.
+    pub async fn write_files(
+        self: &Arc<Self>,
+        files: &[(String, String)],
+        summary: &str,
+        session: &str,
+        sees_notes: bool,
+    ) -> Result<String> {
+        if files.is_empty() {
+            bail!("no files were given");
+        }
+        if files.len() > MAX_BATCH_FILES {
+            bail!("at most {MAX_BATCH_FILES} files can be written in one call; got {}. Write the rest in a second call.", files.len());
+        }
+        let mut writes: Vec<(String, String)> = Vec::with_capacity(files.len());
+        let mut total = 0;
+        for (rel, content) in files {
+            let norm = Self::check_writable(rel, content).map_err(|why| anyhow::anyhow!("{rel}: {why}"))?;
+            if writes.iter().any(|(done, _)| done.eq_ignore_ascii_case(&norm)) {
+                bail!("{norm} is in the list twice");
+            }
+            total += content.len();
+            writes.push((norm, content.clone()));
+        }
+        if total > MAX_BATCH_BYTES {
+            bail!("the files add up to more than {} MB; write them in several calls", MAX_BATCH_BYTES / (1024 * 1024));
+        }
+        let after = Instant::now();
+        let (summary, session) = (summary.to_string(), session.to_string());
+        let names: Vec<String> = writes.iter().map(|(norm, _)| norm.clone()).collect();
+        let commit = self
+            .blocking(move |state| {
+                let mut paths = Vec::with_capacity(writes.len());
+                for (norm, _) in &writes {
+                    state.check_not_library(norm)?;
+                    paths.push(jail::resolve(state.ui_dir(), norm)?);
+                }
+                let commit = state.snapshots.with_lock(|s| {
+                    // What each file held, to put back if a later one can't be written.
+                    let mut before: Vec<(&std::path::PathBuf, Option<Vec<u8>>)> = Vec::new();
+                    let written = (|| -> Result<()> {
+                        for (path, (_, content)) in paths.iter().zip(&writes) {
+                            let held = std::fs::read(path).ok();
+                            if let Some(parent) = path.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            std::fs::write(path, content)?;
+                            before.push((path, held));
+                        }
+                        Ok(())
+                    })();
+                    if let Err(e) = written {
+                        for (path, held) in before.into_iter().rev() {
+                            let _ = match held {
+                                Some(bytes) => std::fs::write(path, bytes),
+                                None => std::fs::remove_file(path),
+                            };
+                        }
+                        return Err(e);
+                    }
+                    s.commit_agent_locked(&summary, &session)
+                })?;
+                if commit.is_some() {
+                    state.changed();
+                }
+                Ok(commit)
+            })
+            .await?;
+        let list = names.join(", ");
+        let Some(oid) = commit else {
+            return Ok(format!("No changes: all {} files already had this content ({list}).", names.len()));
+        };
+        let (settled, note) = self.settle(after, sees_notes).await?;
+        let mut out = describe(&format!("Wrote {} files ({list})", names.len()), &oid.to_string(), &settled);
+        out.push_str(note);
+        out.push_str(&self.nudges_for_all(&names).await?);
+        Ok(out)
+    }
+
+    /// [`nudges_for`](Self::nudges_for) for several files at once, a piece of advice only once however many
+    /// of the files it applies to.
+    async fn nudges_for_all(self: &Arc<Self>, norms: &[String]) -> Result<String> {
+        let norms = norms.to_vec();
+        self.blocking(move |state| {
+            let attached = nudges::Attached::of(&state.ai);
+            let mut all: Vec<String> = Vec::new();
+            for norm in &norms {
+                for nudge in nudges::check_with(state.ui_dir(), norm, &attached) {
+                    if !all.contains(&nudge) {
+                        all.push(nudge);
+                    }
+                }
+            }
+            Ok(nudges::render(&all))
+        })
+        .await
     }
 
     /// What the guidelines have to say about a file that was just changed (see `nudges`). It is told

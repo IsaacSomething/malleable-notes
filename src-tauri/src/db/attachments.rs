@@ -130,7 +130,7 @@ impl Db {
     }
 
     pub fn attachment(&self, id: &str) -> DbResult<Option<Attachment>> {
-        let conn = self.conn();
+        let conn = self.read();
         Ok(conn
             .query_row(&format!("SELECT {COLS} FROM attachments WHERE id = ?1"), [id], row_to_attachment)
             .optional()?)
@@ -138,7 +138,7 @@ impl Db {
 
     /// The files added to one note, oldest first.
     pub fn attachments_of(&self, item_id: &str) -> DbResult<Vec<Attachment>> {
-        select(&self.conn(), "WHERE item_id = ?1 ORDER BY id", [item_id])
+        select(&self.read(), "WHERE item_id = ?1 ORDER BY id", [item_id])
     }
 
     /// The files an export of the notes takes: those added to a note, or mentioned in one.

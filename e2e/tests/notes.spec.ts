@@ -79,6 +79,69 @@ test.describe('Notes', () => {
     await expect(ui.getByRole('button', { name: 'Archive' })).toHaveCount(0);
   });
 
+  test('a long note is listed by its start, opens whole, and is saved whole', async ({ app, ui }) => {
+    const tail = 'the very last words';
+    const long = `First line of a long note. ${'filler '.repeat(900)}${tail}`;
+    await seed(app, ui, [['Long one', long]]);
+
+    // The page holds only the start of the text, not all 6,000 characters of it.
+    const held = await ui.evaluate(() => {
+      const note = (window as any).Alpine.$data(document.querySelector('.notes')).notes[0];
+      return { length: note.body.length, truncated: note.body_truncated };
+    });
+    expect(held.truncated).toBe(true);
+    expect(held.length).toBe(400);
+    await expect(ui.locator('.row-snippet')).toContainText('First line of a long note.');
+
+    // Opened, it is read whole.
+    await ui.locator('.note-row', { hasText: 'Long one' }).click();
+    await expect(ui.locator('.body-input')).toHaveJSProperty('value', long);
+
+    // A change to the title saves the whole text back, not the start of it.
+    await ui.locator('.title-input').fill('Long one, renamed');
+    await expect(ui.locator('.save-state')).toHaveText('Saved');
+    const stored = await ui.evaluate(async () => {
+      const [item] = await (window as any).notesApi.list();
+      return { title: item.title, body: item.body };
+    });
+    expect(stored).toEqual({ title: 'Long one, renamed', body: long });
+  });
+
+  test('search finds a note by words far into its text, an archived one too', async ({ app, ui }) => {
+    await ui.evaluate(() =>
+      (window as any).notesApi.upsert({ kind: 'note', title: 'Archived long', body: `${'padding '.repeat(300)}needleword`, archived: true }),
+    );
+    await seed(app, ui, [['Live long', `${'padding '.repeat(300)}needleword too`]]);
+    await ui.getByPlaceholder('Search').fill('needleword');
+    await expect(ui.locator('.note-row .row-title')).toHaveCount(2);
+    await ui.locator('.note-row', { hasText: 'Archived long' }).click();
+    await expect(ui.locator('.body-input')).toContainText('needleword');
+  });
+
+  test('the data API can cut texts, and a cut item is not accepted back', async ({ ui }) => {
+    const result = await ui.evaluate(async () => {
+      const api = (window as any).notesApi;
+      const saved = await api.upsert({ kind: 'note', title: 'api', body: '0123456789'.repeat(10) });
+      const cut = (await api.list({ body_chars: 12 }))[0];
+      let refusal = '';
+      try {
+        await api.upsert(cut);
+      } catch (err: any) {
+        refusal = String(err?.message || err);
+      }
+      const whole = await api.get(saved.id);
+      const found = await api.search('api', { body_chars: 3 });
+      return { cutLength: cut.body.length, flagged: cut.body_truncated, refusal, kept: whole.body.length, whole: whole.body_truncated, found: found[0].body, foundCut: found[0].body_truncated };
+    });
+    expect(result.cutLength).toBe(12);
+    expect(result.flagged).toBe(true);
+    expect(result.refusal).toContain('notesApi.get');
+    expect(result.kept).toBe(100);
+    expect(result.whole).toBeUndefined();
+    expect(result.found).toBe('012');
+    expect(result.foundCut).toBe(true);
+  });
+
   test('deleting asks for a second click', async ({ app, ui }) => {
     await seed(app, ui, [['Temporary', 'delete me']]);
     await ui.locator('.note-row', { hasText: 'Temporary' }).click();

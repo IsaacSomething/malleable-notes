@@ -321,7 +321,7 @@ impl Db {
         let Some(all) = fts_query(query) else {
             return Err(DbError::Invalid("the search text has no words in it".into()));
         };
-        let conn = self.conn();
+        let conn = self.read();
         let mut matched = "all words";
         let mut hits = run_search(&conn, &all, &extra, &extra_args, limit + 1)?;
         if hits.is_empty() {
@@ -351,7 +351,7 @@ impl Db {
             NoteSort::Title => "i.title COLLATE NOCASE",
         };
         let direction = if descending { "DESC" } else { "ASC" };
-        let conn = self.conn();
+        let conn = self.read();
         let total: i64 = conn.query_row(
             &format!("SELECT COUNT(*) FROM items i WHERE 1=1{extra}"),
             params_from_iter(extra_args.iter()),
@@ -387,7 +387,7 @@ impl Db {
     /// no such note.
     pub fn read_note(&self, id: &str, offset: usize, max_chars: usize) -> DbResult<Option<NoteSlice>> {
         let max_chars = max_chars.clamp(1, MAX_READ_CHARS);
-        let conn = self.conn();
+        let conn = self.read();
         let found = conn
             .query_row(
                 "SELECT id, title, kind, created_at, updated_at, pinned, archived, meta, length(body), substr(body, ?, ?)

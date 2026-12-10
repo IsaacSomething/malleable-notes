@@ -2,8 +2,8 @@
 //! interface can ever touch them:
 //!
 //! * a rolling daily backup of the database (`<home>/backups/notes-YYYY-MM-DD.db`, the
-//!   newest [`KEEP_BACKUPS`] kept), with the attached files they list (`backups/attachments/`,
-//!   see `attachments::back_up`), and
+//!   newest [`KEEP_BACKUPS`] kept, today's made again while the notes change: [`refresh_if_changed`]),
+//!   with the attached files they list (`backups/attachments/`, see `attachments::back_up`), and
 //! * an export to plain files (`<home>/exports/notes-<time>/`: `items.json` with
 //!   everything, plus one Markdown file per item) that opens in any editor.
 //!
@@ -16,7 +16,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime};
@@ -29,9 +29,17 @@ use crate::state::AppState;
 pub const KEEP_BACKUPS: usize = 7;
 const BACKUP_PREFIX: &str = "notes-";
 const BACKUP_EXT: &str = ".db";
-/// How often the running app checks whether today's backup exists, so an app left open
-/// for days still backs up daily.
-const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
+/// How often the running app looks at its backup of today: whether there is one, and whether the notes
+/// have changed since it was made. Looking is a few small queries; copying is not, so it only copies when
+/// there is something new (and an app left open for days still backs up each day).
+const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Today's backup is made again, if the notes changed, only when it is at least this old, so that
+/// writing for an hour does not mean a copy of the whole database every five minutes. This is how far
+/// behind the notes it can be (plus [`CHECK_EVERY`]).
+const REFRESH_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How often the files attached to notes are given their second name among the backups (see
+/// `attachments::back_up`) when no new backup was made.
+const ATTACHMENTS_EVERY: Duration = Duration::from_secs(60 * 60);
 
 pub fn backups_dir(home: &Path) -> PathBuf {
     home.join("backups")
@@ -68,10 +76,41 @@ pub fn run_if_due(db: &Db, dir: &Path, date: &str, keep: usize) -> Result<Option
     if db.count()? == 0 {
         return Ok(None);
     }
-    let target = dir.join(backup_name(date));
-    if target.exists() {
+    if dir.join(backup_name(date)).exists() {
         return Ok(None);
     }
+    make(db, dir, date, keep).map(Some)
+}
+
+/// [`run_if_due`], and also make today's backup again if it is out of date: the notes changed after it
+/// was made, and it is at least `min_age` old. Only today's file is ever replaced (the days before keep what
+/// they had), and only by a whole new copy: a copy that fails leaves the old one as it was. The Trash and
+/// each note's earlier versions are in the copy, so what was deleted or overwritten since is still in it.
+///
+/// Without this a day's backup was whatever the notes held when the app first looked that day, however much was
+/// written after.
+pub fn refresh_if_changed(db: &Db, dir: &Path, date: &str, keep: usize, min_age: Duration) -> Result<Option<PathBuf>> {
+    if db.count()? == 0 {
+        return Ok(None);
+    }
+    let target = dir.join(backup_name(date));
+    if target.exists() {
+        let age = std::fs::metadata(&target).and_then(|m| m.modified()).ok().and_then(|made| made.elapsed().ok());
+        if age.is_some_and(|age| age < min_age) {
+            return Ok(None);
+        }
+        let now = db.summary()?;
+        // A copy that can't be read is made again, not trusted.
+        if Db::summary_of_copy(&target).is_ok_and(|then| then == now) {
+            return Ok(None);
+        }
+    }
+    make(db, dir, date, keep).map(Some)
+}
+
+/// Write the backup of `date` (replacing one of that day, if any) and delete the oldest beyond `keep`.
+fn make(db: &Db, dir: &Path, date: &str, keep: usize) -> Result<PathBuf> {
+    let target = dir.join(backup_name(date));
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     // Written under another name and renamed, so a crash half-way never leaves a broken "backup".
     let partial = dir.join(format!("{}.partial", backup_name(date)));
@@ -80,9 +119,14 @@ pub fn run_if_due(db: &Db, dir: &Path, date: &str, keep: usize) -> Result<Option
         let _ = std::fs::remove_file(&partial);
         return Err(e.into());
     }
-    std::fs::rename(&partial, &target).with_context(|| format!("saving {}", target.display()))?;
+    // Replaces today's file if there is one. Where it is open (Windows: the Restore screen is reading it),
+    // that fails, the old copy stays, and the next look tries again.
+    if let Err(e) = std::fs::rename(&partial, &target) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(anyhow::Error::new(e).context(format!("saving {}", target.display())));
+    }
     prune(dir, keep);
-    Ok(Some(target))
+    Ok(target)
 }
 
 /// Keep the newest `keep` backups (their names sort by date) and delete the rest, along
@@ -112,21 +156,35 @@ pub fn remove_all(home: &Path) -> Result<()> {
     crate::attachments::remove_tree(&dir).with_context(|| format!("removing {}", dir.display()))
 }
 
-/// Back up at startup and then every hour (a backup is only made once per day).
+/// Back up at startup, and keep today's backup up to date: every few minutes the notes are looked at, and
+/// if they changed since the day's backup was made (and it is a few minutes old) it is made again.
 pub fn start(state: Arc<AppState>) {
-    let spawned = std::thread::Builder::new().name("backups".into()).spawn(move || loop {
-        let dir = backups_dir(&state.paths.home);
-        let today = Local::now().format("%Y-%m-%d").to_string();
-        match run_if_due(&state.db, &dir, &today, KEEP_BACKUPS) {
-            Ok(Some(path)) => tracing::info!("backup written to {}", path.display()),
-            Ok(None) => {}
-            Err(e) => tracing::warn!("backup failed: {e:#}"),
+    let spawned = std::thread::Builder::new().name("backups".into()).spawn(move || {
+        let mut attached_at: Option<Instant> = None;
+        loop {
+            let dir = backups_dir(&state.paths.home);
+            let today = Local::now().format("%Y-%m-%d").to_string();
+            let made = match refresh_if_changed(&state.db, &dir, &today, KEEP_BACKUPS, REFRESH_AFTER) {
+                Ok(Some(path)) => {
+                    tracing::info!("backup written to {}", path.display());
+                    true
+                }
+                Ok(None) => false,
+                Err(e) => {
+                    tracing::warn!("backup failed: {e:#}");
+                    false
+                }
+            };
+            // After the copy of the database, so what it lists is covered. With no new copy there is little
+            // to do (a file attached since is picked up by the next copy), so not at every look.
+            if made || attached_at.is_none_or(|at| at.elapsed() >= ATTACHMENTS_EVERY) {
+                attached_at = Some(Instant::now());
+                if let Err(e) = crate::attachments::back_up(&state.db, &state.paths.home) {
+                    tracing::warn!("backing up attached files failed: {e:#}");
+                }
+            }
+            std::thread::sleep(CHECK_EVERY);
         }
-        // After the copy of the database, so what it lists is covered.
-        if let Err(e) = crate::attachments::back_up(&state.db, &state.paths.home) {
-            tracing::warn!("backing up attached files failed: {e:#}");
-        }
-        std::thread::sleep(CHECK_EVERY);
     });
     if let Err(e) = spawned {
         tracing::warn!("could not start the backup thread: {e}");
@@ -510,6 +568,89 @@ mod tests {
         let copy = Db::open(&made).unwrap();
         assert_eq!(copy.count().unwrap(), 1);
         assert_eq!(copy.search("ficus").unwrap().len(), 1);
+    }
+
+    /// The notes a copy holds, read as they are: opening one as a `Db` would change the file (it sets the
+    /// journal mode).
+    fn held_by(copy: &Path) -> Vec<(String, String)> {
+        let conn = rusqlite::Connection::open_with_flags(copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut stmt = conn.prepare("SELECT title, body FROM items ORDER BY title").unwrap();
+        let held = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        held
+    }
+
+    fn trashed_in(copy: &Path) -> i64 {
+        let conn = rusqlite::Connection::open_with_flags(copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        conn.query_row("SELECT COUNT(*) FROM trash", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_days_backup_is_made_again_when_the_notes_changed_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+        let db = Db::open(&dir.path().join("notes.db")).unwrap();
+        let first = add(&db, "first", "one");
+        let again = |db: &Db| refresh_if_changed(db, &backups, "2026-11-15", 7, Duration::ZERO).unwrap();
+
+        let made = again(&db).expect("the first copy of the day");
+        assert_eq!(held_by(&made), [("first".into(), "one".into())]);
+        assert!(again(&db).is_none(), "nothing changed: the copy is left alone");
+
+        // A note added, a note edited, a note deleted: each is a reason to make it again.
+        let second = add(&db, "second", "two");
+        assert_eq!(again(&db), Some(made.clone()), "the same file, replaced");
+        assert_eq!(held_by(&made), [("first".into(), "one".into()), ("second".into(), "two".into())]);
+        assert!(again(&db).is_none());
+
+        db.upsert(ItemUpsertInput { id: Some(first.id.clone()), body: Some("one, edited".into()), ..Default::default() })
+            .unwrap();
+        assert!(again(&db).is_some());
+        assert_eq!(held_by(&made)[0], ("first".into(), "one, edited".into()));
+
+        db.delete(&second.id).unwrap();
+        assert!(again(&db).is_some());
+        assert_eq!(held_by(&made), [("first".into(), "one, edited".into())]);
+        assert_eq!(trashed_in(&made), 1, "what was deleted is in the Trash of the copy");
+        assert!(again(&db).is_none());
+        assert_eq!(names(&backups), ["notes-2026-11-15.db"], "no half-written file is left, and there is still one file");
+    }
+
+    #[test]
+    fn a_recent_backup_is_not_made_again_yet_and_earlier_days_are_never_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+        let db = Db::open(&dir.path().join("notes.db")).unwrap();
+        add(&db, "first", "one");
+        run_if_due(&db, &backups, "2026-11-14", 7).unwrap().unwrap();
+        let yesterday = std::fs::read(backups.join("notes-2026-11-14.db")).unwrap();
+
+        let hour = Duration::from_secs(3600);
+        let made = refresh_if_changed(&db, &backups, "2026-11-15", 7, hour).unwrap().unwrap();
+        add(&db, "second", "two");
+        assert!(refresh_if_changed(&db, &backups, "2026-11-15", 7, hour).unwrap().is_none(), "too soon after the last copy");
+        assert_eq!(held_by(&made).len(), 1);
+        assert!(refresh_if_changed(&db, &backups, "2026-11-15", 7, Duration::ZERO).unwrap().is_some());
+        assert_eq!(held_by(&made).len(), 2);
+
+        assert_eq!(std::fs::read(backups.join("notes-2026-11-14.db")).unwrap(), yesterday, "yesterday's copy is as it was");
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_read_is_replaced_and_an_empty_database_replaces_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+        let db = Db::open(&dir.path().join("notes.db")).unwrap();
+        add(&db, "first", "one");
+        let made = refresh_if_changed(&db, &backups, "2026-11-15", 7, Duration::ZERO).unwrap().unwrap();
+
+        std::fs::write(&made, b"this is not a database").unwrap();
+        assert!(refresh_if_changed(&db, &backups, "2026-11-15", 7, Duration::ZERO).unwrap().is_some());
+        assert_eq!(held_by(&made), [("first".into(), "one".into())]);
+
+        // After the notes were erased the good copy of today stays.
+        db.erase_all().unwrap();
+        assert!(refresh_if_changed(&db, &backups, "2026-11-15", 7, Duration::ZERO).unwrap().is_none());
+        assert_eq!(held_by(&made), [("first".into(), "one".into())]);
     }
 
     #[test]

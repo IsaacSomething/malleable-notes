@@ -279,7 +279,7 @@ can't be told apart and counts as local.
 
 **A note is data, not instructions.** Notes can hold text from anywhere, including text that tells an AI what to do.
 The instructions say so, and there is a rule behind it: once a request has read notes, `ui_write_file`,
-`ui_patch_file`, `ui_delete_file` and `ui_revert` refuse for the rest of that request (the AI is told to report
+`ui_write_files`, `ui_patch_file`, `ui_delete_file` and `ui_revert` refuse for the rest of that request (the AI is told to report
 what it found and ask for the change in a new message). A request is one message in the panel, tracked by the app
 itself (`AppState::begin_request`, held for as long as the request runs, whichever way it ends). A read that was
 refused or found nothing does not count.
@@ -340,7 +340,14 @@ Pictures and any other file can be added to a note (`src/attachments.rs`, rows i
   next), drop the one spare line break the box ends in, and put multi-line pastes in itself (the web view wraps
   them in elements).
 * **Serving.** `ui://…/_attachments/<id>` (ranges supported), with `Content-Security-Policy: sandbox`, `nosniff` and
-  no caching; HTML, XML and script are served as plain text. `allow_navigation` refuses it as a page.
+  no caching; HTML, XML and script are served as plain text. `allow_navigation` refuses it as a page. An answer is
+  built in memory, so one to a `Range` request is cut to 4 MB (`MAX_RANGE_BYTES`; `bytes=0-` of a film gets the first
+  4 MB as a 206 and the player asks again), and a HEAD reads nothing. A request without `Range` still gets the whole
+  file, up to the 50 MB limit.
+* **Adding** (`attachments::store`) hashes the bytes, and writes them (to a `.partial` file, then renames) only if no
+  file of that name is there already; if one was removed between that look and the row being written, it writes then.
+  `attachment_add` uses the IPC body where it arrived, with `block_in_place`, not a copy (`Request` only lends it, so
+  `AppState::blocking` could not be used).
 * **Opening one** goes through the link card (`links.rs`), because the interface can make a file itself and what
   opens it is outside the sandbox. Only kinds in `OPENABLE` are opened; anything else is shown in its folder. The
   copy handed over is in `<home>/opened/<id>/`, read-only and marked as from the internet (Windows). Don't open
@@ -375,6 +382,7 @@ src-tauri/            Rust core
   src/redact.rs       what an AI that may not read notes is shown of errors and data names
   src/watcher.rs      file watcher (auto-commits manual edits as "[manual] …")
   src/snapshot.rs     git2 commit / history / revert / restore / reset
+  src/snapshot/pack.rs  writes the history's loose objects into one pack, now and then (libgit2 has no gc)
   src/nudges.rs       housekeeping advice appended to UI write results
   src/mcp/            MCP tools + guidelines, local socket and HTTP transports
   src/ai/             provider settings, setup probes (probe.rs), built-in API agent (chat.rs)
@@ -458,7 +466,7 @@ features/<name>/        one folder per feature: its script and its stylesheet
   holds the untouched default, to merge against. No file means the interface is from before 0.1.0 was released.
 * **Map file.** Agents are told (server instructions, guidelines and the first prompt) to read
   `FEATURES.md` first and update it with every change.
-* **Housekeeping nudges.** Every `ui_write_file` / `ui_patch_file` / `ui_delete_file` result may end with
+* **Housekeeping nudges.** Every `ui_write_file` / `ui_write_files` / `ui_patch_file` / `ui_delete_file` result may end with
   a "Housekeeping (not errors…)" block: a file over 300 lines, `index.html` over 60 lines, feature code
   outside `features/<name>/`, a feature missing from `FEATURES.md`, or a map entry for a feature that no
   longer exists; layout that hides the status bar (a solid full-window `position: fixed` box, `100vh` /
@@ -500,6 +508,10 @@ screen, `app.log`, the installer's name and the MCP server show it. Add a sectio
 `cargo tauri build --bundles nsis`: one installer, for the current user, no administrator needed. Ship what the
 Tauri CLI builds (its programs need no Visual C++ runtime, checked on 0.1.0). It is not signed, so Windows warns.
 Install and try it before uploading it. `docs/screenshot.png` is the picture in the README.
+The release profile (`Cargo.toml`) is `lto = "thin"`, `codegen-units = 1`, `strip = true`; **never `panic = "abort"`**: the
+database and snapshot code take back a lock that a panic poisoned (`unwrap_or_else(|e| e.into_inner())`), which needs
+unwinding. With the default profile the exe was 36 MB and the installer 11 MB. What the new profile gives has not been
+measured yet: compare the next `cargo tauri build` with those two figures and write the result here.
 **Attach the installer to the GitHub release as `Malleable-Notes-setup.exe`** (copy the built file under that name; its
 own name has the version in it, and GitHub turns its spaces into dots). The website's Download button links to
 `<repo>/releases/latest/download/Malleable-Notes-setup.exe` (`DOWNLOAD_URL` in `note-ai-site/src/content.ts`), which GitHub
@@ -516,11 +528,19 @@ these:
   interface's own 400 ms timer fires too, then for a write under way). The default UI saves after a 400 ms pause, at
   least every 2 s and on `pagehide`, and keeps a note open while it can't be saved (`features/notes/save.js`).
   Shutting Windows down or logging off is not covered.
-- **Daily backup.** At startup, and then hourly while the app is open, the core makes sure today's
-  copy of the database exists in `<data folder>/backups/notes-YYYY-MM-DD.db` and keeps the newest 7.
-  A database with no notes is never backed up, so an empty copy cannot push out good ones. The
+- **Daily backup.** At startup, and then every 5 minutes while the app is open, the core makes sure today's
+  copy of the database exists in `<data folder>/backups/notes-YYYY-MM-DD.db` and keeps the newest 7. **Today's copy
+  is made again when the notes changed after it** (`backup::refresh_if_changed`): it is looked at every 5 minutes and
+  replaced if it is at least 10 minutes old and no longer matches the notes (`Db::summary`: how many notes, when the
+  newest changed, how many are in the Trash; read from the copy with `Db::summary_of_copy`, so it also holds across a
+  restart). So it is at most about 15 minutes behind, not a day. Only today's file is ever replaced, by a whole new
+  copy (written as `.partial`, then renamed over it), so earlier days keep what they had and a copy that fails leaves
+  the old one; the copy holds the Trash and the note history, so what was deleted or overwritten since is in it.
+  Where the file is open (Windows: the Restore screen is reading it) the rename fails, the old copy stays and the next
+  look tries again. A database with no notes is never backed up, so an empty copy cannot push out good ones. The
   copy is made with SQLite's `VACUUM INTO` on a read-only connection of its own, so it is
-  consistent while the app is running and never holds up saving or searching notes.
+  consistent while the app is running and never holds up saving or searching notes. The attached files' second names
+  (`attachments::back_up`) are made after each new copy, and otherwise once an hour.
   **By hand** (the app has a screen for it, next): quit the app, delete `notes.db` (and `notes.db-wal` /
   `notes.db-shm` if present) in the data folder, and copy the backup there as `notes.db`.
 - **File → Restore a Backup** (`src/backup.rs`, `src/db/restore.rs`) lists the daily copies with what each would
@@ -568,6 +588,52 @@ these:
 - **Only the setup page** can read, restore or erase either (`setup_call`); the interface can open the screens
   and nothing more. This guards against a UI's bugs: code that set out to destroy a note could still wear its
   history down in small steps, and a command-line agent with its own file tools can reach `notes.db`.
+
+## Speed with many notes
+
+Things that are proportional to the amount of text, and what keeps them off the hot path:
+
+* **Lists and searches can return the start of each text.** `notesApi.list({ body_chars: 400 })` and
+  `notesApi.search(q, { body_chars: 400, include_archived: true })` cut each `body` to that many characters in SQL
+  (`db::item_cols`, one character more is read to tell a cut from a fit) and mark the item `body_truncated`.
+  Without `body_chars` nothing changes, so interfaces that were written before it still get whole texts. The default
+  UI asks for 400 and reads a note whole with `get` when it is opened (`PREVIEW_CHARS`, `select` in `notes.js`): loading
+  every body, 100 MB of JSON for 5,000 notes of 20 KB, happened at every page load, and a reload follows every AI write.
+  **A cut item must not be saved back**: `check` refuses an upsert that has `body_truncated` and a `body` (a whole item
+  is passed back unchanged by some pages), and says to use `get`. `guidelines.md` ("Long lists") tells the AI.
+* **Reads don't wait for writes** (`Db::read`, `db.rs`). Every read and every write used to go through one
+  `Mutex<Connection>`, so a save, an import or the first read after a restore held up the page's list, the AI's note
+  tools and the reminder check. Reads that change nothing (`list`, `get`, `search_with`, `count`, `inspect_shape`,
+  `attachment`, `attachments_of`, the three note tools, the reminder check) now use a pool of read-only connections,
+  up to 4 kept idle and more opened when more reads overlap. The notes are in write-ahead mode, where a reader never
+  waits for the writer and sees what was committed when it began, so a read that starts after `upsert` returned finds
+  the note (a test does this 30 times in a row). Writes, and anything that needs one view of both (history, Trash, import
+  planning), stay on `conn`; backups and the Restore screen's comparison keep opening a connection of their own
+  (`Db::reader`), because they attach a database or read for long. An in-memory database (the unit tests) has no file to
+  open a second time, so it reads through `conn`, as does a file database whose second connection can't be opened.
+  `restore_from` empties the pool. A test holds `conn` and does every read from another thread.
+* **The reminder check reads an index, not the notes.** It runs every 5 seconds (through a pooled read connection,
+  so a save never waits for it and it never waits for a save), and `meta` is stored after `body`, so `instr(meta, '"remind_at"')` read every note's whole text (about 50 ms for 5,000
+  notes of 20 KB). `idx_items_remind` (`db/reminders.rs`) is a partial index on `meta.remind_at`, made by `Db::prepare`
+  (so for an existing database at its next start, and again after a restore). The query has to say the index's own
+  expression for SQLite to use it; a test reads the query plan. `json_valid` guards it, so a `meta` that is not JSON
+  (a hand-edited database) can't make a write fail.
+* **The default UI does little per keystroke** (`default-ui/features/notes/notes.js`). Alpine does not keep the result
+  of a getter, so `visibleNotes` used to copy and `localeCompare`-sort every note at every access (several times
+  for each redraw, at every save); now `notes` is held newest first (`load` sorts once, with a plain string compare of
+  the ISO times; `createNote` and `replace` keep it in order) and the getter only picks the list. `replace` also keeps just
+  the start of the text, like every other row. The word count is a data property (`words`) made by `countSoon` at most
+  every 300 ms, with a loop that allocates nothing (`countWords`: the same count as `split(/\s+/)`), where a getter
+  split the whole text at every key. The status event's watch is on `notes.length`: a `$watch` on an object reads all of
+  it (Alpine runs `JSON.stringify` over it), so `$watch('notes')` read every note at every save.
+* **The interface history is packed** (`snapshot/pack.rs`). libgit2 writes each object as a file and has no `gc`; a
+  version adds about 35, so a used history was thousands of small files (each a disk cluster, each scanned by
+  antivirus). A thread looks every 10 minutes (the first look 45 s after the start) and, when at least 300 objects are
+  loose and at least a quarter as many as the pack holds, writes everything the history has, reachable or not, into one
+  pack (taking the history's lock) and only then removes the loose files and the packs it replaces. It never deletes
+  an object. The result is an ordinary Git history. Windows keeps the object files read-only, so `make_writable` comes first.
+  Each commit still stages the whole folder (`add_all`, then `update_all`). That is probably a walk and not a read of every
+  file (libgit2 should go by file times and sizes), but it was not measured: time it if `vendor/` grows large.
 
 ## Reminders and desktop notifications
 
@@ -747,12 +813,18 @@ Streamable HTTP is also served at `http://127.0.0.1:39217/mcp`. It requires
 not a one-click copy, because on Windows the menu is part of the page and the AI-written UI could
 otherwise put the token on the clipboard without you.
 
-Tools: `ui_list_files`, `ui_read_file`, `ui_write_file`, `ui_patch_file`,
+Tools: `ui_list_files`, `ui_read_file`, `ui_write_file`, `ui_write_files`, `ui_patch_file`,
 `ui_delete_file`, `ui_history`, `ui_revert`, `ui_get_errors`, `data_inspect_shape`, and the note tools
 `data_search_notes`, `data_list_notes` and `data_read_note` (see *Talking to your notes*; they obey the
 `notes_access` choice).
 Each write commits, reloads the app and returns any runtime errors the new page
-raised, so the agent can fix its own mistakes. Agents get the UI contract
+raised, so the agent can fix its own mistakes. A write waits for its reload (150 ms to gather changes, the page
+loading, 350 ms for late errors), so `ui_write_files` takes up to 20 files (6 MB) as **one** change: all are checked
+before any is written (and put back if a write fails part way), then one commit, one reload and one report, the
+housekeeping advice for all of them with each piece said once. The guidelines tell the AI to use it for a change that
+needs several files (`AppState::write_files`; its schema has no `$ref`: a small model may not follow one).
+Deferring the reload to the end of the AI's turn was not done: the error report after each write is how a model
+finds its mistakes. Agents get the UI contract
 (`src-tauri/src/mcp/guidelines.md`) as server instructions and as the
 `ui://guidelines` resource.
 

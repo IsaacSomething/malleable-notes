@@ -29,11 +29,15 @@ This file is the map of the app's interface. **Read it first; update it with eve
   that component: attaching files), `format.js` (`noteFormat()`, also part of it: the list's text), `save.js`
   (`noteSaving()`, also part of it: saving the open note), `notes.css`.
 - Slot: `content`.
-- What it does: note list (every note is loaded; rows are drawn as you scroll) with search and delete; a plain-text title and body editor with autosave.
+- What it does: note list (every note is loaded, but only the first 400 characters of its text, `PREVIEW_CHARS` in `notes.js`, so the page stays quick with thousands of long notes; a note is read whole with `notesApi.get` when opened; rows are drawn as you scroll) with search (the app's, which also finds archived notes: `include_archived`) and delete; a plain-text title and body editor with autosave.
   A note that can't be saved stays open until it can be: call `keepSaved()` before leaving one. Typing is saved
   after a short pause, at least every 2 seconds, and on `pagehide` (the app sends one before it closes).
   Delete moves the note to the app's Trash; History opens the app's screen of its earlier versions
   (`notesApi.showHistory(id)`).
+  Keeping it quick: `notes` is held newest first (`load`, `createNote` and `replace` keep it so) and never sorted
+  again, because a getter runs at every access; a save goes through `replace(saved)`. The word count is made a few
+  times a second while typing (`countSoon`), not at every key, and the status event is fed by watching
+  `notes.length`, not `notes` (a watch on an object reads all of it at every change).
   Files are attached by pasting or by dropping them on the editor (`notesApi.attach`), with no button for it;
   each adds a line to the body. Pictures show in the text where that line is (double-click asks to open one);
   other files stay as their line, and are listed under the text to open.

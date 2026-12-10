@@ -6,3 +6,12 @@ resolver = "2"
 # Keep incremental dev builds reasonably fast; optimize heavy deps.
 [profile.dev.package."*"]
 opt-level = 1
+
+[profile.release]
+# Smaller and faster program, at the price of a longer release build. Not measured yet: compare
+# `target/release/malleable-notes.exe` (36 MB before this) after the next `cargo tauri build`.
+lto = "thin"
+codegen-units = 1
+strip = true
+# Never `panic = "abort"`: the database and snapshot code recover a lock that a panic poisoned
+# (`unwrap_or_else(|e| e.into_inner())`), which needs unwinding.
