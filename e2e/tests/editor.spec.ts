@@ -121,6 +121,41 @@ test.describe('The note text box', () => {
     await expect(box(ui).locator('img')).toHaveCount(1);
   });
 
+  test('a picture pasted halfway down a long note leaves the page where it was', async ({ app, ui }) => {
+    const lines = Array.from({ length: 300 }, (_, i) => `line ${i + 1} of a long note`);
+    await seed(app, ui, [['Long.', lines.join('\n')]]);
+    await open(ui, 'Long.');
+    await reads(ui, lines.join('\n'));
+    const scroll = () => host(ui).evaluate((el) => el.scrollTop);
+    // Put the cursor on a line in the middle and scroll it to the top of the box.
+    const at = lines.slice(0, 150).join('\n').length;
+    await box(ui).focus();
+    await host(ui).evaluate((el: any, at) => {
+      el.setSelectionRange(at, at);
+      el.scrollTop = 150 * 28 - 100;
+    }, at);
+    const before = await scroll();
+    expect(before).toBeGreaterThan(3000);
+
+    await ui.evaluate(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 120;
+      canvas.height = 80;
+      canvas.getContext('2d')!.fillRect(0, 0, 120, 80);
+      const blob = await new Promise<Blob>((done) => canvas.toBlob((b) => done(b!), 'image/png'));
+      const data = new DataTransfer();
+      data.items.add(new File([blob], 'shot.png', { type: 'image/png' }));
+      document
+        .querySelector('.body-input > div')!
+        .dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await expect(box(ui).locator('img')).toHaveCount(1);
+    await expect.poll(() => text(ui)).toMatch(/\n!\[shot\]\(attachment:[0-9a-f]{32}\)\n/);
+    // The page may move to show the picture, never back to the top.
+    await expect.poll(scroll).toBeGreaterThan(before - 50);
+    await expect.poll(scroll).toBeLessThan(before + 600);
+  });
+
   test('undo never brings one note into another', async ({ app, ui }) => {
     await seed(app, ui, [['first.', 'same text'], ['second.', 'same text'], ['third.', 'other']]);
     await open(ui, 'first.');

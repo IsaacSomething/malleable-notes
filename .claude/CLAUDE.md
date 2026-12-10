@@ -335,10 +335,13 @@ Pictures and any other file can be added to a note (`src/attachments.rs`, rows i
   `[name](attachment:<id>)`; the default UI inserts those on paste and drop (it has no button for it).
 * **Pictures in the editor** (`default-ui/core/note-text.js`): the default editor is a
   `contenteditable="plaintext-only"` box that draws each picture reference as the picture, not a `<textarea>`.
-  The note's text is unchanged. Three things it has to do, each found by trying (`e2e/tests/editor.spec.ts`):
+  The note's text is unchanged. Four things it has to do, each found by trying (`e2e/tests/editor.spec.ts`):
   make a **new** editable element on every redraw (undo in a reused one pasted one note's deleted text into the
-  next), drop the one spare line break the box ends in, and put multi-line pastes in itself (the web view wraps
-  them in elements).
+  next), drop the one spare line break the box ends in, put multi-line pastes in itself (the web view wraps
+  them in elements), and **put the scroll position back** when the same note is drawn again (a new element starts
+  at the top, so pasting a picture halfway down a long note threw the page to the top; `draw(text, keepScroll)`).
+  After a picture is attached `insertLine` (`attach.js`) scrolls it into view if it landed below the visible part.
+  The scrollbar thumb has a minimum length (`core/base.css`), or a very long note shrinks it to a sliver.
 * **Serving.** `ui://…/_attachments/<id>` (ranges supported), with `Content-Security-Policy: sandbox`, `nosniff` and
   no caching; HTML, XML and script are served as plain text. `allow_navigation` refuses it as a page. An answer is
   built in memory, so one to a `Range` request is cut to 4 MB (`MAX_RANGE_BYTES`; `bytes=0-` of a film gets the first

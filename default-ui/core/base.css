@@ -26,6 +26,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   background-clip: content-box;
   border: 3px solid transparent;
   border-radius: 6px;
+  /* Without a floor the thumb of a long note shrinks to a sliver that is hard to grab. */
+  min-height: 48px;
+  min-width: 48px;
 }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); background-clip: content-box; }
 
@@ -103,8 +106,9 @@ kbd {
 }
 
 /* core/note-text.js: a text box with pictures in it. */
-.note-text { position: relative; overflow-y: auto; cursor: text; }
-.note-text > div { min-height: 100%; outline: 0; white-space: pre-wrap; overflow-wrap: break-word; }
+/* The text cursor belongs to the editable part only: on the box itself it would also show over its scrollbar. */
+.note-text { position: relative; overflow-y: auto; cursor: default; }
+.note-text > div { min-height: 100%; outline: 0; white-space: pre-wrap; overflow-wrap: break-word; cursor: text; }
 .note-text img { max-width: 100%; max-height: 420px; vertical-align: bottom; border-radius: var(--radius-sm); }
 .note-text.empty::before {
   content: attr(data-placeholder);

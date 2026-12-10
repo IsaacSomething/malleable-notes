@@ -82,6 +82,12 @@ function noteAttachments() {
       this.countSoon();
       await this.$nextTick();
       box?.setSelectionRange(at + added.length, at + added.length);
+      // Show the picture if it landed below the visible part. It has no height until it has loaded.
+      const picture = [...(box?.querySelectorAll('img') || [])].reverse().find((img) => img.dataset.ref === line);
+      if (picture) {
+        await picture.decode().catch(() => {});
+        picture.scrollIntoView({ block: 'nearest' });
+      }
     },
   };
 }

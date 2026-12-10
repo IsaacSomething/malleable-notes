@@ -53,9 +53,11 @@
     const read = () => textOf(box).replace(/\n$/, ''); // the box ends in one spare line break
 
     // Always a new element: undo in a reused one brings back what it held before, even the text
-    // of another note.
-    function draw(text) {
+    // of another note. A new element starts at the top, so when the same note is drawn again (a
+    // picture came in, say) `keepScroll` puts the page back where it was.
+    function draw(text, keepScroll) {
       const focused = host.contains(document.activeElement);
+      const scrolled = host.scrollTop;
       box = document.createElement('div');
       box.contentEditable = 'plaintext-only';
       box.setAttribute('role', 'textbox');
@@ -71,6 +73,7 @@
       host.classList.toggle('empty', !text);
       cursor = [text.length, text.length];
       if (focused) host.focus();
+      if (keepScroll) host.scrollTop = scrolled;
     }
 
     // How many characters of the text come before this place in the page.
@@ -100,8 +103,9 @@
     host.show = (key, text) => {
       text = String(text ?? '').replace(/\r\n?/g, '\n');
       if (key === shown && text === read()) return;
+      const same = key === shown;
       shown = key;
-      draw(text);
+      draw(text, same);
     };
 
     host.setSelectionRange = (start, end) => {
@@ -135,7 +139,7 @@
       const [start, end] = selected();
       // A reference that arrived as text (pasted, say) is drawn as its picture.
       if ((read().match(PICTURE)?.length || 0) !== box.querySelectorAll('img').length) {
-        draw(read());
+        draw(read(), true);
         host.setSelectionRange(start, end);
       }
       host.classList.toggle('empty', !read());
