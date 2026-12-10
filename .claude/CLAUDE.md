@@ -433,7 +433,9 @@ features/<name>/        one folder per feature: its script and its stylesheet
   now. Models that run on Ollama's own servers (names ending in `cloud`) are left out of its list. The suggested models
   are `OLLAMA_SUGGESTIONS` in `shell/onboarding.js`. *Voice: speech to text* adds a Whisper that runs on this computer
   (see *Speech to text*, below), and *Voice: reading aloud* a text-to-speech voice, Kokoro for one, that the user
-  chooses by listening (see *Reading aloud*, below).
+  chooses by listening (see *Reading aloud*, below). On a wide page (`.page.wide`, `.columns.even.sections`) the
+  language model stands on the left and the two voice parts, the audio models, on the right (`.aside`); one column, in
+  that order, when narrow. The voice parts' tiles stay one to a row there (`.columns.even .add-grid`).
 * **Ideas to build.** **Help, Ideas to Build** opens a list of things the app could become (Markdown with
   or without a preview, a tier list, a snapshot time machine, a spaced-repetition deck, media in notes, a
   decision matrix, a whiteboard, reminders and a focus timer, an archive, a Kanban board, checklists, links

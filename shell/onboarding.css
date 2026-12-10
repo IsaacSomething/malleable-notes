@@ -206,6 +206,8 @@ ol.how li { margin: 6px 0; }
      space, in place of the lead's. */
   .columns.sections { margin-top: -32px; }
   .columns.sections > div > h2:first-child { margin-top: 44px; }
+  /* Half a page is too narrow for two tiles side by side (the voice parts of Local Models). */
+  .columns.even .add-grid { grid-template-columns: minmax(0, 1fr); }
   .columns > .after-choices { margin-top: 0; }
   .columns > .after-choices > .note { margin-top: 6px; }
 }

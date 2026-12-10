@@ -9,6 +9,8 @@ Your notes are stored on your own computer. There is no account.
 
 Read [this-is-just-an-experiment](#this-is-just-an-experiment) before you trust it with anything important.
 
+[![Screenshot of Malleable Notes](screenshot.png)](./docs/screenshot.png)
+
 ## What you can do
 
 - **Write notes.** Search them. They save by themselves.

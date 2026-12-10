@@ -1230,19 +1230,26 @@ function localModelsView() {
   };
   load();
 
+  // Narrow: one column, in this order. Wide: the language model on the left, the two voice models
+  // (the audio ones) on the right, side by side.
   return h(
     'div',
-    { class: 'page' },
+    { class: 'page wide' },
     h('h1', {}, 'Local models'),
     h('p', { class: 'lead' }, 'Models that run on your own computer: one to answer you, one to listen to you and one to read to you. What you write, say and have read aloud stays here, and they cost nothing to use.'),
-    h('h2', {}, 'Language model: Ollama'),
-    h('p', { class: 'muted' }, `Ollama runs AI models on your own computer. ${state.appName} can use one to change its interface and answer questions about your notes.`),
-    status,
-    body,
-    h('h2', {}, 'Voice: speech to text'),
-    voiceSetup.view,
-    h('h2', {}, 'Voice: reading aloud (text to speech)'),
-    speechSetup.view,
+    h(
+      'div',
+      { class: 'columns even sections' },
+      h(
+        'div',
+        {},
+        h('h2', {}, 'Language model: Ollama'),
+        h('p', { class: 'muted' }, `Ollama runs AI models on your own computer. ${state.appName} can use one to change its interface and answer questions about your notes.`),
+        status,
+        body,
+      ),
+      h('div', { class: 'aside' }, h('h2', {}, 'Voice: speech to text'), voiceSetup.view, h('h2', {}, 'Voice: reading aloud (text to speech)'), speechSetup.view),
+    ),
     actions,
   );
 }
