@@ -4,8 +4,12 @@
 // It is a small renderer for the parts AIs actually use, written for this page. It builds DOM nodes
 // and never parses HTML, so nothing in a reply (which can quote note text or file contents) can
 // become markup or script: HTML in a reply shows as text. Links show their words, with the address
-// in a tooltip, and are not clickable (the panel never navigates anywhere). Images show as their
-// description (the panel loads nothing from outside).
+// in a tooltip, and are not clickable (the panel never navigates anywhere). The one exception is a
+// link to a note, `[Title](note:<id>)` (the note tools hand the AI one for each note): it becomes a
+// button with a `data-note` id, and the panel's own click handler (command-bar.js) asks the core to
+// open that note. A bare note id (a UUID) in a reply gets an "open note" button too, for an AI that
+// prints ids. The reply can choose an id and nothing else: it can't attach a handler or an address.
+// Images show as their description (the panel loads nothing from outside).
 //
 // Supported: paragraphs (a single line break is kept), # headings, **bold**, *italic*, ~~struck~~,
 // `code`, fenced code blocks, - and 1. lists (nested by indentation), > quotes, --- rules, and
@@ -38,10 +42,54 @@
     return -1;
   }
 
+  // The `]` that ends a link's words, from `from`; one escaped as \] doesn't (the note tools escape the
+  // brackets in a title this way).
+  function closingBracket(text, from) {
+    for (let at = text.indexOf(']', from); at !== -1; at = text.indexOf(']', at + 1)) {
+      let slashes = 0;
+      while (text[at - 1 - slashes] === '\\') slashes++;
+      if (slashes % 2 === 0) return at;
+    }
+    return -1;
+  }
+
+  const MAX_NOTE_ID = 200; // the core's limit too (command_bar.rs)
+  const BARE_ID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+
+  /** The note id in a link address (`note:<id>`, the id percent-encoded), or null if it isn't one. */
+  function noteIdOf(address) {
+    if (!/^note:/i.test(address)) return null;
+    let id;
+    try {
+      id = decodeURIComponent(address.slice(5));
+    } catch (_) {
+      return null;
+    }
+    return id && id.length <= MAX_NOTE_ID ? id : null;
+  }
+
+  /** A button that opens the note; command-bar.js answers its click. Its words go in with `fill`. */
+  function noteButton(id, fill) {
+    const b = el('button', 'md-note');
+    b.type = 'button';
+    b.dataset.note = id;
+    b.title = 'Open this note';
+    fill(b);
+    return b;
+  }
+
   function inline(text, parent) {
     let plain = '';
     const flush = () => {
-      if (plain) parent.append(plain);
+      if (!plain) return;
+      // A bare id is a note the AI named without a link.
+      let from = 0;
+      for (const m of plain.matchAll(BARE_ID)) {
+        if (m.index > from) parent.append(plain.slice(from, m.index));
+        parent.append(noteButton(m[0], (b) => (b.textContent = 'open note')));
+        from = m.index + m[0].length;
+      }
+      if (from < plain.length) parent.append(plain.slice(from));
       plain = '';
     };
     const wrap = (tag, inner) => {
@@ -101,16 +149,28 @@
       // [words](address) and ![description](address).
       if (c === '[' || (c === '!' && next === '[')) {
         const open = c === '!' ? i + 1 : i;
-        const close = text.indexOf(']', open + 1);
+        const close = closingBracket(text, open + 1);
         const end = close !== -1 && text[close + 1] === '(' ? text.indexOf(')', close + 2) : -1;
         if (end !== -1) {
           flush();
           const label = text.slice(open + 1, close);
-          const span = el('span', c === '!' ? 'md-image' : 'md-link');
-          span.title = text.slice(close + 2, end).trim();
-          if (c === '!') span.textContent = label ? `Image: ${label}` : 'Image';
-          else inline(label, span);
-          parent.append(span);
+          const address = text.slice(close + 2, end).trim();
+          const id = c === '!' ? null : noteIdOf(address);
+          if (id) {
+            parent.append(
+              noteButton(id, (b) => {
+                inline(label, b);
+                // A button can't hold another one (the label is the AI's text).
+                b.querySelectorAll('button').forEach((inner) => inner.replaceWith(...inner.childNodes));
+              }),
+            );
+          } else {
+            const span = el('span', c === '!' ? 'md-image' : 'md-link');
+            span.title = address;
+            if (c === '!') span.textContent = label ? `Image: ${label}` : 'Image';
+            else inline(label, span);
+            parent.append(span);
+          }
           i = end + 1;
           continue;
         }

@@ -36,7 +36,10 @@ agent such as Claude Code, Gemini CLI or Codex.
   Code's side panel in VS Code. Drag its right edge to resize; **Close** or Ctrl+K inside it closes it;
   Esc stops a running request, as does **Send**, which reads **Stop** while the AI works. If the stopped
   request had already changed the app, the panel asks whether to keep the change or revert to the
-  version before it. It is a second web view inside the main window that loads the bundled
+  version before it. The conversation follows its end while the user is there and stays put once they scroll up
+  (`following` in `shell/command-bar.js`, set from scroll events and kept by a MutationObserver and a ResizeObserver:
+  measuring the gap when a line is added went wrong whenever anything else made the content taller, and left the
+  working indicator below the fold). It is a second web view inside the main window that loads the bundled
   shell page, so a broken AI-written UI can't break it and the UI's own code never gets its commands.
   **A restyle reaches the panel and the app's own screens as values only** (`src/panel_theme.rs`): the notes
   page reports its colour tokens and `--font-sans` (`bootstrap.js`), the core keeps only readable ones (text on
@@ -221,6 +224,12 @@ queries in `src-tauri/src/db/notes.rs`), offered to every kind of AI because the
   one-line preview, up to 30 per page with the total and a `next_offset`.
 * `data_read_note`: one note's text by id, up to 8,000 characters at a time with a `next_offset`, plus its fields.
 
+**Every note in a result carries a `link`**, ready-made Markdown, `[Title](note:<id>)` (`db::notes::note_link`: `[`, `]` and
+`\` in the title are escaped, a long title is cut, an id that is not plain letters, digits, `-` and `_` is
+percent-encoded). The instructions tell every AI to copy it into its answer as it is and never to print an id (a small
+model copies a given string far more reliably than it builds one). The AI panel draws it as a button, and clicking it
+opens the note in the notes view (*Opening a note from an answer*, below).
+
 Results are sized for a small local model (a 16,000-token window holds the instructions, the conversation and the
 results): every result is cut to about 10,000 characters of JSON, dropping whole entries rather than cutting one
 in half, and says when more exists. There is no embedding or semantic search yet; a model that has to guess the
@@ -299,7 +308,8 @@ in the system browser (`src/links.rs`):
 * Only `http` and `https`, no user name or password in the address, at most 2000 characters. `link_pending` and
   `link_answer` are for the card alone (`capabilities/link-card.json` and a check of the caller).
 * The default UI is plain text and draws no links; Markdown is left for the user to ask for (it is one of the
-  *Ideas to Build*). Links in the AI panel's replies are still not followed.
+  *Ideas to Build*). Web links in the AI panel's replies are still not followed (the address is a tooltip); the one
+  live kind is a link to a note, `note:<id>` (see *Opening a note from an answer*).
 
 ## Attached files
 
@@ -342,7 +352,8 @@ src-tauri/            Rust core
   src/protocol.rs     ui:// handler: path jail, no-cache, strict CSP header
   src/links.rs        web links (and attached files): the card that asks, then the browser or program
   src/bootstrap.js    injected before page scripts: window.notesApi, uiState,
-                      error telemetry, revert/AI-panel shortcuts, AI-panel margin
+                      error telemetry, revert/AI-panel shortcuts, AI-panel margin,
+                      appStatus.onOpenNote (the panel's note links)
   src/reload.rs       debounced reloads, page-ready tracking, runtime errors (and <home>/runtime_errors.log)
   src/redact.rs       what an AI that may not read notes is shown of errors and data names
   src/watcher.rs      file watcher (auto-commits manual edits as "[manual] …")
@@ -397,11 +408,21 @@ features/<name>/        one folder per feature: its script and its stylesheet
   models are `OLLAMA_SUGGESTIONS` in `shell/onboarding.js`.
 * **Ideas to build.** **Help, Ideas to Build** opens a list of things the app could become (Markdown with
   or without a preview, a tier list, a snapshot time machine, a spaced-repetition deck, media in notes, a
-  decision matrix, a whiteboard, reminders and a focus timer, an archive). Each is a change to the interface, so
-  each can be asked of the AI or built by hand. The default UI has no archive; the core still keeps each item's
+  decision matrix, a whiteboard, reminders and a focus timer, an archive, a Kanban board, checklists, links
+  between notes, tags and folders, pinned notes and a home screen, a calendar, a quick switcher, templates, your
+  own kinds of note, a writing mode, charts). Each is a change to the interface, so each can be asked of the AI or
+  built by hand. The default UI has no archive; the core still keeps each item's
   `archived` flag, and the default UI lists and searches archived items like any other. Nor does it pin: the core
-  keeps `pinned` too, and the default UI lists notes by date alone. The list is the `IDEAS` array in `shell/onboarding.js`; add a
-  line there to add an idea.
+  keeps `pinned` too, and the default UI lists notes by date alone.
+  Each idea carries a ready-made **prompt**, shown under it with two words: **Copy prompt** (to the clipboard, to paste
+  into the AI panel) and **Use in AI panel** (`finish(true, prompt)`: the panel opens with the prompt in its text box,
+  not sent, as the welcome page's examples do; like those it also ends the first-run flow if that was not finished).
+  The list is the `IDEAS` array in `shell/onboarding.js`, entries of `[title, what it is, prompt]`; add an entry to add an
+  idea (`window.spec.ts` counts them). A prompt asks only for what the notes page can do (note fields, attached files,
+  reminders), never for what only the core can reach: a page cannot read a note's history or the interface's versions, so
+  the time machine asks for snapshots the feature keeps in the note's own fields, though its description speaks of
+  Git snapshots. Keep the small buttons `.btn.small` and never `.btn.primary`: `screens-theme.spec.ts` looks for
+  the one primary button on the page.
 * **Libraries.** **UI → Libraries** adds a code library from npm (three.js, Chart.js) for the AI to use.
   You type the package name and are shown who publishes it, how much it is used, when it was released
   and any known security problem before adding it. The version stays as added; **Check for updates**
@@ -586,7 +607,46 @@ allow rules in the user's own Claude settings still apply). Codex has no such mo
 ask again" saves goes in `ui/.claude/`, which the watcher and the version history leave alone. With an API provider the built-in agent runs the request instead. One request is
 one undo step either way. Replies are shown formatted from Markdown (`shell/markdown.js`, a small renderer
 that builds the page's elements itself and never parses HTML, so a reply can't inject markup; links show
-their address as a tooltip and aren't followed).
+their address as a tooltip and aren't followed, except a link to a note, which opens it).
+
+**Opening a note from an answer.** The name of a note in an answer is a button; clicking it shows that note in the notes
+view, and the panel stays open. The note tools give the AI each note's `link` (see *Talking to your notes*), and
+`shell/markdown.js` draws `[words](note:<id>)` as a `<button class="md-note" data-note>` (a bare UUID in a reply gets an
+"open note" button too, for an AI that prints ids). It is the only link that is live; its click handler is the panel's own
+(`shell/command-bar.js`), so a reply can choose an id and nothing else. The path:
+
+1. The panel calls `note_open(id)` (`command_bar.rs`, panel-only: `capabilities/command-bar.json`, not `main.json`). The core
+   looks the note up first (`missing` if it is not there: it may be in the Trash), then evals
+   `window.__MALLEABLE_OPEN_NOTE__(id)` in the notes page (the id goes as a JSON string, never pasted into the script)
+   and focuses the page.
+2. `bootstrap.js` hands the id to the callbacks the interface registered with `appStatus.onOpenNote(cb)`, and answers the
+   core with `note_open_reply(handled)`. With nothing registered yet it holds the id until the page has been loaded for
+   1.5 s (3 s at most, if it has not loaded), which covers a page that is starting or reloading after an AI change, then
+   answers no; a page that has been up longer answers no at once, so an interface that never registers does not make a
+   click wait. The default UI registers in `features/notes/notes.js` (`openFromApp`: clear the search, select the note,
+   scroll its row into view).
+3. `note_open` returns `opened`, `shown`, `missing` or `replaced` (a newer click took over). On a no (or no answer within
+   5 s) the core **draws the note itself**: `dialogs::note` fills in `dialog.js`, the same read-only dialog as About and
+   Keyboard Shortcuts (a closed shadow root over the page, below the title bar and clear of the panel; the note's title,
+   the day it changed, its text with line breaks kept and selectable, cut at 30,000 characters; Esc, Close or a click
+   outside puts it away), and the call returns `shown`. So a link always does something, whatever the interface is. The
+   panel says something only for `missing`. A second link replaces the dialog (its name holds the id).
+   **Go to note** (the dialog's first button, focused; `noteId` in the spec, `dialog.js`) is how the user edits it: it
+   closes the dialog, sets `uiState` `selectedId` to the note and `query` to empty (and drops `caret`), and reloads the
+   page. That works because the default interface, and any rewrite that kept its habits, restores its open note and
+   search from `uiState` at start (`features/notes/notes.js`); this is the only way to reach an interface that cannot be
+   asked, the core knowing nothing of how it keeps its state. An interface that keeps its open note somewhere else comes
+   back as it was. The button is there only where `window.uiState` exists, so not over a setup screen. The one place a
+   core dialog does more than show text, and it only edits what the page keeps for itself (view state).
+
+**The interface should keep the registration.** `guidelines.md` and the default UI's `FEATURES.md` say so: with it the
+note opens in the notes view, and without it the user gets the read-only dialog, which cannot edit. An interface from
+before this existed (the user's own, for one: the default only reaches new and reset interfaces) has none, and shows the
+dialog until the AI adds it. The dialog is the core's own, so an AI-written interface can neither style nor read it
+(closed shadow root), and what it shows is a note the user is already allowed to see. `note_open_reply` is the one command
+of this kind the notes page may call; with no click waiting it does nothing, and all it changes is whether the core
+draws the dialog after a click. Opening a note sends nothing to an AI, so `notes_access` is not involved. A reply
+injected from a note could point a link at another note or label it misleadingly; that is all it can do.
 
 To show the AI something, paste a screenshot (Ctrl+V) or drop an image on the panel: it waits as a thumbnail
 above the text box (click it to remove it) and goes with your next message, up to five per message. Big

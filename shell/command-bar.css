@@ -57,8 +57,16 @@ html, body { background: var(--bg); font-size: 14px; line-height: 1.5; overflow:
 .msg.md table { border-collapse: collapse; font-size: 12.5px; }
 .msg.md :is(th, td) { padding: 4px 8px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
 .msg.md th { background: var(--row); font-weight: 600; }
-/* Links aren't followed from the panel; the address is in the tooltip. */
+/* Links aren't followed from the panel; the address is in the tooltip. The one kind that is live is a link to a note: a
+   button (so the keyboard reaches it) drawn as an underlined word, which opens the note in the notes view. */
 .msg.md .md-link { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; cursor: help; }
+.msg.md .md-note {
+  display: inline; margin: 0; padding: 0; border: 0; background: none; border-radius: 2px;
+  font: inherit; color: var(--text); text-align: inherit; cursor: pointer;
+  text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 2px;
+}
+.msg.md .md-note:hover { text-decoration-color: currentColor; }
+.msg.md .md-note:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
 .msg.md .md-image { color: var(--muted); font-style: italic; }
 .msg.thought { color: var(--muted); font-style: italic; font-size: 12.5px; max-height: 3.2em; overflow: hidden; }
 .msg.notice { color: var(--muted); font-size: 12.5px; }

@@ -84,6 +84,7 @@ test.describe('Security boundaries', () => {
       ['acp_permission_respond', { id: 1, optionId: null }],
       ['acp_undo_stopped', {}],
       ['command_bar_take_prefill', {}],
+      ['note_open', { id: 'x' }], // the page would be asking itself to show a note, and could probe which ids exist
       ['acp_held', {}],
       ['acp_release', { allow: true }], // or the page could answer "Allow" for an outside tool itself
     ];

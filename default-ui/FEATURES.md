@@ -42,7 +42,11 @@ This file is the map of the app's interface. **Read it first; update it with eve
 - Transient state (`uiState` keys): `query`, `selectedId`, `caret`.
 - Events emitted: `notes:status` on `window`, `detail: { count, words, edited }`: how many notes the
   list shows, and the open note's word count and last-saved ISO time (both `null` when no note is open).
-  The editor has no footer of its own; the status bar shows those two. Listened to: none.
+  The editor has no footer of its own; the status bar shows those two. Listened to: none on `window`, but it
+  registers `appStatus.onOpenNote(cb)` in `init()`: the app asks the interface to show a note when the user clicks
+  the name of one in an answer in the AI panel. `openFromApp(id)` clears the search, selects the note and scrolls
+  its row into view. Keep that registration in any rewrite: without it the app shows the note read-only in a
+  dialog instead of opening it here.
 
 ### status: `features/status/`
 - Files: `status.js` (markup + the `statusFeature()` Alpine component), `status.css`.

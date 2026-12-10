@@ -45,6 +45,8 @@ fn main() {
             "acp_held",
             "acp_release",
             "command_bar_take_prefill",
+            "note_open",
+            "note_open_reply",
             "setup_call",
         ]),
     ))

@@ -62,10 +62,45 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// Longest title a link carries, in characters. The title is already in the result next to it.
+const LINK_LABEL_CHARS: usize = 80;
+
+/// The Markdown for a link that opens a note: `[Title](note:<id>)`. Every result that names a note
+/// carries one, ready-made, so an AI copies it into its answer instead of building one (a small model
+/// gets that wrong, and a `]` in a title would end the link early). The AI panel draws it as a
+/// button that opens the note in the notes view (`shell/markdown.js`, `command_bar::note_open`).
+///
+/// In the title, `[`, `]` and `\` are escaped and line breaks become spaces, and a long one is cut. An
+/// id made of anything but letters, digits, `-` and `_` (a note imported or saved with an id of its
+/// own) is percent-encoded, so it can't end the address early.
+pub fn note_link(id: &str, title: &str) -> String {
+    let mut label = String::new();
+    for c in title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LINK_LABEL_CHARS) {
+        if matches!(c, '[' | ']' | '\\') {
+            label.push('\\');
+        }
+        label.push(c);
+    }
+    if label.is_empty() {
+        label.push_str("Untitled");
+    }
+    let mut address = String::new();
+    for b in id.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
+            address.push(b as char);
+        } else {
+            address.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("[{label}](note:{address})")
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct NoteHit {
     pub id: String,
     pub title: String,
+    /// Markdown that links to the note: put it in the answer as it is (see [`note_link`]).
+    pub link: String,
     pub kind: String,
     pub created_at: String,
     pub updated_at: String,
@@ -81,6 +116,8 @@ pub struct NoteHit {
 pub struct NoteBrief {
     pub id: String,
     pub title: String,
+    /// Markdown that links to the note: put it in the answer as it is (see [`note_link`]).
+    pub link: String,
     pub kind: String,
     pub created_at: String,
     pub updated_at: String,
@@ -97,6 +134,8 @@ pub struct NoteBrief {
 pub struct NoteSlice {
     pub id: String,
     pub title: String,
+    /// Markdown that links to the note: put it in the answer as it is (see [`note_link`]).
+    pub link: String,
     pub kind: String,
     pub created_at: String,
     pub updated_at: String,
@@ -238,9 +277,12 @@ fn run_search(conn: &Connection, fts: &str, extra: &str, extra_args: &[Sql], lim
     args.push((limit as i64).into());
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
+        let id: String = r.get(0)?;
+        let title: String = r.get(1)?;
         Ok(NoteHit {
-            id: r.get(0)?,
-            title: r.get(1)?,
+            link: note_link(&id, &title),
+            id,
+            title,
             kind: r.get(2)?,
             created_at: r.get(3)?,
             updated_at: r.get(4)?,
@@ -324,9 +366,12 @@ impl Db {
              ORDER BY {column} {direction}, i.rid {direction} LIMIT ? OFFSET ?"
         ))?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
+            let id: String = r.get(0)?;
+            let title: String = r.get(1)?;
             Ok(NoteBrief {
-                id: r.get(0)?,
-                title: r.get(1)?,
+                link: note_link(&id, &title),
+                id,
+                title,
                 kind: r.get(2)?,
                 created_at: r.get(3)?,
                 updated_at: r.get(4)?,
@@ -350,10 +395,13 @@ impl Db {
                 rusqlite::params![offset as i64 + 1, max_chars as i64, id],
                 |r| {
                     let meta: String = r.get(7)?;
+                    let id: String = r.get(0)?;
+                    let title: String = r.get(1)?;
                     Ok((
                         NoteSlice {
-                            id: r.get(0)?,
-                            title: r.get(1)?,
+                            link: note_link(&id, &title),
+                            id,
+                            title,
                             kind: r.get(2)?,
                             created_at: r.get(3)?,
                             updated_at: r.get(4)?,
@@ -421,6 +469,35 @@ mod tests {
 
     fn titles(hits: &[NoteHit]) -> Vec<&str> {
         hits.iter().map(|h| h.title.as_str()).collect()
+    }
+
+    #[test]
+    fn a_note_link_is_markdown_the_panel_can_read_back() {
+        let id = "01a1deec-9e0d-73d1-a1a8-b5b6d21e660c";
+        assert_eq!(note_link(id, "Learning Spanish - vocab"), format!("[Learning Spanish - vocab](note:{id})"));
+        // Brackets and backslashes are escaped, so a title can't end the link early; line breaks are spaces.
+        assert_eq!(note_link("a", "Plan [draft] A\\B\nand  C"), "[Plan \\[draft\\] A\\\\B and C](note:a)");
+        // No title: a name to click on all the same.
+        assert_eq!(note_link("a", ""), "[Untitled](note:a)");
+        assert_eq!(note_link("a", " \n "), "[Untitled](note:a)");
+        // A long title is cut, by characters (not in the middle of one).
+        let long = "é".repeat(300);
+        assert_eq!(note_link("a", &long), format!("[{}](note:a)", "é".repeat(LINK_LABEL_CHARS)));
+        // An id with anything out of the ordinary is percent-encoded, so `)` or a space can't end the address.
+        assert_eq!(note_link("my note (1)", "T"), "[T](note:my%20note%20%281%29)");
+        assert_eq!(note_link("é", "T"), "[T](note:%C3%A9)");
+    }
+
+    #[test]
+    fn every_kind_of_result_carries_the_link() {
+        let db = Db::open_in_memory().unwrap();
+        let id = add(&db, "Car [old]", "The Honda brakes squeak.");
+        let want = note_link(&id, "Car [old]");
+        let found = db.search_notes("brakes", &NoteFilter::default(), 5).unwrap();
+        assert_eq!(found.hits[0].link, want);
+        let listed = db.list_notes(&NoteFilter::default(), NoteSort::Updated, true, 5, 0).unwrap();
+        assert_eq!(listed.notes[0].link, want);
+        assert_eq!(db.read_note(&id, 0, 100).unwrap().unwrap().link, want);
     }
 
     #[test]

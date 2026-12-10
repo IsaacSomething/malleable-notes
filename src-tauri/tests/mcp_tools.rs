@@ -440,6 +440,11 @@ async fn the_note_tools_answer_questions_about_what_the_notes_say() {
     assert_eq!(json_of(&call(&h, "data_list_notes", json!({})).await)["today"], today.as_str());
     assert_eq!(found["notes"][0]["id"], car.as_str());
     assert!(found["notes"][0]["snippet"].as_str().unwrap().contains("[brakes]"), "{found}");
+    // Every note comes with the Markdown link that opens it, for the AI to copy into its answer.
+    let link = format!("[Car](note:{car})");
+    assert_eq!(found["notes"][0]["link"], link.as_str(), "{found}");
+    let listed = json_of(&call(&h, "data_list_notes", json!({"sort": "title", "limit": 1})).await);
+    assert_eq!(listed["notes"][0]["link"], format!("[Car](note:{car})").as_str(), "{listed}");
 
     // A question typed as a sentence still finds it, and the result says it was widened.
     let widened = json_of(&call(&h, "data_search_notes", json!({"query": "what did I write about my car brakes"})).await);
@@ -465,6 +470,7 @@ async fn the_note_tools_answer_questions_about_what_the_notes_say() {
     // Read: the text, and the length so a long note can be paged.
     let note = json_of(&call(&h, "data_read_note", json!({"id": car})).await);
     assert_eq!(note["title"], "Car");
+    assert_eq!(note["link"], link.as_str());
     assert_eq!(note["body"], "The Honda brakes squeak when it is cold. Book the garage.");
     assert!(note.get("next_offset").is_none(), "{note}");
     let first = json_of(&call(&h, "data_read_note", json!({"id": car, "max_chars": 10})).await);

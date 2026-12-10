@@ -64,6 +64,76 @@ test.describe('AI panel, with no AI connected', () => {
     expect(await shape()).toMatchObject({ height: empty.height, scrolls: false });
   });
 
+  test('the conversation keeps its end in view while the AI works, unless the user scrolled up', async ({ app }) => {
+    const panel = await app.openPanel();
+    const frames = () => panel.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    /** How far the end of the conversation is below what can be seen. */
+    const gap = () =>
+      panel.evaluate(() => {
+        const l = document.getElementById('log')!;
+        return Math.round(l.scrollHeight - l.scrollTop - l.clientHeight);
+      });
+    // `append`, `el` and `startWorking` are the panel's own functions (a classic script, so they are global).
+    const addRows = (n: number, tag: string) =>
+      panel.evaluate(
+        ([n, tag]) => {
+          for (let i = 0; i < n; i++) (window as any).append((window as any).el('div', 'tool completed', `${tag} ${i}`));
+        },
+        [n, tag] as const,
+      );
+    const atEnd = async (what: string) => {
+      await frames();
+      expect(await gap(), what).toBeLessThan(2);
+    };
+
+    await panel.evaluate(() => (window as any).startWorking());
+    await addRows(30, 'a');
+    await atEnd('rows added while working');
+
+    // A line gets taller without being an addition (a reply formatted again, a thought growing): this
+    // used to leave a gap that new lines, and the working indicator, never caught up with.
+    await panel.evaluate(() => {
+      const w = window as any;
+      const box = w.el('div', 'msg');
+      box.id = 'grow';
+      w.append(box);
+      box.style.height = '10px';
+    });
+    await frames();
+    await panel.evaluate(() => (document.getElementById('grow')!.style.height = '400px'));
+    await atEnd('a line that grew by itself');
+    await addRows(1, 'b');
+    await atEnd('a row added after that');
+
+    // The text box grows (and shrinks) under the conversation, and the panel is made narrower.
+    const input = panel.locator('#input');
+    await input.fill(Array.from({ length: 40 }, (_, i) => String(i)).join('\n'));
+    await atEnd('the text box grew');
+    await input.fill('');
+    await atEnd('the text box shrank again');
+    await panel.evaluate(() => (window as any).append((window as any).el('div', 'msg agent', 'word '.repeat(200))));
+    await frames();
+    await panel.setViewportSize({ width: 280, height: 640 });
+    await atEnd('the panel was narrowed');
+
+    // A reader who scrolled up is left where they are...
+    await panel.evaluate(() => (document.getElementById('log')!.scrollTop = 0));
+    await frames();
+    await addRows(3, 'c');
+    await frames();
+    expect(await gap(), 'a reader scrolled up').toBeGreaterThan(100);
+
+    // ...and back at the end, the conversation follows again.
+    await panel.evaluate(() => {
+      const l = document.getElementById('log')!;
+      l.scrollTop = l.scrollHeight;
+    });
+    await frames();
+    await addRows(2, 'd');
+    await atEnd('back at the end');
+    await panel.evaluate(() => (window as any).stopWorking());
+  });
+
   test('the status bar AI item opens the panel, and closes it again', async ({ app, ui }) => {
     await ui.locator('.sb-ai').click();
     await app.panel();

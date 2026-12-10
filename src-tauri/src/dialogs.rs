@@ -1,9 +1,12 @@
-//! The Help menu's small dialogs: Keyboard Shortcuts and About.
+//! The Help menu's small dialogs, Keyboard Shortcuts and About, and the read-only view of a note.
 //!
-//! Both are drawn by `dialog.js`. When the menu item is chosen the core fills in what it shows and
+//! All are drawn by `dialog.js`. When the menu item is chosen the core fills in what it shows and
 //! runs the script in the main window's page. That is how they work on every platform, the native
 //! menu as well as the Windows title bar, and over any page, even when the AI-written one is blank
 //! or broken. The script draws in a shadow root of its own and only shows text.
+//!
+//! The note view is for a click on a note's name in the AI panel when the interface can't show the note
+//! itself (`command_bar::note_open`), so such a link always does something.
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -93,6 +96,37 @@ pub fn about(app_name: &str, renamed: bool, version: &str, hotkeys: &Hotkeys) ->
     })
 }
 
+/// How much of a note the view shows. A note is far longer than this only in unusual cases, and the
+/// whole text goes through a script, so it is cut.
+const NOTE_VIEW_CHARS: usize = 30_000;
+
+/// A note, read-only: its title, the day it was last changed and its text as it is (line breaks kept),
+/// and a Go to note button that opens it for editing. The name holds the id, so a second note replaces the
+/// one on screen while the same note again does not draw it twice.
+pub fn note(id: &str, title: &str, updated_at: &str, body: &str) -> Value {
+    let title = title.trim();
+    let title = if title.is_empty() { "Untitled" } else { title };
+    let mut sections = Vec::new();
+    if body.trim().is_empty() {
+        sections.push(json!({ "note": "This note has no text." }));
+    } else {
+        match body.char_indices().nth(NOTE_VIEW_CHARS) {
+            Some((end, _)) => {
+                sections.push(json!({ "text": &body[..end] }));
+                sections.push(json!({ "note": "This is the start of a long note. The rest is in the note itself." }));
+            }
+            None => sections.push(json!({ "text": body })),
+        }
+    }
+    // `noteId` gives the dialog its Go to note button, which opens the note for editing (dialog.js).
+    let mut dialog = json!({ "name": format!("note:{id}"), "title": title, "wide": true, "noteId": id, "sections": sections });
+    // The stored time starts with the day (2026-12-10T09:30:00Z).
+    if let Some(day) = updated_at.get(..10).filter(|d| d.bytes().all(|b| b.is_ascii_digit() || b == b'-')) {
+        dialog["lead"] = json!(format!("Last changed {day}"));
+    }
+    dialog
+}
+
 /// The script that shows a dialog.
 fn script(dialog: &Value) -> String {
     SCRIPT.replace(PLACEHOLDER, &dialog.to_string())
@@ -117,6 +151,13 @@ mod tests {
     fn every_dialog() -> [Value; 3] {
         let keys = Hotkeys::default();
         [shortcuts(&keys, false), shortcuts(&keys, true), about("My Notes", true, "1.2.3", &keys)]
+    }
+
+    #[test]
+    fn only_a_note_has_a_go_to_note_button() {
+        for dialog in every_dialog() {
+            assert!(dialog.get("noteId").is_none(), "{}", dialog["name"]);
+        }
     }
 
     #[test]
@@ -181,6 +222,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_note_is_shown_with_its_title_its_day_and_its_text_as_written() {
+        let d = note("abc-1", "  Learning Spanish ", "2026-12-10T09:30:00Z", "uno\ndos\n\n  tres");
+        assert_eq!(d["name"], "note:abc-1");
+        assert_eq!(d["noteId"], "abc-1"); // what the Go to note button opens
+        assert_eq!(d["title"], "Learning Spanish");
+        assert_eq!(d["lead"], "Last changed 2026-12-10");
+        assert_eq!(d["wide"], true);
+        // The text is passed on untouched, line breaks and indentation included.
+        assert_eq!(d["sections"][0]["text"], "uno\ndos\n\n  tres");
+        assert_eq!(d["sections"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_note_without_a_title_or_text_or_a_readable_day_still_shows() {
+        let d = note("x", "   ", "not a time", " \n ");
+        assert_eq!(d["title"], "Untitled");
+        assert!(d.get("lead").is_none());
+        assert_eq!(d["sections"][0]["note"], "This note has no text.");
+        assert!(d["sections"][0].get("text").is_none());
+        // A short or odd stored time does not panic.
+        assert!(note("x", "T", "", "b").get("lead").is_none());
+        assert!(note("x", "T", "20é", "b").get("lead").is_none());
+    }
+
+    #[test]
+    fn a_very_long_note_is_cut_on_a_character_and_says_so() {
+        let body = "é".repeat(NOTE_VIEW_CHARS + 5);
+        let d = note("x", "Long", "2026-01-01", &body);
+        assert_eq!(d["sections"][0]["text"].as_str().unwrap().chars().count(), NOTE_VIEW_CHARS);
+        assert!(d["sections"][1]["note"].as_str().unwrap().contains("The rest is in the note itself"));
+        // Exactly the limit is shown whole.
+        let whole = note("x", "Long", "2026-01-01", &"é".repeat(NOTE_VIEW_CHARS));
+        assert_eq!(whole["sections"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_note_goes_into_the_script_as_data_whatever_it_says() {
+        let tricky = "*/ }; alert(1); /*__DIALOG__*/ {} `${x}` </script> \"quoted\"";
+        let s = script(&note("id", tricky, "2026-01-01", tricky));
+        // The placeholder is filled in once, in the script's own text: the two left are the note's.
+        assert_eq!(s.matches(PLACEHOLDER).count(), 2);
+        // The note's text sits inside JSON strings, with its quotes escaped.
+        assert!(s.contains(r#""title":"*/ }; alert(1); /*__DIALOG__*/ {} `${x}` </script> \"quoted\"""#), "{s}");
     }
 
     #[test]

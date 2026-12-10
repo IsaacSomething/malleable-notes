@@ -43,13 +43,48 @@ function el(tag, cls, text) {
   return e;
 }
 
+// The conversation follows its end while the user is at the end, and stops when they scroll up to read.
+// Whether it follows is kept from scroll events, not measured when a line is added: plenty makes the
+// conversation taller without being an addition (a reply formatted again, a thought that grows, the
+// text box growing under it, a narrower panel), and a measurement made after that said "not at the end"
+// for good, so new lines and the working indicator stayed below the fold while the AI was still going.
+const FOLLOW_WITHIN_PX = 30;
+let following = true;
+let lastScrollTop = 0;
+const scrollToEnd = () => {
+  log.scrollTop = log.scrollHeight;
+};
+const followEnd = () => {
+  if (following) scrollToEnd();
+};
+log.addEventListener(
+  'scroll',
+  () => {
+    if (log.scrollHeight - log.scrollTop - log.clientHeight < FOLLOW_WITHIN_PX) following = true;
+    else if (log.scrollTop < lastScrollTop) following = false; // the user went up; growing content never does this
+    lastScrollTop = log.scrollTop;
+  },
+  { passive: true },
+);
+// Whatever changes what the conversation looks like, however it comes about, keeps the end in view.
+let followFrame = 0;
+const followSoon = () => {
+  if (followFrame) return;
+  followFrame = requestAnimationFrame(() => {
+    followFrame = 0;
+    followEnd();
+  });
+};
+new MutationObserver(followSoon).observe(log, { childList: true, subtree: true, characterData: true, attributes: true });
+new ResizeObserver(followSoon).observe(log); // the text box grew or shrank, the panel was dragged
+log.addEventListener('load', followSoon, true); // a picture that arrived after its line
+
 function append(node) {
   $('hint')?.remove();
-  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
   // New content goes above the working indicator, which stays last.
   if (working.parentNode === log) log.insertBefore(node, working);
   else log.appendChild(node);
-  if (nearBottom) log.scrollTop = log.scrollHeight;
+  followEnd();
   return node;
 }
 
@@ -77,7 +112,8 @@ function startWorking() {
   log.appendChild(working);
   log.setAttribute('aria-busy', 'true');
   showWorkingText();
-  log.scrollTop = log.scrollHeight;
+  following = true; // a request has just been sent: the user wants to see it
+  scrollToEnd();
   workingTimer = setInterval(() => {
     workingIndex += 1;
     showWorkingText();
@@ -461,7 +497,10 @@ function renderStartup(redraw = true) {
   startupTicker = null;
   if (!shown) {
     startupEl.replaceChildren();
-    if (wasShown) log.scrollTop = log.scrollHeight; // back at the end of the conversation
+    if (wasShown) {
+      following = true; // back at the end of the conversation
+      scrollToEnd();
+    }
     return;
   }
   drawStartup();
@@ -822,13 +861,12 @@ function addReplyText(node, text) {
 
 function formatReplies() {
   formatFrame = 0;
-  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
   for (const node of toFormat) {
     const text = replyText.get(node) || '';
     node.replaceChildren(window.Markdown ? window.Markdown.render(text) : text);
   }
   toFormat.clear();
-  if (nearBottom) log.scrollTop = log.scrollHeight;
+  followEnd();
 }
 
 function render(u) {
@@ -1078,6 +1116,7 @@ async function send(own) {
   }
   agentEl = null;
   thoughtEl = null;
+  following = true; // sending is the user going back to the end
   if (log.querySelector('.msg')) append(el('hr', 'divider'));
   append(userMessage(text, images));
   // The message goes to the conversation, so any start report gives way to it (see setBusy).
@@ -1154,6 +1193,23 @@ document.querySelectorAll('[data-example]').forEach((li) =>
 );
 
 $('close').addEventListener('click', () => invoke('command_bar_hide').catch(() => {}));
+
+// The name of a note in an answer is a button (markdown.js). The core shows the note in the notes view and,
+// when the interface has no way to open one (it has to register with appStatus.onOpenNote), draws the note
+// itself over the page, so a click always shows the note. The only thing to say here is that it is gone.
+// One handler on the conversation, so it holds while a reply is drawn again.
+log.addEventListener('click', async (e) => {
+  const button = e.target instanceof Element ? e.target.closest('button[data-note]') : null;
+  if (!button || !log.contains(button)) return;
+  try {
+    const result = await invoke('note_open', { id: button.dataset.note });
+    if (result === 'missing') {
+      append(el('div', 'msg notice', 'That note isn’t there any more. If you deleted it, File, Trash has it.'));
+    }
+  } catch (err) {
+    append(el('div', 'msg error', String(err)));
+  }
+});
 
 // On Windows the panel covers the left end of the title bar, so its header drags the window
 // (and double-click maximises it) like the bar does.

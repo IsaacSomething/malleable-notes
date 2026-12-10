@@ -7,6 +7,8 @@ while you watch. Don't like the result? Undo it.
 
 Your notes are stored on your own computer. There is no account.
 
+Read [what it is and what works](#this-is-just-an-experiment) before you trust it with anything important.
+
 ## What you can do
 
 - **Write notes.** Search them. They save by themselves.
@@ -50,6 +52,8 @@ already have.
 | A coding assistant you already have       | Claude Code, Gemini CLI or Codex                              |
 | An online service, with your own API key  | OpenAI, Anthropic, Google Gemini, OpenRouter, Groq and others |
 
+- Local models are good at answering questions about your notes, but in testing they struggled to
+  change the app. For changing the app, a cloud model works much better.
 - New to Ollama? **Help → Set Up Ollama** walks you through it.
 - Claude Code and Codex also need [Node.js](https://nodejs.org).
 - Online services may charge you for use.
@@ -123,7 +127,9 @@ tested on Windows.
 
 ## Extras
 
-- **Help → Ideas to Build** has things to try asking for.
+- Ask the AI panel about your notes and click a note's name in the answer to open it.
+- **Help → Ideas to Build** has things to try asking for. Each comes with a ready-made prompt: copy it,
+  or put it straight into the AI panel, change what you like and send it.
 - **UI → Libraries** adds ready-made code, for charts or 3D graphics for example, that the AI can
   use. A library can read your notes, so only add ones you trust.
 - The **AI** menu has setup text you can copy to let another AI tool, such as Claude Desktop or
@@ -148,6 +154,10 @@ To make an installer (it ends up in `target/release/bundle/`):
 cargo install tauri-cli --version "^2" --locked
 cargo tauri build
 ```
+
+## This is just an experiment
+
+Do with that what you will.
 
 ## License
 

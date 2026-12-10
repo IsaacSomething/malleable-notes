@@ -82,6 +82,9 @@ function notesFeature() {
       await this.load();
       if (this.query.trim()) await this.runSearch();
       if (this.selectedId) await this.select(this.selectedId, { restoreCaret: true });
+      // The app asks for a note when its name is clicked in an answer in the AI panel. Registered once the
+      // list is loaded, so a click made while the page was loading is handled as soon as it is ready.
+      appStatus.onOpenNote((id) => this.openFromApp(id));
       this.$watch('query', (v) => uiState.set('query', v));
       // Tell other features (the status bar) how many notes are showing and the open note's stats.
       for (const key of ['notes', 'wordCount', 'current?.id', 'current?.updated_at']) {
@@ -167,6 +170,15 @@ function notesFeature() {
       this.nothingToSave();
       this.confirmDelete = false;
       if (restoreCaret) this.$nextTick(() => this.restoreCaret());
+    },
+
+    // Show the note the app asks for (appStatus.onOpenNote), even if the search or the scroll position hides its row.
+    async openFromApp(id) {
+      this.clearSearch();
+      await this.select(id);
+      const at = this.visibleNotes.findIndex((n) => n.id === id);
+      if (at >= this.drawn) this.drawn = at + 1;
+      this.$nextTick(() => document.querySelector('.note-row.active')?.scrollIntoView({ block: 'nearest' }));
     },
 
     async createNote() {

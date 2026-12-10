@@ -28,6 +28,7 @@
     "allow-ui-history",
     "allow-window-control",
     "allow-link-open",
+    "allow-note-open-reply",
     "allow-setup-call"
   ]
 }

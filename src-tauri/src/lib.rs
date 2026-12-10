@@ -351,6 +351,8 @@ fn try_run() -> anyhow::Result<()> {
             command_bar::acp_held,
             command_bar::acp_release,
             command_bar::command_bar_take_prefill,
+            command_bar::note_open,
+            command_bar::note_open_reply,
             onboarding::setup_call,
         ])
         .on_menu_event(|app, event| run_menu_action(app, event.id().as_ref()))
@@ -481,6 +483,7 @@ fn set_up(
     app.manage(onboarding::Damaged(std::sync::Mutex::new(damaged)));
     app.manage(onboarding::HistoryNote::default());
     app.manage(command_bar::PendingPrefill::default());
+    app.manage(command_bar::PendingOpen::default());
     app.manage(command_bar::Dock::default());
     app.manage(panel_theme::Current::default());
     app.manage(links::Pending::default());

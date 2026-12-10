@@ -359,6 +359,77 @@ pub async fn command_bar_take_prefill(slot: State<'_, PendingPrefill>) -> Result
     Ok(slot.0.lock().unwrap().take())
 }
 
+/// A click on the name of a note in an answer is waiting for the notes page to say whether it showed
+/// the note (`note_open`, `note_open_reply`).
+#[derive(Default)]
+pub struct PendingOpen(Mutex<Option<tokio::sync::oneshot::Sender<bool>>>);
+
+/// How long the notes page has to answer. It holds a request that nothing has registered for yet for at
+/// most 3 s before it answers no (`bootstrap.js`), so this is longer. A page that never answers (it is not
+/// the notes page, or it hangs) gets the note drawn by the core after this.
+const OPEN_WAIT: Duration = Duration::from_secs(5);
+
+/// The longest id the panel's links may carry.
+const MAX_NOTE_ID: usize = 200;
+
+/// The panel's note links: show this note in the notes page. The panel's alone (`capabilities/command-bar.json`).
+/// Answers `"opened"` (the interface showed it); `"shown"` (the interface did not take the request, because
+/// it has not registered `appStatus.onOpenNote` or did not answer, so the core drew the note itself, read-only,
+/// over the page: a link always does something); `"missing"` (there is no such note, perhaps it is in the
+/// Trash); or `"replaced"` (a newer click took over).
+///
+/// The id comes from the text of an AI's reply, so it is looked up before anything is sent, and it
+/// goes to the page as a JSON string, never pasted into the script as it is. The note's text goes only
+/// to the page the user is already looking at, as a dialog drawn by the core (`dialogs::note`); the
+/// panel gets a word.
+#[tauri::command]
+pub async fn note_open(
+    app: AppHandle,
+    state: App<'_>,
+    pending: State<'_, PendingOpen>,
+    id: String,
+) -> Result<&'static str, String> {
+    let id = id.trim().to_string();
+    if id.is_empty() || id.len() > MAX_NOTE_ID {
+        return Ok("missing");
+    }
+    let wanted = id.clone();
+    let Some(note) = state.inner().blocking(move |s| Ok(s.db.get(&wanted)?)).await.map_err(err)? else {
+        return Ok("missing");
+    };
+    let (answer, reply) = tokio::sync::oneshot::channel();
+    // An older click still waiting is dropped here, and its call returns "replaced".
+    *pending.0.lock().unwrap() = Some(answer);
+    let script = format!(
+        "window.__MALLEABLE_OPEN_NOTE__&&window.__MALLEABLE_OPEN_NOTE__({})",
+        serde_json::to_string(&id).map_err(err)?
+    );
+    main_page(&app).map_err(err)?.eval(script).map_err(err)?;
+    focus_main(&app);
+    match tokio::time::timeout(OPEN_WAIT, reply).await {
+        Ok(Ok(true)) => Ok("opened"),
+        Ok(Ok(false)) | Err(_) => {
+            // The interface has no way to show a note (an AI-written one from before this existed, or a
+            // page that is not the notes), so show it here.
+            crate::dialogs::show(&app, &crate::dialogs::note(&note.id, &note.title, &note.updated_at, &note.body))
+                .map_err(err)?;
+            Ok("shown")
+        }
+        Ok(Err(_)) => Ok("replaced"),
+    }
+}
+
+/// The notes page's answer to a request to show a note: whether the interface did. The one command of
+/// this kind a page may call. With no click waiting it does nothing, and all it can change is
+/// what the panel tells the user after a click.
+#[tauri::command]
+pub async fn note_open_reply(pending: State<'_, PendingOpen>, handled: bool) -> Result<(), String> {
+    if let Some(answer) = pending.0.lock().unwrap().take() {
+        let _ = answer.send(handled);
+    }
+    Ok(())
+}
+
 /// Send a request. `images` are what the user pasted or dropped on the panel (base64, already
 /// scaled down by the panel); an older panel page sends none.
 #[tauri::command]

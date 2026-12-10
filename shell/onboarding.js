@@ -939,19 +939,143 @@ function usageView() {
 // ---------------------------------------------------------------- ideas to build
 
 // Help, Ideas to Build: things the app could become that it is not yet. Each is a change to the
-// interface, so each can be built by describing it to the AI, or by someone writing it by hand. A
-// fixed list: add a line here to add an idea.
+// interface, so each can be built by describing it to the AI, or by someone writing it by hand.
+//
+// A fixed list: add an entry to add an idea (the end-to-end test counts them). An entry is
+// [title, what it is, the prompt to give the AI]. The prompt is written as the user would say it,
+// a few sentences in plain words, and is only ever copied, or put in the AI panel's text box for
+// them to read, change and send: nothing here sends it. It asks only for what the notes page can
+// do (the fields of a note, files attached to a note, reminders), not for what only the core can
+// reach, such as the note history or the version history of the interface.
 const IDEAS = [
-  ['Markdown, with or without a preview', 'Write notes in Markdown with a live preview beside the editor, or turn the preview off and work in plain text. One switch decides which, per note or for all of them.'],
-  ['A tier list', 'Rank anything into tiers from S down to D. The items of a note become cards that you drag between the tier rows, and the tiers are kept with the note.'],
-  ['Diff and snapshot time machine', 'Show how a single note evolved across Git snapshots. Scrub through its structural changes, from a rough brain dump to a clean outline or an interactive widget.'],
-  ['Spaced-repetition deck', 'Highlight key concepts, vocabulary or technical takeaways inside a study note and morph the layout into an interactive flashcard drill. What you missed is tracked in the note’s JSON metadata.'],
-  ['A photo wall and media players', 'Notes can already hold files. Have every picture across your notes laid out as a gallery, play attached recordings and videos in place, or draw on a screenshot and keep the result with the note.'],
-  ['Decision matrix and trade-off grid', 'Drop in the raw pros, cons and constraints of a choice, such as comparing hardware specs or project architectures, and let the interface morph into a weighted scoring grid. Sliders test different priorities.'],
-  ['Whiteboard scratch pad', 'A freehand canvas for quick sketches and rough diagrams, kept next to your notes and saved with the note it belongs to.'],
-  ['Reminders and a focus timer', 'Give a note a date and time and get a desktop notification when it comes, or run a Pomodoro timer that tells you when to take a break. The app can already send the notifications while it is open, and shows the ones you missed the next time you start it.'],
-  ['An archive', 'Put finished notes out of the way without deleting them: an Archive button on a note, and an Archive tab where you can bring it back. The app can already mark a note as archived.'],
+  [
+    'Markdown, with or without a preview',
+    'Write notes in Markdown with a live preview beside the editor, or turn the preview off and work in plain text. One switch decides which, per note or for all of them.',
+    'Add Markdown to my notes. Show a live preview beside the editor, with a switch above the note to turn the preview off and write in plain text, and remember my choice for each note. Support headings, bold and italic, lists, quotes and code blocks.',
+  ],
+  [
+    'A tier list',
+    'Rank anything into tiers from S down to D. The items of a note become cards that you drag between the tier rows, and the tiers are kept with the note.',
+    'Add a tier list maker. A note can be turned into a tier list: each line of the note becomes a card, and I can drag the cards between rows labelled S, A, B, C and D. Save which tier each card is in with the note, and let me rename the tiers.',
+  ],
+  [
+    'Diff and snapshot time machine',
+    'Show how a single note evolved across Git snapshots. Scrub through its structural changes, from a rough brain dump to a clean outline or an interactive widget.',
+    'Add a time machine to each note. Save a snapshot of the note’s text in its fields whenever I stop typing for a while, and keep the last 20. Then add a Time machine button that opens a slider to scrub from the oldest snapshot to the newest, showing the text at that point with what was added and removed since the one before.',
+  ],
+  [
+    'Spaced-repetition deck',
+    'Highlight key concepts, vocabulary or technical takeaways inside a study note and morph the layout into an interactive flashcard drill. What you missed is tracked in the note’s JSON metadata.',
+    'Add flashcards to study notes. A line written as "Q: question" followed by "A: answer" is a card. Add a Study button that turns the note into a drill: show the question, let me reveal the answer, then record whether I got it right. Show missed cards again sooner, and keep the results in the note’s fields.',
+  ],
+  [
+    'A photo wall and media players',
+    'Notes can already hold files. Have every picture across your notes laid out as a gallery, play attached recordings and videos in place, or draw on a screenshot and keep the result with the note.',
+    'Add a Gallery screen that shows every picture attached to any of my notes as a grid, where clicking a picture opens its note. In a note, play attached audio and video files in place instead of only listing them.',
+  ],
+  [
+    'Decision matrix and trade-off grid',
+    'Drop in the raw pros, cons and constraints of a choice, such as comparing hardware specs or project architectures, and let the interface morph into a weighted scoring grid. Sliders test different priorities.',
+    'Add a decision matrix. In a note, let me list the options to compare as columns and the criteria as rows, give each criterion a weight with a slider, and score each option. Show the weighted totals live, highlight the best one, and save everything with the note.',
+  ],
+  [
+    'Whiteboard scratch pad',
+    'A freehand canvas for quick sketches and rough diagrams, kept next to your notes and saved with the note it belongs to.',
+    'Add a whiteboard to each note. A Sketch button opens a freehand canvas with a pen, an eraser, a few colours and undo. Save the drawing as a picture attached to the note, show it in the note, and let me reopen it to keep drawing.',
+  ],
+  [
+    'Reminders and a focus timer',
+    'Give a note a date and time and get a desktop notification when it comes, or run a Pomodoro timer that tells you when to take a break. The app can already send the notifications while it is open, and shows the ones you missed the next time you start it.',
+    'Let me set a reminder on any note with a date and time picker, and show the upcoming ones at the top of the list. Also add a Pomodoro timer to the header: 25 minutes of work, then 5 of break, with start, pause and reset, and a desktop notification when each period ends.',
+  ],
+  [
+    'An archive',
+    'Put finished notes out of the way without deleting them: an Archive button on a note, and an Archive tab where you can bring it back. The app can already mark a note as archived.',
+    'Add an archive. Give each note an Archive button that takes it out of the main list, and add an Archive tab that lists archived notes with a Restore button on each. Keep archived notes out of the main list, but let search include them when I ask.',
+  ],
+  [
+    'A Kanban board',
+    'See your tasks as columns, such as To do, Doing and Done, and drag a card from one to the next. A note’s column is a field on the note, so the same notes can still be read as a plain list.',
+    'Add a Kanban board view with the columns To do, Doing and Done. Every note gets a status, shown as a card I can drag between columns, and each column has a button that adds a new card. Add a tab to switch between the board and the normal list, and keep the status in the note’s fields.',
+  ],
+  [
+    'Checklists and a to-do roll-up',
+    'Tick boxes written right into a note, and one screen that gathers every unticked item from every note, so nothing you jotted down gets lost in a long note.',
+    'Make checklists work in my notes. A line that starts with "- [ ]" becomes a tick box I can click, and ticking it changes the text to "- [x]". Show "3 of 5 done" on the note in the list. Add a To-do screen that collects every unticked item from all my notes, each linking back to its note.',
+  ],
+  [
+    'Links between notes, and a map of them',
+    'Type a note’s title in double square brackets to link to it, see which notes point at the one you are reading, and open a map that draws your notes as dots joined by their links.',
+    'Let me link notes together by typing [[ and then another note’s title, with a list of suggestions as I type. Show a link as something I can click, and show a "Linked from" list under each note of the notes that point at it. If the title does not exist yet, clicking the link creates that note. Then add a Map screen that draws my notes as dots joined by their links.',
+  ],
+  [
+    'Tags and folders',
+    'Sort a growing pile of notes in the way that suits you: write #tags anywhere and filter by them, or file notes into folders that you can open and close.',
+    'Add tags and folders. Let me type #tags anywhere in a note, list them in a sidebar with a count each, and filter the notes by clicking one. Also let me create, rename and collapse folders, and move a note into one by dragging it. Keep both in the notes’ fields, not in the text.',
+  ],
+  [
+    'Pinned notes and a home screen',
+    'Keep the notes you use most at the top, and start on a page that shows what matters today: the pinned notes, what you edited last, and the reminders coming up.',
+    'Let me pin notes with a Pin button on each note, and keep pinned notes at the top of the list. Add a Home screen that opens first and shows my pinned notes, the ones I edited most recently and my upcoming reminders, with a Home button to get back to it.',
+  ],
+  [
+    'A calendar and a daily journal',
+    'A month grid that shows which days you wrote something, and a Today button that opens, or starts, the note for today. Good for a journal, a log or a daily to-do list.',
+    'Add a Calendar screen: a month grid where each day shows how many notes I wrote that day, and clicking a day lists them. Add a Today button that opens today’s note, and creates it with the date as its title and a short template if it does not exist yet.',
+  ],
+  [
+    'A quick switcher',
+    'Press a key, type a few letters and jump to any note, without reaching for the mouse. The same box can run the app’s own commands.',
+    'Add a quick switcher that opens with Ctrl+P: a small box where I type part of a title or words from the text, with matches shown as I type, the arrow keys to move and Enter to open the note. In the same box, let me run commands such as "New note" and the names of the screens this app has.',
+  ],
+  [
+    'Note templates',
+    'Start a new note from a ready-made outline, such as meeting notes, a weekly review or a project plan, and save your own favourites as templates.',
+    'Add note templates. When I make a new note, offer a short list of starting points: Blank, Meeting notes, Weekly review, Project plan and Reading notes, each with sensible headings. Let me save any note as a new template of my own, and rename or delete the ones I made.',
+  ],
+  [
+    'Your own kinds of note',
+    'Not everything is a plain note. Define a kind such as a book, a recipe or a contact, choose the fields it has, and get a small form for them above the text and a list of just that kind.',
+    'Let me create my own kinds of note, such as Book, Recipe or Contact. For each kind I choose the fields it has (for a book: author, rating and status), and a note of that kind shows a form for them above its text and appears in a list of its own. Start with a Book kind.',
+  ],
+  [
+    'Writing mode with a word goal',
+    'Hide everything except the words in front of you, with a live count and a goal for the day, so a long piece of writing gets finished.',
+    'Add a Writing mode button that hides everything except the text of the current note, in a centred column that is comfortable to read, with a live word count. Let me set a word goal for the note and show my progress as a thin bar. Esc brings back the normal view.',
+  ],
+  [
+    'Charts of your notes',
+    'See how much you write and what you write about: notes per week, your longest streak of days with a note, and the tags or kinds you use most. A chart library can be added under UI, Libraries.',
+    'Add a Stats screen with charts about my notes: how many I wrote each week, my longest streak of days in a row with a note, and the kinds or tags I use most. If I have added a chart library under UI, Libraries, use it. If not, draw simple charts with SVG.',
+  ],
 ];
+
+// The prompt goes to the clipboard, so it can be pasted into the AI panel (or anywhere else).
+function copyText(text) {
+  return navigator.clipboard.writeText(text).then(
+    () => toast('Copied'),
+    () => toast('Couldn’t copy it. Select the text and copy it by hand.'),
+  );
+}
+
+// One idea: what it is, then the prompt for it, and two words to use the prompt. "Use in AI panel"
+// leaves this screen and opens the panel with the prompt in its text box, not sent, so the
+// user can change it first (the same way the examples on the welcome page work).
+function idea([title, text, prompt]) {
+  const word = (label, onclick) => h('button', { class: 'btn small', type: 'button', 'aria-label': `${label}: ${title}`, onclick }, label);
+  return h(
+    'div',
+    {},
+    h('h3', {}, title),
+    h('p', {}, text),
+    h(
+      'div',
+      { class: 'idea-prompt', role: 'group', 'aria-label': `Prompt for ${title}` },
+      h('p', { class: 'prompt-text' }, prompt),
+      h('div', { class: 'prompt-actions' }, word('Copy prompt', () => copyText(prompt)), word('Use in AI panel', () => finish(true, prompt))),
+    ),
+  );
+}
 
 function ideasView() {
   return h(
@@ -961,9 +1085,9 @@ function ideasView() {
     h(
       'p',
       { class: 'lead' },
-      `Things ${state.appName} could do that it doesn’t yet. Each one is a change to the interface: describe it to your AI from the AI menu, or build it yourself.`,
+      `Things ${state.appName} could do that it doesn’t yet. Each one is a change to the interface, and each comes with a prompt for your AI. Copy it and paste it into the AI panel, or use it there in one click, change anything you like, then send it. Or build the idea yourself.`,
     ),
-    h('div', { class: 'facts pairs' }, IDEAS.map(([title, text]) => fact(title, text))),
+    h('div', { class: 'facts pairs' }, IDEAS.map(idea)),
     h('div', { class: 'actions' }, h('span', { class: 'spacer' }), btn('Back to my notes', () => call('close').catch((e) => toast(String(e))), 'primary')),
   );
 }
@@ -999,11 +1123,6 @@ function ollamaView() {
   const body = h('div', {}, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
   const back = () => call('close').catch((e) => toast(String(e)));
   const open = (url) => call('open_external', { url }).catch((e) => toast(String(e)));
-  const copy = (text) =>
-    navigator.clipboard.writeText(text).then(
-      () => toast('Copied'),
-      () => toast('Couldn’t copy it. Select the command and copy it by hand.'),
-    );
   const checkAgain = linkBtn('Check again', () => load());
   const actions = h('div', { class: 'actions' }, checkAgain, h('span', { class: 'spacer' }), btn('Back to my notes', back, 'primary'));
 
@@ -1016,7 +1135,7 @@ function ollamaView() {
       'div',
       { class: 'extra row' },
       h('div', { class: 'grow' }, h('code', {}, command), h('div', { class: 'muted small' }, `${suits}. ${size} to download.`)),
-      btn('Copy', () => copy(command), 'small'),
+      btn('Copy', () => copyText(command), 'small'),
     );
 
   function draw(found, overview) {

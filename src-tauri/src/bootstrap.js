@@ -62,6 +62,11 @@
   //   get() -> { ai: { state, agent, message }, last_ui_change: { summary, time } | null, app_name }
   //   onChange(cb) calls cb now and whenever the status changes; returns a stop function.
   //   openCommandBar() opens the AI panel, or closes it if it is open (the status bar's AI item).
+  //   onOpenNote(cb) registers what shows a note: the user clicked the name of a note in an answer in the AI
+  //     panel, and the app asks the page to open it. cb(id) may return a promise (return false if it could not
+  //     show the note); returns a stop function. Register once, when the interface starts. A request that
+  //     arrives while the page is still starting is held until it has had a moment to register; a request
+  //     nobody takes is shown by the app itself, read-only, over the page.
   // ai.state is one of: unconfigured | idle | starting | ready | busy | error.
   //   usage(refresh = false) -> how big the app is and what it takes to run (Help, App Size and Usage shows the same; an interface can too):
   //     { taken_at_ms, cores, memory: { groups: [{ id, label, bytes, cpu_100ns, processes }], total_bytes } | null,
@@ -70,6 +75,54 @@
   //     can't be read. cpu_100ns is the processor time used so far: take two samples and divide the difference
   //     by (time between them x cores) for a share. The disk part is kept for 30 s unless refresh is true.
   //     Sizes and counts only, never a path. Ask every few seconds at most, and only while the page is visible.
+  //
+  // "Show this note" comes from the core (`command_bar::note_open`) as a call of __MALLEABLE_OPEN_NOTE__, an
+  // id and nothing else, and the answer goes back as a yes or no (`note_open_reply`), so the core can show
+  // the note itself when the interface did not take it. The core only listens for that answer while it waits
+  // for one.
+  // An interface registers once it has started, which for the default one is after its first load of the
+  // notes. So a request is held for OPEN_SETTLE_MS after the page's load event (at most OPEN_HOLD_MS if the
+  // page has not loaded yet) and then answered no, at once when the page has been up longer than that: an
+  // interface that never registers must not make a click wait.
+  const OPEN_HOLD_MS = 3000;
+  const OPEN_SETTLE_MS = 1500;
+  let loadedAt = document.readyState === 'complete' ? Date.now() : 0;
+  addEventListener('load', () => (loadedAt = Date.now()), { once: true });
+  const openers = new Set();
+  let waiting = null; // { id, timer }: asked before anything was registered
+  const answerOpen = (handled) => invoke('note_open_reply', { handled }).catch(() => {});
+  const deliverOpen = async (id) => {
+    let handled = false;
+    for (const cb of [...openers]) {
+      try {
+        if ((await cb(id)) !== false) handled = true;
+      } catch (err) {
+        rawWarn(`[malleable] opening a note failed: ${fmt(err)}`);
+      }
+    }
+    answerOpen(handled);
+  };
+  const askToOpen = (id) => {
+    id = String(id ?? '');
+    if (openers.size) return void deliverOpen(id);
+    if (waiting) {
+      // An older request nobody took. The core already gave up on it when this one came (and answering
+      // for it now would answer this one), so it is just dropped.
+      clearTimeout(waiting.timer);
+      waiting = null;
+    }
+    const hold = loadedAt ? Math.max(0, OPEN_SETTLE_MS - (Date.now() - loadedAt)) : OPEN_HOLD_MS;
+    if (!hold) return void answerOpen(false);
+    waiting = {
+      id,
+      timer: setTimeout(() => {
+        waiting = null;
+        answerOpen(false);
+      }, hold),
+    };
+  };
+  Object.defineProperty(window, '__MALLEABLE_OPEN_NOTE__', { value: askToOpen, writable: false, configurable: false });
+
   const appStatus = Object.freeze({
     get: () => invoke('app_status'),
     usage: (refresh = false) => invoke('app_usage', { refresh: !!refresh }),
@@ -96,6 +149,17 @@
     },
     // A toggle, unlike Ctrl+K (which opens or focuses). The name is kept: existing UIs call it.
     openCommandBar: () => invoke('command_bar_toggle', { toggle: true }),
+    onOpenNote(cb) {
+      if (typeof cb !== 'function') throw new TypeError('onOpenNote needs a function');
+      openers.add(cb);
+      if (waiting) {
+        const { id, timer } = waiting;
+        clearTimeout(timer);
+        waiting = null;
+        deliverOpen(id);
+      }
+      return () => openers.delete(cb);
+    },
   });
   Object.defineProperty(window, 'appStatus', { value: appStatus, writable: false, configurable: false });
 

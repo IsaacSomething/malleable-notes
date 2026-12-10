@@ -89,12 +89,32 @@ test.describe('Window, menus and UI history', () => {
     await expect(ui).toHaveURL(/onboarding\.html/);
     await expect(ui.locator('h1')).toHaveText('Ideas to build');
     const ideas = ui.locator('.facts > div');
-    await expect(ideas).toHaveCount(9);
-    for (const title of ['Markdown, with or without a preview', 'A tier list', 'Whiteboard scratch pad', 'An archive']) {
+    await expect(ideas).toHaveCount(20);
+    for (const title of ['Markdown, with or without a preview', 'A tier list', 'Whiteboard scratch pad', 'An archive', 'A Kanban board', 'Charts of your notes']) {
       await expect(ui.locator('.facts'), title).toContainText(title);
     }
+    // Every idea comes with a prompt, and the two words that use it.
+    await expect(ui.locator('.idea-prompt .prompt-text')).toHaveCount(20);
+    await expect(ui.getByRole('button', { name: /^Copy prompt/ })).toHaveCount(20);
+    await expect(ui.getByRole('button', { name: /^Use in AI panel/ })).toHaveCount(20);
     await ui.getByRole('button', { name: 'Back to my notes' }).click();
     await app.notesReady();
+  });
+
+  test('Help, Ideas to Build: Copy prompt copies it, and Use in AI panel puts it in the panel without sending it', async ({ app, ui }) => {
+    await app.menu('help.ideas');
+    await expect(ui.locator('h1')).toHaveText('Ideas to build');
+    const tiers = ui.locator('.facts > div', { has: ui.getByRole('heading', { name: 'A tier list', exact: true }) });
+    const prompt = (await tiers.locator('.prompt-text').textContent()) ?? '';
+    expect(prompt).toContain('tier list');
+
+    await tiers.getByRole('button', { name: /^Copy prompt/ }).click();
+    await expect(ui.locator('.toast')).toHaveText('Copied');
+
+    await tiers.getByRole('button', { name: /^Use in AI panel/ }).click();
+    const panel = await app.panel();
+    await expect(panel.locator('#input')).toHaveValue(prompt);
+    await expect(panel.locator('.msg.user')).toHaveCount(0); // put in the box, not sent
   });
 
   test('UI, Theme switches between light, dark, reading and the system look', async ({ app, ui }) => {
