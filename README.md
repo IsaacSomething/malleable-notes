@@ -7,7 +7,7 @@ while you watch. Don't like the result? Undo it.
 
 Your notes are stored on your own computer. There is no account.
 
-Read [what it is and what works](#this-is-just-an-experiment) before you trust it with anything important.
+Read [this-is-just-an-experiment](#this-is-just-an-experiment) before you trust it with anything important.
 
 ## What you can do
 
@@ -26,6 +26,11 @@ Read [what it is and what works](#this-is-just-an-experiment) before you trust i
 - **Undo what the AI did.** Every change it makes to the app is saved as a version.
 - **Make it yours.** Give the app your own name and pick a Light, Dark or Reading theme.
 - **Get reminders.** Ask the AI to add them. Notifications appear only while the app is open.
+- **Dictate with your own Whisper.** If you have Whisper on your computer, add it under **AI → Local Models**,
+  then ask your AI to add dictation. What you say is turned into text on your computer and goes nowhere else.
+- **Read your notes aloud, in a voice you choose.** Add a voice such as Kokoro under **AI → Local Models**, listen to
+  the voices and pick one, then ask your AI to add a Read aloud button. It runs on your computer, so your notes are
+  never sent anywhere to be read out.
 
 ## Install
 
@@ -54,7 +59,7 @@ already have.
 
 - Local models are good at answering questions about your notes, but in testing they struggled to
   change the app. For changing the app, a cloud model works much better.
-- New to Ollama? **Help → Set Up Ollama** walks you through it.
+- New to Ollama? **AI → Local Models** walks you through it.
 - Claude Code and Codex also need [Node.js](https://nodejs.org).
 - Online services may charge you for use.
 
@@ -123,6 +128,15 @@ to your notes, and one that set out to cheat could still get pieces of them out.
 **Internet.** The screens the AI builds are blocked from reaching the internet. This has only been
 tested on Windows.
 
+**Your voice.** The voice model you add under **AI → Local Models** has to be on your computer: a program, or a
+server at an address like `127.0.0.1`. A recording is handed to it, deleted when it has been read, and never sent to
+an AI or anywhere else. The screens your AI builds can use it, but only you can choose which model it is.
+
+**Reading aloud.** The voice you add under **AI → Local Models** has to be on your computer too. The text of a note is
+handed to it, and what it makes is played and then forgotten. Setting up Kokoro asks you to run one command in a
+terminal, which installs a small package into a private folder in the data folder and downloads the model (about 350 MB)
+from GitHub; the app does not do that for you, and it checks what was downloaded.
+
 **API keys** are saved as plain text in `secrets.toml` in the data folder.
 
 ## Extras
@@ -157,7 +171,11 @@ cargo tauri build
 
 ## This is just an experiment
 
-Do with that what you will.
+I have found that there are still a lot limitations using local models with adding features and changing the style of the application.
+Cloud models seem to be a lot more capable and most of the time one shot prompts are enough to get the desired result. I have
+only used Claude, Gemini and QWEN so results may vary. I also only have a RTX 3060 and set the context length set at 16,384 tokens.
+
+Just be aware that this is just an experiment.
 
 ## License
 

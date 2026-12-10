@@ -10,6 +10,11 @@ You start every session knowing nothing about the code you wrote before. The
 UI is therefore organised so you can re-learn it quickly: follow the structure
 below and keep `FEATURES.md` up to date.
 
+**Sound.** The user can attach a voice and a speech-to-text model that run on their own computer (AI, Local Models).
+For anything that reads aloud, speaks, listens or dictates, first read "Reading aloud" or "Speech to text" below and
+use `notesApi.speak` / `notesApi.transcribe`, never the browser's `speechSynthesis` or `SpeechRecognition`.
+`data_inspect_shape` says what is attached (`speech_models`).
+
 ## Two kinds of requests
 
 The user sends you either a **question about their notes** or a **change to the app**.
@@ -157,6 +162,9 @@ notesApi.remove(id: string): Promise<boolean>;        // moves it to the Trash, 
 notesApi.showHistory(id?: string): Promise<void>;     // the app's own screen of a note's earlier versions
 notesApi.search(query: string): Promise<Item[]>;      // full-text over title+body, non-archived
 notesApi.attach(itemId: string, file: File | Blob, name?: string): Promise<Attachment>;  // 50 MB at most
+notesApi.transcribe(wav: Blob): Promise<string>;      // speech to text, only if appStatus.get().voice is not null (see "Speech to text")
+notesApi.speak(text: string, options?: { voice?: string, speed?: number }): Promise<Blob>;   // read aloud, a WAV Blob; only if appStatus.get().speech is not null (see "Reading aloud")
+notesApi.speechVoices(): Promise<string[]>;           // the voices the user's model can speak in (may be empty)
 notesApi.attachments(itemId: string): Promise<Attachment[]>;   // those added to that item
 notesApi.openAttachment(idOrRef: string): Promise<void>;       // the app asks, then opens it outside
 notesApi.revert(steps?: number): Promise<unknown>;    // undo UI changes (rarely needed in UI code)
@@ -194,6 +202,45 @@ The app keeps them; never put file contents into `body` or `meta` (no base64, no
 - There is nothing to delete: taking the reference out of the text is enough, and the app removes a
   file only when the user removes its note for good.
 
+## Speech to text (dictation)
+The user may have set up Whisper on their own computer (AI, Local Models). `(await appStatus.get()).voice` is then
+`{ label }`, otherwise `null` (`data_inspect_shape` shows it as `speech_models.speech_to_text`; the page checks it itself
+when it loads). For dictation or voice notes (the user speaks, text appears), use
+`notesApi.transcribe(wav)`: it takes a recording as a WAV `Blob` (16 kHz, mono, 16-bit is what Whisper wants, 25 MB
+at most) and resolves to the text, which may be empty. It takes a few seconds and one recording at a time, so show
+that it is working and disable the button meanwhile. It rejects with a sentence you can show the user.
+- Use it instead of the browser's own `SpeechRecognition`, which sends sound to a service and does not work here.
+  When `voice` is `null`, draw the button disabled or leave it out, and say the user can add a model under AI,
+  Local Models; never fall back to the browser's.
+- Record with `getUserMedia({ audio: true })` (the window asks the user for the microphone the first time). A page
+  can make the WAV itself: `AudioContext({ sampleRate: 16000 })`, a `createScriptProcessor(4096, 1, 1)` that
+  collects `inputBuffer.getChannelData(0)`, then write a 44-byte WAV header and 16-bit samples (`Int16`, little
+  endian) into a `DataView` and wrap it in `new Blob([view], { type: 'audio/wav' })`.
+- Put the text where the user's cursor is. Don't keep the recording: it is the user's voice.
+
+## Reading aloud (text to speech)
+The user may have set up a voice on their own computer (AI, Local Models). `(await appStatus.get()).speech` is then
+`{ label, voice }` (the name of the voice model and the voice the user chose), otherwise `null`; `data_inspect_shape`
+shows the same as `speech_models.read_aloud`, so you can see whether one is attached before you build. The page checks
+`speech` itself when it loads, because the user can add or remove a voice later and the button has to follow. For a
+"read aloud" button use `notesApi.speak(text)`: it resolves to a WAV `Blob` with the text spoken in the user's voice. It rejects
+with a sentence you can show the user.
+- Use it instead of the browser's own `speechSynthesis`, whose robotic default voice is what the user is trying to
+  get away from. When `speech` is `null`, draw the button disabled or leave it out, and say the user can add a
+  voice under AI, Local Models; never fall back to `speechSynthesis`.
+- Play the answer with `const audio = new Audio(URL.createObjectURL(blob)); audio.play()`, and
+  `URL.revokeObjectURL` it when it ends. Start from the user's click, or the browser will refuse to play.
+- Send the text in pieces, never a whole long note: at most 5,000 characters per call, and it takes a few seconds
+  per paragraph. Split on paragraphs, then sentences if one is long, and strip what would be read out as symbols
+  (Markdown marks, `attachment:` references, URLs). Make the first piece short (one sentence) so sound starts
+  quickly, then ask for the next piece while the current one plays. Only one call can run at a time, so wait for a
+  reply before asking again. Give the user a way to stop: pause the audio and ask for no more pieces.
+- The user chose a voice and a speed does not need choosing. If you add a voice picker, fill it from
+  `await notesApi.speechVoices()` (an array of names such as `af_heart`; an empty one means this model has no
+  choice, so leave the picker out) and pass the pick as `notesApi.speak(text, { voice })`. `{ speed }` takes 0.5 to 2.
+  Show a voice's name as it is; names like `bf_emma` are language, gender and person.
+- Don't keep the audio: it is made again on request.
+
 ## Links
 Web links work: draw an ordinary `<a href="https://…">` and the app does the rest. On a click it shows
 the user the address and, if they agree, opens it in their browser; the page itself never leaves the
@@ -205,7 +252,7 @@ click. Only `http` and `https` addresses, written in full, can be opened.
   note text into `innerHTML`.
 
 ## What the app knows: `window.appStatus` (read-only)
-`appStatus.get()` resolves to `{ ai: { state, agent, message }, last_ui_change: { summary, time } | null, app_name }`;
+`appStatus.get()` resolves to `{ ai: { state, agent, message }, last_ui_change: { summary, time } | null, app_name, voice: { label } | null, speech: { label, voice } | null }`;
 `app_name` is what the user calls the app (they may have named it during setup), so show that, never a hard-coded name;
 `appStatus.onChange(cb)` calls `cb` now and on every change and returns a stop function;
 `appStatus.openCommandBar()` opens the AI panel (Ctrl+K), or closes it if it is open. `ai.state` is `unconfigured`, `idle`,

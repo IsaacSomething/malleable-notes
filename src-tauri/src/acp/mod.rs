@@ -75,7 +75,12 @@ instructions (start by reading FEATURES.md); do not edit files with other tools.
 also change the app: if the user wants both, answer first and ask them to send the change as a new message. Keep every view inside the app \
 window and never hide, cover or remove the status bar along the bottom (follow the layout rules). The app has three \
 themes (light, dark and reading) that the user switches between, so every request to restyle it must change all \
-three (follow the styling rules). After each write, \
+three (follow the styling rules). The user can attach speech models that run on their own computer (AI, Local Models): \
+a voice that reads aloud and a speech-to-text model. Anything that reads aloud, speaks, listens or dictates must use \
+them, never the browser's speechSynthesis or SpeechRecognition: first look at `speech_models` in data_inspect_shape \
+(what is attached now; null means none), read the \"Reading aloud\" or \"Speech to text\" section of the `ui://guidelines` \
+resource, then build on `notesApi.speak(text)` (a WAV Blob) or `notesApi.transcribe(wav)` (text), and have the page check \
+`(await appStatus.get()).speech` or `.voice` too, so it works whenever one is added. After each write, \
 fix any errors the tool result reports. Keep your replies short.";
 
 /// How long a command-line agent gets, after the user pressed Stop, to end its request. Claude

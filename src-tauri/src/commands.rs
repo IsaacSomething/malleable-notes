@@ -71,6 +71,43 @@ pub async fn attachment_add(state: S<'_>, request: Request<'_>) -> Result<Attach
     blocking(state, move |s| crate::attachments::add(&s.db, &s.paths.home, &item_id, &name, &kind, &bytes)).await
 }
 
+/// Turn a recording into text with the speech-to-text model the user set up under AI, Local Models
+/// (`notesApi.transcribe`). The recording's WAV bytes are the whole request. The page can't say which
+/// model to use, or which program or address: only the setup page sets those (`voice.rs`), so this
+/// cannot make the app run something or contact a server of the page's choosing.
+#[tauri::command]
+pub async fn voice_transcribe(state: S<'_>, request: Request<'_>) -> Result<String, String> {
+    let bytes: Vec<u8> = match request.body() {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        // The IPC's fallback transport sends bytes as an array of numbers.
+        InvokeBody::Json(list) => serde_json::from_value(list.clone()).map_err(|_| "expected the recording's bytes")?,
+    };
+    let (voice, home) = (state.ai.voice(), state.paths.home.clone());
+    crate::voice::transcribe(&voice, &home, &bytes).await.map_err(|e| format!("{e:#}"))
+}
+
+/// Read some text aloud with the voice the user set up under AI, Local Models (`notesApi.speak`). The
+/// answer is a WAV file. The page can't say which model to use, or which program or address: only the
+/// setup page sets those (`speech.rs`), so this cannot make the app run something or contact a server of
+/// the page's choosing. It may pick another of the model's voices, and a speed.
+#[tauri::command]
+pub async fn speech_speak(state: S<'_>, text: String, voice: Option<String>, speed: Option<f32>) -> Result<tauri::ipc::Response, String> {
+    let (speech, home) = (state.ai.speech(), state.paths.home.clone());
+    let wav = crate::speech::speak(&speech, &home, &text, &crate::speech::Options { voice, speed }).await.map_err(|e| format!("{e:#}"))?;
+    Ok(tauri::ipc::Response::new(wav))
+}
+
+/// The voices the user's model offers, for a page that lets them pick one. Empty when it has none to
+/// list.
+#[tauri::command]
+pub async fn speech_voices(state: S<'_>) -> Result<Vec<String>, String> {
+    let (speech, home) = (state.ai.speech(), state.paths.home.clone());
+    if speech.is_unset() {
+        return Err(crate::speech::NOT_SET_UP.into());
+    }
+    Ok(crate::speech::voices(&speech, &home).await)
+}
+
 #[tauri::command]
 pub async fn attachments_list(state: S<'_>, item_id: String) -> Result<Vec<Attachment>, String> {
     blocking(state, move |s| Ok(s.db.attachments_of(&item_id)?)).await
@@ -137,6 +174,12 @@ pub struct AppStatus {
     pub last_ui_change: Option<UiChange>,
     /// What the user calls the app: the name they gave it when setting up, or the default.
     pub app_name: String,
+    /// The speech-to-text model on this computer, if the user set one up: only what to call it.
+    /// `notesApi.transcribe` uses it. Null while there is none.
+    pub voice: Option<crate::voice::VoiceStatus>,
+    /// The text-to-speech voice on this computer, if the user set one up: what to call it and which voice
+    /// is in use. `notesApi.speak` uses it. Null while there is none.
+    pub speech: Option<crate::speech::SpeechStatus>,
 }
 
 fn last_ui_change(state: &AppState) -> Option<UiChange> {
@@ -150,7 +193,7 @@ fn last_ui_change(state: &AppState) -> Option<UiChange> {
 #[tauri::command]
 pub async fn app_status(state: S<'_>, hub: State<'_, Arc<AgentHub>>) -> Result<AppStatus, String> {
     let ai = hub.status().for_interface();
-    blocking(state, move |s| Ok(AppStatus { ai, last_ui_change: last_ui_change(s), app_name: s.ai.app_name() })).await
+    blocking(state, move |s| Ok(AppStatus { ai, last_ui_change: last_ui_change(s), app_name: s.ai.app_name(), voice: crate::voice::status(&s.ai.voice()), speech: crate::speech::status(&s.ai.speech()) })).await
 }
 
 /// How big the app has become and what it takes to run, for an interface that wants to show it

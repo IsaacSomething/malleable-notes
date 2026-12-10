@@ -86,6 +86,7 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
                 .build(app)?,
         )
         .item(&MenuItemBuilder::with_id("ai.setup", "Set &Up AI").build(app)?)
+        .item(&MenuItemBuilder::with_id("ai.local_models", "&Local Models").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("ai.copy_claude", "Copy Claude Code &Setup Command").build(app)?)
         .item(&MenuItemBuilder::with_id("ai.copy_json", "Copy MCP Config (&JSON)").build(app)?)
@@ -95,7 +96,6 @@ pub fn build(app: &AppHandle, state: &AppState) -> Result<Menu<Wry>> {
     let about = MenuItemBuilder::with_id("help.about", about_label(&state.ai.app_name())).build(app)?;
     let help = SubmenuBuilder::new(app, "&Help")
         .item(&MenuItemBuilder::with_id("help.welcome", "&Welcome Tour").build(app)?)
-        .item(&MenuItemBuilder::with_id("help.ollama", "Set Up &Ollama").build(app)?)
         .item(&MenuItemBuilder::with_id("help.shortcuts", "&Keyboard Shortcuts").build(app)?)
         .item(&MenuItemBuilder::with_id("help.usage", "App &Size and Usage").build(app)?)
         .item(&MenuItemBuilder::with_id("help.ideas", "&Ideas to Build").build(app)?)

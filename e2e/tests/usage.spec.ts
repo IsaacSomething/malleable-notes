@@ -95,7 +95,6 @@ test.describe('Size and resources', () => {
   test('the Help menu has it, and the keyboard reaches it', async ({ app, ui }) => {
     test.skip(!windows, 'the in-window title bar is Windows only');
     await ui.keyboard.press('Alt+h'); // the first item, Welcome Tour
-    await ui.keyboard.press('ArrowDown'); // Set Up Ollama
     await ui.keyboard.press('ArrowDown'); // Keyboard Shortcuts
     await ui.keyboard.press('ArrowDown'); // App Size and Usage
     await ui.keyboard.press('Enter');

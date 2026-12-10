@@ -123,6 +123,86 @@ pub struct Config {
     pub hotkeys: Hotkeys,
     pub mcp: McpConfig,
     pub agent: AgentConfig,
+    /// The speech-to-text model on this computer, if the user has set one up (AI, Local Models).
+    /// Nothing is written to the file until they do.
+    #[serde(skip_serializing_if = "VoiceConfig::is_unset")]
+    pub voice: VoiceConfig,
+    /// The text-to-speech model on this computer (read aloud), if the user has set one up (AI, Local
+    /// Models). Nothing is written to the file until they do.
+    #[serde(skip_serializing_if = "SpeechConfig::is_unset")]
+    pub speech: SpeechConfig,
+}
+
+/// A speech-to-text model that runs on this computer (Whisper), which the notes interface reaches
+/// through `notesApi.transcribe`. Nothing here is secret: it is an address on this computer, or a
+/// program and its arguments. Checked and cleaned by `voice::clean` before it is saved.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct VoiceConfig {
+    /// How Whisper is reached: `faster-whisper` (the Python package, run by a helper the app
+    /// keeps), `server` (an OpenAI-compatible transcription server on this computer) or `command`
+    /// (any program that prints the text). Empty while none is set up.
+    pub kind: String,
+    /// What to call it, for example "faster-whisper".
+    pub label: String,
+    /// `faster-whisper` and `server`: the model, such as `small`, or a folder holding one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// A language code such as `en`. Empty lets Whisper work the language out.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    /// `faster-whisper`: the Python program that has the package. `command`: the program.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    /// `command`: its arguments. `{file}` stands for the recording; without it the path is added last.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// `server`: its address on this computer, for example `http://127.0.0.1:8000`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub base_url: String,
+}
+
+impl VoiceConfig {
+    /// No speech-to-text model has been set up.
+    pub fn is_unset(&self) -> bool {
+        self.kind.is_empty()
+    }
+}
+
+/// A text-to-speech model that runs on this computer, which the notes interface reaches through
+/// `notesApi.speak`. Nothing here is secret: a voice's name, an address on this computer, or a program
+/// and its arguments. Checked and cleaned by `speech::clean` before it is saved.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct SpeechConfig {
+    /// How the voice is reached: `kokoro` (the kokoro-onnx package, run by a helper the app keeps),
+    /// `server` (an OpenAI-compatible speech server on this computer) or `command` (any program that
+    /// makes a WAV file). Empty while none is set up.
+    pub kind: String,
+    /// What to call it, for example "Kokoro".
+    pub label: String,
+    /// `kokoro`: the model file, such as `kokoro-v1.0`. `server`: the model name the server knows.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// The voice the user chose, such as `af_heart`. A `command` has none: the program says it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub voice: String,
+    /// `kokoro`: the Python program that has the package. `command`: the program.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    /// `command`: its arguments. `{file}` is the text as a file, `{output}` where the WAV file goes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// `server`: its address on this computer, for example `http://127.0.0.1:8880`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub base_url: String,
+}
+
+impl SpeechConfig {
+    /// No text-to-speech model has been set up.
+    pub fn is_unset(&self) -> bool {
+        self.kind.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,6 +326,8 @@ impl Default for Config {
             hotkeys: Hotkeys::default(),
             mcp: McpConfig::default(),
             agent: AgentConfig::default(),
+            voice: VoiceConfig::default(),
+            speech: SpeechConfig::default(),
         }
     }
 }
@@ -550,6 +632,37 @@ mod tests {
         assert!(parsed.agent.apis.is_empty());
         assert!(parsed.agent.choices.is_empty(), "files written before the panel's pickers still load");
         assert!(!parsed.welcome_done);
+    }
+
+    #[test]
+    fn the_voice_model_stays_out_of_the_file_until_there_is_one_and_round_trips() {
+        let none = Config::default().to_toml().unwrap();
+        assert!(!none.contains("voice"), "nothing about voice until one is set up:\n{none}");
+        // An older file has no [voice] at all.
+        assert!(toml::from_str::<Config>("[agent]\npreset = \"claude\"\n").unwrap().voice.is_unset());
+
+        let mut cfg = Config::default();
+        cfg.voice = VoiceConfig { kind: "command".into(), label: "whisper-cli".into(), command: "whisper-cli".into(), args: vec!["-f".into(), "{file}".into()], ..VoiceConfig::default() };
+        let text = cfg.to_toml().unwrap();
+        assert!(text.contains("[voice]") && !text.contains("base_url") && !text.contains("language"), "only what is set is written:\n{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.voice, cfg.voice);
+    }
+
+    #[test]
+    fn the_read_aloud_model_stays_out_of_the_file_until_there_is_one_and_round_trips() {
+        let none = Config::default().to_toml().unwrap();
+        assert!(!none.contains("speech"), "nothing about speech until one is set up:\n{none}");
+        // An older file has no [speech] at all.
+        assert!(toml::from_str::<Config>("[agent]\npreset = \"claude\"\n").unwrap().speech.is_unset());
+
+        let mut cfg = Config::default();
+        cfg.speech = SpeechConfig { kind: "kokoro".into(), label: "Kokoro".into(), model: "kokoro-v1.0".into(), voice: "af_heart".into(), command: "python".into(), ..SpeechConfig::default() };
+        let text = cfg.to_toml().unwrap();
+        let written = text.split("[speech]").nth(1).unwrap_or_default();
+        assert!(written.contains("voice = \"af_heart\"") && !written.contains("base_url") && !written.contains("args"), "only what is set is written:\n{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.speech, cfg.speech);
     }
 
     #[test]

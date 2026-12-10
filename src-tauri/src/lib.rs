@@ -30,6 +30,8 @@ pub mod reminders;
 pub mod snapshot;
 pub mod state;
 pub mod usage;
+pub mod speech;
+pub mod voice;
 pub mod watcher;
 pub mod webview_args;
 pub mod welcome_note;
@@ -163,6 +165,7 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
                 }
             }
             "ai.setup" => onboarding::open(app, onboarding::Step::AiSettings)?,
+            "ai.local_models" => onboarding::open(app, onboarding::Step::LocalModels)?,
             "help.welcome" => onboarding::open(app, onboarding::Step::Welcome)?,
             // Small dialogs over the page that is showing, not screens of their own.
             "help.shortcuts" => dialogs::show(app, &dialogs::shortcuts(&state.config.hotkeys, CUSTOM_TITLEBAR))?,
@@ -171,7 +174,6 @@ pub fn run_menu_action(app: &AppHandle, id: &str) {
                 let version = app.package_info().version.to_string();
                 dialogs::show(app, &dialogs::about(&state.ai.app_name(), renamed, &version, &state.config.hotkeys))?
             }
-            "help.ollama" => onboarding::open(app, onboarding::Step::Ollama)?,
             "help.usage" => onboarding::open(app, onboarding::Step::Usage)?,
             "help.ideas" => onboarding::open(app, onboarding::Step::Ideas)?,
             "ui.libraries" => onboarding::open(app, onboarding::Step::Libraries)?,
@@ -321,6 +323,9 @@ fn try_run() -> anyhow::Result<()> {
             commands::items_search,
             commands::attachment_add,
             commands::attachments_list,
+            commands::voice_transcribe,
+            commands::speech_speak,
+            commands::speech_voices,
             commands::ui_revert,
             commands::ui_reload,
             commands::ui_ready,

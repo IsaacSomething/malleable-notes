@@ -410,10 +410,16 @@ impl AppState {
         Ok(out)
     }
 
-    /// What the guidelines have to say about a file that was just changed (see `nudges`).
+    /// What the guidelines have to say about a file that was just changed (see `nudges`). It is told
+    /// which speech models the user has attached at this moment, so a page that reads aloud with the
+    /// browser's own voice is pointed at the one that is there.
     async fn nudges_for(self: &Arc<Self>, norm: &str) -> Result<String> {
         let norm = norm.to_string();
-        self.blocking(move |state| Ok(nudges::render(&nudges::check(state.ui_dir(), &norm)))).await
+        self.blocking(move |state| {
+            let attached = nudges::Attached::of(&state.ai);
+            Ok(nudges::render(&nudges::check_with(state.ui_dir(), &norm, &attached)))
+        })
+        .await
     }
 
     /// Replace exactly one occurrence of `search` with `replace`.

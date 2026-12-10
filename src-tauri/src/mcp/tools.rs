@@ -375,6 +375,14 @@ impl NotesMcp {
                     Source::read(s.ui_dir()).hide_names(&mut shape);
                     shape["note"] = json!("Titles and bodies are redacted. The user has not allowed this AI to read their notes, so no field values are listed (the interface's code shows which it uses), and a kind or field name that the code does not use is hidden.");
                 }
+                // What the user attached under AI, Local Models: a request about a voice, reading aloud,
+                // listening or dictation starts from this. Only what to call each, never an address or path.
+                let attached = crate::nudges::Attached::of(&s.ai);
+                shape["speech_models"] = json!({
+                    "read_aloud": attached.speech,
+                    "speech_to_text": attached.voice,
+                    "note": "null means none is attached. Read aloud: notesApi.speak(text). Dictation: notesApi.transcribe(wav). Check appStatus.get() (speech, voice) in the page too, and never use the browser's speechSynthesis or SpeechRecognition. See the guidelines."
+                });
                 Ok(shape)
             })
             .await

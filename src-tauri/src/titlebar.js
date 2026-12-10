@@ -73,6 +73,7 @@
       items: [
         { id: 'ai.command_bar', label: 'AI Panel', hotkey: hk.command_bar },
         { id: 'ai.setup', label: 'Set Up AI' },
+        { id: 'ai.local_models', label: 'Local Models' },
         '-',
         { id: 'ai.copy_claude', label: 'Copy Claude Code Setup Command' },
         { id: 'ai.copy_json', label: 'Copy MCP Config (JSON)' },
@@ -84,7 +85,6 @@
       key: 'h',
       items: [
         { id: 'help.welcome', label: 'Welcome Tour' },
-        { id: 'help.ollama', label: 'Set Up Ollama' },
         { id: 'help.shortcuts', label: 'Keyboard Shortcuts' },
         { id: 'help.usage', label: 'App Size and Usage' },
         { id: 'help.ideas', label: 'Ideas to Build' },

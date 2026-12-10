@@ -9,7 +9,6 @@ test.describe('Window, menus and UI history', () => {
   test('Help, About opens a dialog over the notes, reached with the keyboard', async ({ app, ui }) => {
     test.skip(!windows, 'the in-window title bar is Windows only');
     await ui.keyboard.press('Alt+h'); // Help, with "Welcome Tour" focused
-    await ui.keyboard.press('ArrowDown'); // "Set Up Ollama"
     await ui.keyboard.press('ArrowDown'); // "Keyboard Shortcuts"
     await ui.keyboard.press('ArrowDown'); // "App Size and Usage"
     await ui.keyboard.press('ArrowDown'); // "Ideas to Build"
@@ -45,7 +44,6 @@ test.describe('Window, menus and UI history', () => {
   test('the dialog is reached from the Help menu with the keyboard', async ({ ui }) => {
     test.skip(!windows, 'the in-window title bar is Windows only');
     await ui.keyboard.press('Alt+h'); // Help, with "Welcome Tour" focused
-    await ui.keyboard.press('ArrowDown'); // "Set Up Ollama"
     await ui.keyboard.press('ArrowDown'); // "Keyboard Shortcuts"
     await ui.keyboard.press('Enter');
     await expect(ui.locator('mn-dialog[data-name="shortcuts"]')).toBeVisible();
@@ -55,11 +53,12 @@ test.describe('Window, menus and UI history', () => {
 
   // The screen looks at the real computer (is Ollama there, which models), so only what shows either
   // way is checked.
-  test('Help, Set Up Ollama shows the four steps, and Back returns to the notes', async ({ app, ui }) => {
-    await app.menu('help.ollama');
+  test('AI, Local Models shows the four Ollama steps and the voice part, and Back returns to the notes', async ({ app, ui }) => {
+    await app.menu('ai.local_models');
     await expect(ui).toHaveURL(/onboarding\.html/);
-    await expect(ui.locator('h1')).toHaveText('Set up Ollama');
-    const parts = ui.locator('.panel.found');
+    await expect(ui.locator('h1')).toHaveText('Local models');
+    await expect(ui.locator('h2')).toHaveText(['Language model: Ollama', 'Voice: speech to text', 'Voice: reading aloud (text to speech)']);
+    const parts = ui.locator('#ollama-steps .panel.found');
     await expect(parts).toHaveCount(4, { timeout: 15_000 });
     for (const [i, title] of ['1. Install Ollama', '2. Start Ollama', '3. Download a model', '4. Use it in'].entries()) {
       await expect(parts.nth(i)).toContainText(title);
@@ -71,6 +70,16 @@ test.describe('Window, menus and UI history', () => {
 
   // Set Up AI is a screen of its own, not step 4 of the welcome flow: no step count, no Skip, and
   // the only way out is back to the notes. (The flow's own step is checked in first-run.spec.ts.)
+  test('Local Models is in the AI menu, after Set Up AI', async ({ ui }) => {
+    test.skip(!windows, 'the in-window title bar is Windows only');
+    await ui.keyboard.press('Alt+a'); // AI, with "AI Panel" focused
+    await ui.keyboard.press('ArrowDown'); // "Set Up AI"
+    await ui.keyboard.press('ArrowDown'); // "Local Models"
+    await ui.keyboard.press('Enter');
+    await expect(ui).toHaveURL(/onboarding\.html/);
+    await expect(ui.locator('h1')).toHaveText('Local models');
+  });
+
   test('AI, Set Up AI is its own screen, apart from the welcome flow, and Back returns to the notes', async ({ app, ui }) => {
     await app.menu('ai.setup');
     await expect(ui).toHaveURL(/onboarding\.html/);
@@ -89,14 +98,14 @@ test.describe('Window, menus and UI history', () => {
     await expect(ui).toHaveURL(/onboarding\.html/);
     await expect(ui.locator('h1')).toHaveText('Ideas to build');
     const ideas = ui.locator('.facts > div');
-    await expect(ideas).toHaveCount(20);
+    await expect(ideas).toHaveCount(22);
     for (const title of ['Markdown, with or without a preview', 'A tier list', 'Whiteboard scratch pad', 'An archive', 'A Kanban board', 'Charts of your notes']) {
       await expect(ui.locator('.facts'), title).toContainText(title);
     }
     // Every idea comes with a prompt, and the two words that use it.
-    await expect(ui.locator('.idea-prompt .prompt-text')).toHaveCount(20);
-    await expect(ui.getByRole('button', { name: /^Copy prompt/ })).toHaveCount(20);
-    await expect(ui.getByRole('button', { name: /^Use in AI panel/ })).toHaveCount(20);
+    await expect(ui.locator('.idea-prompt .prompt-text')).toHaveCount(22);
+    await expect(ui.getByRole('button', { name: /^Copy prompt/ })).toHaveCount(22);
+    await expect(ui.getByRole('button', { name: /^Use in AI panel/ })).toHaveCount(22);
     await ui.getByRole('button', { name: 'Back to my notes' }).click();
     await app.notesReady();
   });

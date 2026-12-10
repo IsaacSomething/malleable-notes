@@ -64,7 +64,12 @@ const connectAi = window.AiConnect.create({
   footer: (connected) =>
     inSettings()
       ? [h('span', { class: 'spacer' }), backToNotes()]
-      : [linkBtn('Skip for now', () => finish(false)), h('span', { class: 'spacer' }), connected ? btn('Continue', () => setStep('try'), 'primary') : ''],
+      : [
+          linkBtn('Back', () => setStep('appearance')),
+          linkBtn('Skip for now', () => finish(false)),
+          h('span', { class: 'spacer' }),
+          connected ? btn('Continue', () => setStep('try'), 'primary') : '',
+        ],
   onConnected: () => {
     if (!inSettings()) return setStep('try');
     connectAi.reset(); // out of the form, back to the list
@@ -83,10 +88,10 @@ function setStep(step) {
 
 // The step to show for a name sent by the core: the numbered ones, or the
 // separate "Set up AI", "Start over", "Reset to the default interface", "All changes", HTTP,
-// "App size and usage", "Ideas to build", "Set up Ollama", "Libraries", "Trash", "Note history",
+// "App size and usage", "Ideas to build", "Local models", "Libraries", "Trash", "Note history",
 // "Import notes", "Export notes", "Restore a backup" and settings problem screens. (The welcome
 // flow's own "ai" step is never sent by the core: the page moves to it itself.)
-const stepFrom = (name) => (['aisettings', 'reset', 'resetui', 'history', 'http', 'usage', 'ideas', 'ollama', 'libraries', 'trash', 'notehistory', 'import', 'export', 'backups', 'problem'].includes(name) ? name : 'welcome');
+const stepFrom = (name) => (['aisettings', 'reset', 'resetui', 'history', 'http', 'usage', 'ideas', 'localmodels', 'libraries', 'trash', 'notehistory', 'import', 'export', 'backups', 'problem'].includes(name) ? name : 'welcome');
 
 // Set by a screen that keeps working while it is showing (the usage screen measures every couple of
 // seconds): called when another screen takes its place, so it stops.
@@ -102,7 +107,7 @@ function render() {
   progress.parentElement.hidden = !n; // the track under the title bar is only for the numbered steps
   onSystemChange = null;
   onLookChange = null;
-  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, aisettings: aiView, try: tryView, reset: resetView, resetui: resetUiView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, ollama: ollamaView, libraries: librariesView, trash: trashView, notehistory: noteHistoryView, import: importView, export: exportView, backups: backupsView, problem: problemView }[state.step]();
+  const page = { welcome: welcomeView, name: nameView, appearance: appearanceView, ai: aiView, aisettings: aiView, try: tryView, reset: resetView, resetui: resetUiView, history: historyView, http: httpView, usage: usageView, ideas: ideasView, localmodels: localModelsView, libraries: librariesView, trash: trashView, notehistory: noteHistoryView, import: importView, export: exportView, backups: backupsView, problem: problemView }[state.step]();
   view.replaceChildren(page);
   document.querySelector('.shell').scrollTop = 0; // the page scrolls as a whole (see onboarding.css)
 }
@@ -381,6 +386,8 @@ function tryView() {
     h(
       'div',
       { class: 'actions' },
+      linkBtn('Back', () => setStep('ai')),
+      h('span', { class: 'spacer' }),
       btn('Done', () => finish(false)),
       a ? btn('Open the command bar', () => finish(true), 'primary') : '',
     ),
@@ -552,7 +559,7 @@ function resetView() {
     'Forget the history of interface changes',
     'Deletes every earlier version, so UI, Restore Version starts again with only the original design. There is no undo. Left unticked, the interface you have now stays there.',
   );
-  const ai = option(false, 'Disconnect my AI', 'Removes the saved AI connections and API keys from this computer.');
+  const ai = option(false, 'Disconnect my AI', 'Removes the saved AI connections and API keys, and the voice models you added, from this computer.');
   // There is no history to forget unless the interface is being replaced: the choice reads unticked
   // meanwhile, and comes back as it was.
   const forgets = () => ui.box.checked && past.box.checked;
@@ -1048,6 +1055,16 @@ const IDEAS = [
     'See how much you write and what you write about: notes per week, your longest streak of days with a note, and the tags or kinds you use most. A chart library can be added under UI, Libraries.',
     'Add a Stats screen with charts about my notes: how many I wrote each week, my longest streak of days in a row with a note, and the kinds or tags I use most. If I have added a chart library under UI, Libraries, use it. If not, draw simple charts with SVG.',
   ],
+  [
+    'Dictation, with your own Whisper',
+    'Talk instead of typing. A microphone button records you and puts the words into the note, using a Whisper model that runs on your computer, so your voice never leaves it. Add the model first under AI, Local Models.',
+    'Add a microphone button to the note editor so I can dictate. Click it to start recording and click again to stop, then put the words where my cursor is in the note. Use notesApi.transcribe, which uses the Whisper model I set up under AI, Local Models: appStatus.get() says in its voice field whether I have one. If I have not, show the button disabled, with a tooltip that says how to add one. Show Listening while it records and Writing it down while it works, and never keep the recording.',
+  ],
+  [
+    'Read aloud, in a voice you choose',
+    'A button that reads a note to you in a natural voice that runs on your computer, so your notes never leave it. Choose the voice under AI, Local Models, and add the model first.',
+    'Add a Read aloud button to the note editor. Click it to hear the open note read aloud, and click again to stop. Use notesApi.speak, which uses the voice I set up under AI, Local Models: appStatus.get() says in its speech field whether I have one. If I have not, show the button disabled, with a tooltip that says how to add one. Read the note in pieces (a paragraph at a time, with the first piece short so sound starts quickly), asking for the next piece while the current one plays, and leave out Markdown marks and links. If notesApi.speechVoices() lists more than one voice, put a small voice picker next to the button and remember my choice. Never use the browser speechSynthesis.',
+  ],
 ];
 
 // The prompt goes to the clipboard, so it can be pasted into the AI panel (or anywhere else).
@@ -1092,10 +1109,13 @@ function ideasView() {
   );
 }
 
-// ---------------------------------------------------------------- set up Ollama
+// ---------------------------------------------------------------- local models
 
-// Help, Set Up Ollama: running a model on this computer, step by step, with where each step stands
-// now. It asks the core for nothing new: it looks, tests and saves the way "connect an AI" does.
+// AI, Local Models: the models that run on this computer. A language model through Ollama, step by
+// step, with where each step stands now (it asks the core for nothing new: it looks, tests and saves
+// the way "connect an AI" does), a voice model (Whisper) for speech to text, which is in
+// voice-connect.js, and a voice for reading aloud (text to speech), which is in speech-connect.js. The
+// two have operations of their own.
 
 const OLLAMA_DOWNLOAD = 'https://ollama.com/download';
 const OLLAMA_MODELS = 'https://ollama.com/search?c=tools'; // both are on the core's list of pages it may open
@@ -1118,9 +1138,11 @@ const ollamaAi = window.AiConnect.create({
   },
 });
 
-function ollamaView() {
+function localModelsView() {
+  const voiceSetup = window.VoiceConnect.create({ call, copyText });
+  const speechSetup = window.SpeechConnect.create({ call, copyText });
   const status = h('div');
-  const body = h('div', {}, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
+  const body = h('div', { id: 'ollama-steps' }, h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }));
   const back = () => call('close').catch((e) => toast(String(e)));
   const open = (url) => call('open_external', { url }).catch((e) => toast(String(e)));
   const checkAgain = linkBtn('Check again', () => load());
@@ -1188,6 +1210,8 @@ function ollamaView() {
 
   async function load() {
     checkAgain.disabled = true;
+    voiceSetup.load(); // looks on its own, and says on its own if it can't
+    speechSetup.load();
     try {
       const [found, overview] = await Promise.all([call('detect'), ollamaAi.load()]);
       status.className = '';
@@ -1209,10 +1233,16 @@ function ollamaView() {
   return h(
     'div',
     { class: 'page' },
-    h('h1', {}, 'Set up Ollama'),
-    h('p', { class: 'lead' }, `Ollama runs AI models on your own computer. ${state.appName} can use one to change its interface and answer questions about your notes.`),
+    h('h1', {}, 'Local models'),
+    h('p', { class: 'lead' }, 'Models that run on your own computer: one to answer you, one to listen to you and one to read to you. What you write, say and have read aloud stays here, and they cost nothing to use.'),
+    h('h2', {}, 'Language model: Ollama'),
+    h('p', { class: 'muted' }, `Ollama runs AI models on your own computer. ${state.appName} can use one to change its interface and answer questions about your notes.`),
     status,
     body,
+    h('h2', {}, 'Voice: speech to text'),
+    voiceSetup.view,
+    h('h2', {}, 'Voice: reading aloud (text to speech)'),
+    speechSetup.view,
     actions,
   );
 }

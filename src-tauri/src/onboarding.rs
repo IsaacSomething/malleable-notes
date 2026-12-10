@@ -86,9 +86,11 @@ pub enum Step {
     /// Things the app could become, for someone to build (Help menu, Ideas to Build). A fixed
     /// list on the page itself: it asks the core for nothing, so there is no operation for it.
     Ideas,
-    /// Running a model on this computer, step by step (Help menu, Set Up Ollama). It uses the
-    /// same operations as connecting any AI.
-    Ollama,
+    /// The models that run on this computer (AI menu, Local Models): a language model through
+    /// Ollama, step by step, which uses the same operations as connecting any AI, a voice model
+    /// (Whisper) for speech to text (`voice_*`) and one for reading aloud, text to speech (`speech_*`),
+    /// which have operations of their own.
+    LocalModels,
     /// Adding, removing and checking code libraries (UI menu, Libraries). See `libraries.rs`.
     Libraries,
     /// Deleted notes: restore them or remove them for good (File menu, Trash).
@@ -801,6 +803,43 @@ pub async fn setup_call(
         }
         "overview" => out(state.ai.overview()),
         "detect" => out(probe::detect().await),
+        // The speech-to-text model (AI, Local Models). Only this page can look at, try, set or remove
+        // one: the notes page only gets to use it, through `voice_transcribe`.
+        "voice_get" => out(state.ai.voice()),
+        "voice_detect" => out(crate::voice::detect(&state.paths.home).await),
+        "voice_test" => {
+            let cfg: crate::config::VoiceConfig = parse_args(a)?;
+            out(crate::voice::test(cfg, &state.paths.home).await)
+        }
+        "voice_save" => {
+            let cfg: crate::config::VoiceConfig = parse_args(a)?;
+            out(state.ai.set_voice(cfg).map_err(err)?)
+        }
+        "voice_remove" => {
+            state.ai.remove_voice().map_err(err)?;
+            out(state.ai.voice())
+        }
+        // The text-to-speech voice (AI, Local Models), the same way: only this page chooses it, the notes
+        // page only gets to use it, through `speech_speak`.
+        "speech_get" => out(state.ai.speech()),
+        "speech_detect" => out(crate::speech::detect(&state.paths.home).await),
+        "speech_test" => {
+            let cfg: crate::config::SpeechConfig = parse_args(a)?;
+            out(crate::speech::test(cfg, &state.paths.home).await)
+        }
+        "speech_save" => {
+            let cfg: crate::config::SpeechConfig = parse_args(a)?;
+            out(state.ai.set_speech(cfg).map_err(err)?)
+        }
+        "speech_remove" => {
+            state.ai.remove_speech().map_err(err)?;
+            out(state.ai.speech())
+        }
+        "speech_voices" => {
+            let cfg: crate::config::SpeechConfig = parse_args(a)?;
+            let cfg = crate::speech::clean(cfg).map_err(err)?;
+            out(crate::speech::voices(&cfg, &state.paths.home).await)
+        }
         "list_models" => {
             let t: Target = parse_args(a)?;
             let protocol = ai::parse_protocol(t.protocol.as_deref()).map_err(err)?;
@@ -955,7 +994,8 @@ mod tests {
         for op in [
             "context", "set_appearance", "set_app_name", "history", "restore_version", "reset_info", "export_notes", "show_exports", "start_over", "reset_ui", "close", "finish",
             "http_info", "copy_http", "usage", "libraries", "library_lookup", "library_add", "library_remove",
-            "library_updates", "import_pick", "import_run", "backups", "backup_restore", "nope",
+            "library_updates", "import_pick", "import_run", "backups", "backup_restore", "voice_get", "voice_detect", "voice_test",
+            "voice_save", "voice_remove", "speech_get", "speech_detect", "speech_test", "speech_save", "speech_remove", "speech_voices", "nope",
         ] {
             assert!(!PANEL_OPS.contains(&op), "{op} must stay on the setup page");
             assert!(!caller_allowed(BAR, Some(&panel), true, true, op), "{op}");
@@ -1012,7 +1052,7 @@ mod tests {
         assert_eq!(serde_json::to_value(Step::Http).unwrap(), json!("http"));
         assert_eq!(serde_json::to_value(Step::Usage).unwrap(), json!("usage"));
         assert_eq!(serde_json::to_value(Step::Ideas).unwrap(), json!("ideas"));
-        assert_eq!(serde_json::to_value(Step::Ollama).unwrap(), json!("ollama"));
+        assert_eq!(serde_json::to_value(Step::LocalModels).unwrap(), json!("localmodels"));
         assert_eq!(serde_json::to_value(Step::Libraries).unwrap(), json!("libraries"));
         assert_eq!(serde_json::to_value(Step::Problem).unwrap(), json!("problem"));
         assert_eq!(serde_json::to_value(Step::Import).unwrap(), json!("import"));

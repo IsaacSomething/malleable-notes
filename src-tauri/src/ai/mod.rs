@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     clean_app_name, read_toml, valid_provider_name, AgentConfig, AgentPreset, Appearance, ApiProvider,
-    Config, NotesAccess, Protocol, BUILTIN_PRESETS, DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT,
+    Config, NotesAccess, Protocol, SpeechConfig, VoiceConfig, BUILTIN_PRESETS, DEFAULT_APP_NAME, DEFAULT_OLLAMA_CONTEXT,
 };
 use crate::paths::Paths;
 
@@ -182,7 +182,7 @@ pub const TEMPLATES: &[Template] = &[
 /// Pages (besides each provider's "get a key" page) the setup window may open.
 const EXTRA_EXTERNAL_URLS: &[&str] = &[
     "https://ollama.com/download",
-    // "See all models that can use tools" on the Set Up Ollama screen.
+    // "See all models that can use tools" on the Local Models screen.
     "https://ollama.com/search?c=tools",
     "https://lmstudio.ai",
 ];
@@ -264,6 +264,10 @@ struct Inner {
     app_name: String,
     notes_access: NotesAccess,
     agent: AgentConfig,
+    /// The speech-to-text model, if one is set up (`voice.rs`).
+    voice: VoiceConfig,
+    /// The text-to-speech model, if one is set up (`speech.rs`).
+    speech: SpeechConfig,
     keys: BTreeMap<String, String>,
 }
 
@@ -335,6 +339,9 @@ impl AiSettings {
                 app_name: clean_app_name(&config.app_name).unwrap_or_default(),
                 notes_access: config.notes_access,
                 agent: config.agent.clone(),
+                // A hand-edited file may hold anything: keep it only if it is one we would have saved.
+                voice: crate::voice::clean(config.voice.clone()).unwrap_or_default(),
+                speech: crate::speech::clean(config.speech.clone()).unwrap_or_default(),
                 keys,
             }),
         }
@@ -373,6 +380,65 @@ impl AiSettings {
         }
         let before = inner.clone();
         inner.notes_access = access;
+        self.commit(&mut inner, before, KeyChange::Keep)
+    }
+
+    /// The speech-to-text model the user set up (AI, Local Models); `is_unset()` while there is none.
+    /// Like the look, it lives here and not in `AppState::config`: this store writes `config.toml`.
+    pub fn voice(&self) -> VoiceConfig {
+        self.inner.read().unwrap().voice.clone()
+    }
+
+    /// Save the speech-to-text model, checked first (`voice::clean`). Returns what was saved.
+    pub fn set_voice(&self, voice: VoiceConfig) -> Result<VoiceConfig> {
+        let voice = crate::voice::clean(voice)?;
+        let mut inner = self.inner.write().unwrap();
+        if inner.voice != voice {
+            let before = inner.clone();
+            inner.voice = voice;
+            self.commit(&mut inner, before, KeyChange::Keep)?;
+        }
+        Ok(inner.voice.clone())
+    }
+
+    /// Stop using a speech-to-text model. The model itself, and anything downloaded for it, stay
+    /// where they are.
+    pub fn remove_voice(&self) -> Result<()> {
+        let mut inner = self.inner.write().unwrap();
+        if inner.voice.is_unset() {
+            return Ok(());
+        }
+        let before = inner.clone();
+        inner.voice = VoiceConfig::default();
+        self.commit(&mut inner, before, KeyChange::Keep)
+    }
+
+    /// The text-to-speech model the user set up (AI, Local Models); `is_unset()` while there is none.
+    pub fn speech(&self) -> SpeechConfig {
+        self.inner.read().unwrap().speech.clone()
+    }
+
+    /// Save the text-to-speech model, checked first (`speech::clean`). Returns what was saved.
+    pub fn set_speech(&self, speech: SpeechConfig) -> Result<SpeechConfig> {
+        let speech = crate::speech::clean(speech)?;
+        let mut inner = self.inner.write().unwrap();
+        if inner.speech != speech {
+            let before = inner.clone();
+            inner.speech = speech;
+            self.commit(&mut inner, before, KeyChange::Keep)?;
+        }
+        Ok(inner.speech.clone())
+    }
+
+    /// Stop using a text-to-speech model. The model itself, and anything downloaded for it, stay where
+    /// they are.
+    pub fn remove_speech(&self) -> Result<()> {
+        let mut inner = self.inner.write().unwrap();
+        if inner.speech.is_unset() {
+            return Ok(());
+        }
+        let before = inner.clone();
+        inner.speech = SpeechConfig::default();
         self.commit(&mut inner, before, KeyChange::Keep)
     }
 
@@ -432,6 +498,9 @@ impl AiSettings {
             let keep = inner.agent.auto_approve_app_tools;
             inner.agent = AgentConfig::default();
             inner.agent.auto_approve_app_tools = keep;
+            // The speech models are connections like the AIs are.
+            inner.voice = VoiceConfig::default();
+            inner.speech = SpeechConfig::default();
         }
         let keys = if forget_ai { KeyChange::ForgetAll } else { KeyChange::Keep };
         self.commit(&mut inner, before, keys)
@@ -733,6 +802,8 @@ impl AiSettings {
         cfg.app_name = inner.app_name.clone();
         cfg.notes_access = inner.notes_access;
         cfg.agent = inner.agent.clone();
+        cfg.voice = inner.voice.clone();
+        cfg.speech = inner.speech.clone();
         write_atomic(&self.config_path, &cfg.to_toml()?)?;
         let secrets = SecretsFile { keys };
         let body = toml::to_string_pretty(&secrets)?;
@@ -794,6 +865,102 @@ mod tests {
         let cfg = Config::load_or_create(&paths.config_path).unwrap();
         assert_eq!(cfg.appearance, Appearance::Dark);
         assert_eq!(AiSettings::new(&cfg, &paths).appearance(), Appearance::Dark);
+    }
+
+    fn whisper(model: &str) -> VoiceConfig {
+        VoiceConfig { kind: "faster-whisper".into(), model: model.into(), ..VoiceConfig::default() }
+    }
+
+    #[test]
+    fn the_voice_model_is_checked_saved_and_survives_other_settings_writes() {
+        let (ai, dir) = settings();
+        assert!(ai.voice().is_unset());
+        // What can't be used is refused, and nothing is saved.
+        assert!(ai.set_voice(VoiceConfig { kind: "server".into(), model: "small".into(), base_url: "https://api.openai.com".into(), ..VoiceConfig::default() }).is_err());
+        assert!(ai.voice().is_unset());
+
+        let saved = ai.set_voice(whisper(" small ")).unwrap();
+        assert_eq!((saved.model.as_str(), saved.command.as_str(), saved.label.as_str()), ("small", "python", "faster-whisper"));
+        // Saving a provider rewrites config.toml; the voice model must not be lost.
+        ai.save(api("ollama", None, true)).unwrap();
+        ai.set_appearance(Appearance::Dark).unwrap();
+        let paths = Paths::at(dir.path());
+        let cfg = Config::load_or_create(&paths.config_path).unwrap();
+        assert_eq!(cfg.voice, saved);
+        assert_eq!(AiSettings::new(&cfg, &paths).voice(), saved, "and it is there after a restart");
+
+        ai.remove_voice().unwrap();
+        assert!(ai.voice().is_unset());
+        assert!(Config::load_or_create(&paths.config_path).unwrap().voice.is_unset());
+    }
+
+    #[test]
+    fn start_over_forgets_the_voice_model_only_with_the_saved_connections() {
+        let (ai, _d) = settings();
+        ai.set_voice(whisper("small")).unwrap();
+        ai.start_over(false).unwrap();
+        assert!(!ai.voice().is_unset(), "kept when the connections are");
+        ai.start_over(true).unwrap();
+        assert!(ai.voice().is_unset(), "a connection like the AIs");
+    }
+
+    fn reader(voice: &str) -> SpeechConfig {
+        SpeechConfig { kind: "kokoro".into(), model: "kokoro-v1.0".into(), voice: voice.into(), ..SpeechConfig::default() }
+    }
+
+    #[test]
+    fn the_read_aloud_model_is_checked_saved_and_survives_other_settings_writes() {
+        let (ai, dir) = settings();
+        assert!(ai.speech().is_unset());
+        // What can't be used is refused, and nothing is saved.
+        assert!(ai.set_speech(SpeechConfig { kind: "server".into(), model: "kokoro".into(), voice: "af_heart".into(), base_url: "https://api.openai.com".into(), ..SpeechConfig::default() }).is_err());
+        assert!(ai.speech().is_unset());
+
+        let saved = ai.set_speech(reader(" af_heart ")).unwrap();
+        assert_eq!((saved.voice.as_str(), saved.command.as_str(), saved.label.as_str()), ("af_heart", "python", "Kokoro"));
+        // Saving a provider, or the voice to dictate with, rewrites config.toml: the speech model must not be lost.
+        ai.save(api("ollama", None, true)).unwrap();
+        ai.set_voice(whisper("small")).unwrap();
+        ai.set_appearance(Appearance::Dark).unwrap();
+        let paths = Paths::at(dir.path());
+        let cfg = Config::load_or_create(&paths.config_path).unwrap();
+        assert_eq!(cfg.speech, saved);
+        assert_eq!(AiSettings::new(&cfg, &paths).speech(), saved, "and it is there after a restart");
+        // And the other way round.
+        ai.remove_voice().unwrap();
+        assert_eq!(ai.speech(), saved);
+
+        ai.remove_speech().unwrap();
+        assert!(ai.speech().is_unset());
+        assert!(Config::load_or_create(&paths.config_path).unwrap().speech.is_unset());
+    }
+
+    #[test]
+    fn start_over_forgets_the_read_aloud_model_only_with_the_saved_connections() {
+        let (ai, _d) = settings();
+        ai.set_speech(reader("af_heart")).unwrap();
+        ai.start_over(false).unwrap();
+        assert!(!ai.speech().is_unset(), "kept when the connections are");
+        ai.start_over(true).unwrap();
+        assert!(ai.speech().is_unset(), "a connection like the AIs");
+    }
+
+    #[test]
+    fn a_hand_edited_read_aloud_model_that_would_not_have_been_accepted_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let mut cfg = Config::default();
+        cfg.speech = SpeechConfig { kind: "server".into(), model: "kokoro".into(), voice: "af_heart".into(), base_url: "https://api.openai.com".into(), ..SpeechConfig::default() };
+        assert!(AiSettings::new(&cfg, &paths).speech().is_unset(), "a server off this computer is never used");
+    }
+
+    #[test]
+    fn a_hand_edited_voice_model_that_would_not_have_been_accepted_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let mut cfg = Config::default();
+        cfg.voice = VoiceConfig { kind: "server".into(), model: "small".into(), base_url: "https://api.openai.com".into(), ..VoiceConfig::default() };
+        assert!(AiSettings::new(&cfg, &paths).voice().is_unset(), "a server off this computer is never used");
     }
 
     #[test]

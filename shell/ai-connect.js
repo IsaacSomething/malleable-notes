@@ -651,7 +651,7 @@
       );
     }
 
-    // For the Set Up Ollama screen, which has its own page around the same model list.
+    // For the Local Models screen, which has its own page around the same model list.
     const ollamaPicker = (server, selected) => localPicker('Ollama', server, 'ollama', selected);
 
     return { view, load, reset, active, ollamaPicker };

@@ -62,8 +62,8 @@ On first launch the main window opens on a **Welcome** screen that explains what
 helps connect an AI. It is a page bundled with the core (not part of the rewritable UI), so it
 keeps working whatever the AI does, and it replaces the notes view in the same window rather than
 opening another one; finishing it takes you back to your notes. It has five steps: *Welcome*,
-*Name your app*, *Appearance*, *Connect your AI*, *Try it*. The interface uses plain text only: no
-emoji or decorative symbols.
+*Name your app*, *Appearance*, *Connect your AI*, *Try it*. Every step after the first has a **Back** link
+to the one before (`first-run.spec.ts`). The interface uses plain text only: no emoji or decorative symbols.
 
 **Layout of these screens** (the welcome flow and every other screen on the setup page; `shell/onboarding.css`):
 a centred column of at most 800px. A page marked `.wide` gets a column of 300px on the right (two equal ones with
@@ -72,8 +72,10 @@ the page is the narrow-window order, and `.aside` only says what moves right. Th
 `ai-connect.js` and stay in one column.
 
 Finishing or skipping the flow for the first time leaves **one note** in the app, "Welcome to <name>":
-a detailed plain-text overview of what the app can do (writing notes, changing the app with an AI, undo,
-backups and export, other AI tools, shortcuts). Its text is `src-tauri/src/welcome_note.txt`; the app's
+a detailed plain-text overview of what the app can do (writing notes, changing the app with an AI, asking it
+about your notes, undo, look and name, voice models, reminders, libraries, backups and export, what leaves the computer,
+other AI tools, the Help menu, shortcuts). When a feature the user can see is added or renamed, update the note too: it
+names menu items and buttons as they read, and nothing but its unit tests checks it. Its text is `src-tauri/src/welcome_note.txt`; the app's
 name and your own shortcuts are filled in when it is made. It is an ordinary note you can edit or delete.
 It has a fixed id (`welcome-overview`), so going through the flow again (**File → Start Over**) adds it
 back only if it is gone (for example after erasing the notes), never a second copy, and the Welcome Tour
@@ -187,6 +189,17 @@ args = ["-y", "@agentclientprotocol/claude-agent-acp"]   # the app keeps in <hom
 [agent.choices.claude]               # written by the app: what you picked in the AI panel
 model = "opus"
 effort = "high"
+
+[speech]                             # read aloud (text to speech), only once one is saved (AI, Local Models)
+kind = "kokoro"                      # kokoro | server | command
+model = "kokoro-v1.0"
+voice = "af_heart"                   # the voice the user chose
+command = "python"                   # the Python that has kokoro-onnx (or the private environment's)
+
+[voice]                              # speech to text, only once one is saved (AI, Local Models)
+kind = "server"                      # faster-whisper | server | command
+model = "small"
+base_url = "http://127.0.0.1:8000"   # server: has to be on this computer
 ```
 
 ### How the AI is driven
@@ -347,6 +360,10 @@ src-tauri/            Rust core
   src/db/history.rs   the Trash and each note's earlier versions
   src/attachments.rs  files attached to notes: storing, serving, backing up, opening
   src/backup.rs       daily database backups, restoring one, and the export to JSON + Markdown files
+  src/voice.rs        a speech-to-text model on this computer: settings, the three kinds, one recording at a time
+  src/faster_whisper_helper.py   what voice.rs runs for the faster-whisper kind (written to <home>/voice/)
+  src/speech.rs       a text-to-speech voice on this computer (read aloud): settings, the three kinds, voices, one text at a time
+  src/kokoro_helper.py   what speech.rs runs for the kokoro kind, and what the user runs once to set Kokoro up (written to <home>/voice/)
   src/import.rs       bringing in an export, or Markdown and text files
   src/leaving.rs      lets the page save before the app closes or a screen takes its place
   src/protocol.rs     ui:// handler: path jail, no-cache, strict CSP header
@@ -402,15 +419,18 @@ features/<name>/        one folder per feature: its script and its stylesheet
   `config.toml`), new note, the AI panel's own keys and, on Windows, the menu keys. The core fills the list
   in (`src/dialogs.rs`, which does About too) and runs `src-tauri/src/dialog.js` in the page, so it also works
   from the native menu and over the setup screens or a broken interface.
-* **Set up Ollama.** **Help, Set Up Ollama** walks through running a model on your own computer: install,
-  start, download a model (commands to copy), then pick one and use it, with where each step stands now.
-  Models that run on Ollama's own servers (names ending in `cloud`) are left out of its list. The suggested
-  models are `OLLAMA_SUGGESTIONS` in `shell/onboarding.js`.
+* **Local Models.** **AI, Local Models** (`ai.local_models`, `Step::LocalModels`, `localModelsView` in
+  `shell/onboarding.js`) is three parts on one screen. *Language model: Ollama* walks through running a model on your own
+  computer: install, start, download a model (commands to copy), then pick one and use it, with where each step stands
+  now. Models that run on Ollama's own servers (names ending in `cloud`) are left out of its list. The suggested models
+  are `OLLAMA_SUGGESTIONS` in `shell/onboarding.js`. *Voice: speech to text* adds a Whisper that runs on this computer
+  (see *Speech to text*, below), and *Voice: reading aloud* a text-to-speech voice, Kokoro for one, that the user
+  chooses by listening (see *Reading aloud*, below).
 * **Ideas to build.** **Help, Ideas to Build** opens a list of things the app could become (Markdown with
   or without a preview, a tier list, a snapshot time machine, a spaced-repetition deck, media in notes, a
   decision matrix, a whiteboard, reminders and a focus timer, an archive, a Kanban board, checklists, links
   between notes, tags and folders, pinned notes and a home screen, a calendar, a quick switcher, templates, your
-  own kinds of note, a writing mode, charts). Each is a change to the interface, so each can be asked of the AI or
+  own kinds of note, a writing mode, charts, dictation with your own Whisper, read aloud in a voice you choose). Each is a change to the interface, so each can be asked of the AI or
   built by hand. The default UI has no archive; the core still keeps each item's
   `archived` flag, and the default UI lists and searches archived items like any other. Nor does it pin: the core
   keeps `pinned` too, and the default UI lists notes by date alone.
@@ -442,7 +462,9 @@ features/<name>/        one folder per feature: its script and its stylesheet
   a "Housekeeping (not errors…)" block: a file over 300 lines, `index.html` over 60 lines, feature code
   outside `features/<name>/`, a feature missing from `FEATURES.md`, or a map entry for a feature that no
   longer exists; layout that hides the status bar (a solid full-window `position: fixed` box, `100vh` /
-  `100vw`); and a restyle that leaves out a theme (see above). Advice only; nothing is rejected. Thresholds are constants in `src/nudges.rs`.
+  `100vw`); a restyle that leaves out a theme (see above); and a page that reads aloud or listens with the browser's own
+  engines (`speechSynthesis`, `SpeechRecognition`) instead of the models the user attached (see *Reading aloud*, below).
+  Advice only; nothing is rejected. Thresholds are constants in `src/nudges.rs`.
 * **UI → Tidy Up UI** puts a "restructure without changing behaviour" request in the AI panel for
   you to review and send. On an older UI it first installs `core/features.js` (as its own undoable
   commit) so the request can rely on it. Run it after many changes to keep the files tidy.
@@ -565,6 +587,145 @@ title and the start of its text. The default interface has no reminder controls:
 - On Windows the app registers its name and icon under
   `HKCU\Software\Classes\AppUserModelId\<identifier>`, so notifications carry the name you gave the app,
   also in a build that was never installed.
+
+## Speech to text (a Whisper on this computer)
+
+**AI → Local Models**, under *Voice: speech to text*, registers a speech-to-text model that runs on this computer, so
+that an interface can offer dictation without the browser's own speech recognition (which sends sound to an online
+service). It is **speech to text only**: Whisper cannot speak. Reading aloud is a different kind of model, with a
+part of its own (*Reading aloud*, below). The core offers the capability and the default UI has no microphone button: the AI builds one
+when asked (*Help → Ideas to Build → Dictation, with your own Whisper*), following the "Speech to text" section of
+`guidelines.md`.
+
+* **Three kinds** (`[voice]` in `config.toml`, `VoiceConfig` in `config.rs`, none until one is saved; `voice.rs` does the
+  work):
+  * `faster-whisper`: the Python package. The app writes `src/faster_whisper_helper.py` to `<home>/voice/` and runs it
+    with the user's Python (found by `detect`, which tries `python`, `py` and `python3` with arguments, because the
+    Microsoft Store's `python.exe` stub only opens the Store when run without any). The model is chosen from a list
+    (`MODELS` in `shell/voice-connect.js`).
+    **The app never downloads a model.** The helper runs with `HF_HUB_OFFLINE=1`; a model that is not on the computer exits
+    with status 2 and the screen shows the one command to run once in a terminal (`download_command`, which `print`s the
+    folder at the end: `medium` is 1.5 GB, took about 9 minutes here, and shows nothing while it works, so without the
+    print the user could not tell it had finished; File Explorer also shows the new file as 0 KB for a while).
+    **The card.** `WhisperModel(device="auto")` uses an NVIDIA card whenever ctranslate2 sees one, and a missing CUDA
+    library (`cublas64_12.dll is not found`) only fails once the model runs, as the result is read. The helper therefore
+    runs the whole job on `auto`, and if that raises while a card is present, again on the processor (`cpu`, `int8`);
+    with both failing it says both reasons. Cost: a computer in that state loads the model twice per recording.
+  * `server`: an OpenAI-style `POST <address>/v1/audio/transcriptions` (speaches, faster-whisper-server, LocalAI…), with a
+    multipart body built by hand.
+  * `command`: any program; `{file}` in its arguments is the recording (added as the last argument if absent), the text is
+    what it prints on stdout.
+* **Saved only if it works.** The screen tries what was chosen on a second of silence (`voice_test`) and saves it
+  (`voice_save`) only if that worked, as connecting an AI does. *Test again* and *Remove* (twice-click) are on the "In
+  use" panel. Start Over forgets the voice model with the saved AI connections (`start_over`'s `forget_ai`).
+* **Who may choose.** Only the setup page: `voice_get`, `voice_detect`, `voice_test`, `voice_save` and `voice_remove` are
+  `setup_call` operations and not in `PANEL_OPS` (a unit test lists them). The model, program, arguments and address
+  come from there and from nowhere else; `clean` checks each (no control characters, a language of 2 or 3 letters, an
+  address with no user name or password) and is also run on what `config.toml` holds at startup, so a hand-edited
+  value that would not have been accepted is ignored. A server has to be on this computer (`probe::is_local`), so
+  that what the user said stays there. A model name is shown inside a copyable download command only if it is made of
+  letters, digits and `. - _ /` (`is_model_name`); otherwise the screen says it is not a folder holding a model.
+* **What the notes page gets.** `notesApi.transcribe(wavBlob)` (`bootstrap.js`; `voice_transcribe` in `commands.rs`, listed
+  in `capabilities/main.json`) takes the recording as the raw IPC body and returns the text or throws a sentence. It
+  chooses nothing: no model, program, address or option travels with it. `appStatus.get().voice` is `{ label }` or
+  `null` (the label, such as "Whisper server · small", never an address, path or argument).
+* **Limits** (`voice.rs`): a WAV of up to 25 MB (`MAX_AUDIO_BYTES`, 16 kHz mono 16-bit is what the guidelines ask for);
+  one recording at a time, process-wide (a second waits its turn: a Whisper model can fill the memory); 5 minutes for a
+  program, then it is killed. The recording is written to `<home>/voice/tmp/`, deleted when the work is done whatever its
+  result, and anything older than an hour there is swept at the next use (a crash). The program runs without a console
+  window (`CREATE_NO_WINDOW`) and with `NoDefaultCurrentDirectoryInExePath=1`, like the agents.
+* **Cost.** A `faster-whisper` or `command` model is started again for every recording, so a dictation takes a few seconds
+  more than the speaking does while the model loads. A long-lived worker would remove that; a Whisper *server* has no such
+  cost and is the better choice for frequent use.
+* **Tested.** `voice.rs` and `ai/mod.rs` unit tests (a fake server, fake programs, the one-at-a-time gate);
+  `e2e/tests/voice.spec.ts` (a mock server and a stand-in program end to end through the screen and `notesApi`, a refusal,
+  a non-local address, the setup-only gate, and a recording from Chromium's fake microphone turned into a WAV the way
+  the guidelines describe), and, where the computer has a downloaded Whisper model, the real faster-whisper through the screen
+  (the smallest one it has; skipped otherwise). Run by hand on the development machine: `medium` read back a sentence
+  spoken by Windows' own voice word for word, on the processor after the card failed (about 10 s a recording).
+  A unit test runs the helper against stand-in modules to keep the card fallback. **Not tried:** a real microphone: the
+  e2e uses `--use-fake-ui-for-media-stream`, which skips the permission question WebView2 would put to the user
+  (`App.launch({ browserArgs })`).
+
+## Reading aloud (a voice on this computer)
+
+**AI → Local Models**, under *Voice: reading aloud*, registers a text-to-speech voice that runs on this computer, so that
+an interface can read a note aloud in a voice the user picked, instead of the browser's `speechSynthesis` (the robotic
+default voice). It is the other half of *Speech to text* and has the same shape (`speech.rs` next to `voice.rs`, `speech_*`
+setup operations next to `voice_*`). The core offers the capability and the default UI has no Read aloud button: the AI builds
+one when asked (*Help → Ideas to Build → Read aloud, in a voice you choose*), following the "Reading aloud" section of
+`guidelines.md`.
+
+* **Three kinds** (`[speech]` in `config.toml`, `SpeechConfig` in `config.rs`, none until one is saved):
+  * `kokoro`: the kokoro-onnx package with Kokoro-82M (Apache 2.0 code, 54 voices in the file, 41 of them offered: Japanese
+    and Mandarin need packages the app doesn't ask for). `src/kokoro_helper.py` is written to `<home>/voice/` and run with
+    the Python that has the package: `detect` looks first at the private environment (`<home>/voice/kokoro-env/`), then at
+    `python`, `py` and `python3`. The model files are in `<home>/voice/kokoro/` (`kokoro-v1.0.onnx`, 326 MB, the best sound;
+    `kokoro-v1.0.int8.onnx`, 92 MB; and `voices-v1.0.bin`, 28 MB), from the kokoro-onnx GitHub release.
+    **The app never installs or downloads anything.** The screen shows one command to run once in a terminal,
+    `python "<home>\voice\kokoro_helper.py" install`, which makes the private environment (so the user's own Python
+    keeps its packages: kokoro-onnx wants numpy 2, which would have replaced the numpy 1.25 on the development machine),
+    installs kokoro-onnx into it with pip, then downloads the model and voices, showing its progress (`download` does only
+    the last part, for another model). Every file it fetches is checked against a SHA-256 written in the helper and kept
+    only if it matches; the helper is the only place the sizes, checksums and the model list live (`check` reports them,
+    and the screen is built from that). `MALLEABLE_KOKORO_RELEASE` replaces the download address (for tests only).
+  * `server`: an OpenAI-style `POST <address>/v1/audio/speech` with `{ model, input, voice, response_format: "wav", speed }`
+    (speaches, Kokoro-FastAPI, LocalAI…); the answer has to be a WAV file. The server's voices are listed from
+    `GET /v1/audio/voices` where it has one.
+  * `command`: any program (Piper, say). The text is on its standard input, and also in a file where an argument says
+    `{file}`; `{output}` is where it writes the WAV file, and without that it prints the sound. A program has the one
+    voice its arguments chose, so there is nothing to pick. The text goes to the program as input or a file, never
+    as an argument, so a page can't put an option in front of a program with it.
+* **A voice is chosen by listening.** The screen groups Kokoro's voices by language (the first letter of a name: `af_heart`
+  is American English, female, called Heart) and has **Hear this voice**, which makes a short sentence in the voice
+  (in its own language: `sample_for`) and plays it in the setup page. Playing is `AudioContext.decodeAudioData`
+  on the WAV bytes the core sent as Base64, because the setup page's CSP has no `media-src`. **Use Kokoro** tries the
+  voice the same way and saves it only if it worked (`speech_test`, `speech_save`; *Hear it* and *Remove* are on the "In use" panel).
+* **Who may choose.** Only the setup page: `speech_get`, `speech_detect`, `speech_test`, `speech_save`, `speech_remove` and
+  `speech_voices` are `setup_call` operations and not in `PANEL_OPS`. `clean` checks each value (a model file name, a voice
+  of letters, digits and `. _ - : /`, an address without a user name, no control characters) and is run on what
+  `config.toml` holds at startup. A server has to be on this computer (`probe::is_local`): what is read is the user's notes.
+  Start Over forgets the voice with the saved AI connections.
+* **What the notes page gets.** `notesApi.speak(text, { voice, speed })` (`bootstrap.js`; `speech_speak` in `commands.rs`,
+  which answers with the raw WAV bytes, `tauri::ipc::Response`) resolves to a WAV `Blob`; the page plays it with
+  `new Audio(URL.createObjectURL(blob))` (the notes page's CSP has `media-src ... blob:`). `notesApi.speechVoices()`
+  lists the model's voices (empty for a program). `appStatus.get().speech` is `{ label, voice }` or `null`. The page chooses
+  no model, program or address. It may name one of the model's voices (checked as a name, and by the helper against the
+  voices file) and a speed (held to 0.5 to 2), which is how an AI-built voice picker works: the saved voice is the default.
+* **How the AI is told to use it.** The first version relied on the "Reading aloud" section of `guidelines.md` alone, and an
+  AI asked for a Read aloud button built it on `speechSynthesis` anyway (found on the development machine, with Kokoro
+  attached). Why: Claude Code cuts an MCP server's instructions at about 2,048 characters (reported by users, not in
+  Anthropic's docs), `guidelines.md` is 27,000 and the section was at about 16,000, so the AI never saw it. (It is also why
+  the layout and theme rules are repeated in `PREAMBLE`.) So four things that don't depend on the AI reading the document:
+  1. **`PREAMBLE`** (`acp/mod.rs`, command-line agents) and **`SYSTEM_INTRO`** (`ai/chat.rs`, the built-in agent) say it in
+     one sentence: use the attached models, never the browser's, look at `speech_models`, read the section, check `appStatus` in the page.
+  2. **The first paragraph of `guidelines.md`** (inside the first 2,000 characters) says it too.
+  3. **`data_inspect_shape` has `speech_models`** (`read_aloud`, `speech_to_text`: what to call each, or null): what is
+     attached right now, never an address or path (`nudges::Attached::of`).
+  4. **A write-time nudge** (`nudges::speech_nudges`): a file that uses `speechSynthesis.speak(` or
+     `new SpeechSynthesisUtterance(` without `notesApi.speak(`, or `new (webkit)SpeechRecognition(` without
+     `notesApi.transcribe(`, gets a nudge in the write result that says what is attached at that moment (or that nothing
+     is yet) and what to call. Comments that only name the API don't trigger it.
+  The page itself also checks `appStatus.get().speech` when it loads, so the button follows the user adding or removing a
+  voice without the AI being asked again. Tested in `nudges.rs` and `tests/mcp_tools.rs`. **Not tested:** whether a real
+  Claude Code, Gemini or Ollama model now builds the button on `notesApi.speak` the first time: that depends on the model.
+* **Limits** (`speech.rs`): 5,000 characters a call (`MAX_TEXT_CHARS`: about five minutes of speech, which takes a
+  processor with no graphics card about a minute and a half), 60 MB of sound back, one text at a time process-wide (a
+  second is refused at once with "still being read"; the guidelines tell a page to send pieces and wait for each),
+  5 minutes for a program, then it is killed. Text and sound are written only for a program that asked for a file, in
+  `<home>/voice/tmp/` and deleted when the work is done whatever its result; anything older than an hour is swept at the next use.
+* **Cost.** Kokoro loads for every call (about 1.3 s) and then speaks at about a third of real time on a processor
+  (8 s of speech in 2.6 s). A long note is read in pieces, a paragraph at a time with the first one short, and the page
+  asks for the next piece while the current one plays. A long-lived worker, or a speech *server*, would remove the load;
+  not built.
+* **Tested.** `speech.rs`, `config.rs` and `ai/mod.rs` unit tests (a fake server, stand-in programs, the helper run for real
+  against a stand-in `kokoro_onnx` module, a download that is not the expected file); `e2e/tests/speech.spec.ts` (a mock
+  server and a stand-in program end to end through the screen and `notesApi`, playing what `speak` gives in the page, a refusal,
+  a server that answers with an mp3, a non-local address, the setup-only gate, one text at a time, and the real Kokoro, linked
+  into the test's folder from the real app folder, skipped where there is none). Run by hand: the helper's own `install` (a
+  private environment, kokoro-onnx 0.6.1, both model files checked), and speech from several voices read back by
+  faster-whisper word for word. **Not tried:** an actual loudspeaker (the tests check what was handed to the audio engine and
+  that `play()` resolved, not what came out), and macOS or Linux.
 
 ## Connect an external agent (MCP)
 
@@ -792,7 +953,8 @@ header is the same height as the title bar and drags the window like it (double-
   without the token any user on the machine, or a sandboxed app, could rewrite the UI. A program
   running as you can still read the token, but it could also write the UI folder directly.
 - Window capabilities: the AI-written UI can only call the data, error-reporting
-  and escape-hatch commands. Only the AI panel (matched by web view label, not by window) can drive the agent.
+  and escape-hatch commands (and `voice_transcribe`, which takes a recording and nothing that chooses a program,
+  model or address: see *Speech to text*; and `speech_speak` and `speech_voices`, the same for reading aloud). Only the AI panel (matched by web view label, not by window) can drive the agent.
 - **The agent's events have secret names.** Tauri delivers an event to every web view that listens for its
   name, whatever web view it was sent to, and the AI-written UI shares the panel's window. So the agent's
   progress events (reply text, tool calls and their arguments, permission prompts) are named

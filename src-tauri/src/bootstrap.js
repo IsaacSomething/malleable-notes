@@ -36,6 +36,29 @@
     });
   };
 
+  // Speech to text, with the model the user set up under AI, Local Models (voice.rs). `wav` is a
+  // recording as a WAV file; the answer is its text. The page can't choose the model, a program or an
+  // address: it only hands over the sound, and the model runs on this computer.
+  const MAX_RECORDING = 25 * 1024 * 1024; // the most the core takes
+  const transcribe = async (wav) => {
+    if (!(wav instanceof Blob)) throw new TypeError('transcribe needs a Blob: the recording as a WAV file');
+    if (wav.size > MAX_RECORDING) throw new Error("a recording over 25 MB can't be turned into text");
+    return invoke('voice_transcribe', new Uint8Array(await wav.arrayBuffer()));
+  };
+
+  // Reading aloud, with the voice the user set up under AI, Local Models (speech.rs). The answer is the
+  // text spoken, as a WAV `Blob` a page plays with `new Audio(URL.createObjectURL(blob))`. The page can't
+  // choose the model, a program or an address; it may pick one of the voices `speechVoices()` lists, and a
+  // speed from 0.5 to 2. The core takes about 5,000 characters at a time, one text at a time.
+  const speak = async (text, options = {}) => {
+    const bytes = await invoke('speech_speak', {
+      text: String(text ?? ''),
+      voice: options?.voice == null ? null : String(options.voice),
+      speed: Number.isFinite(options?.speed) ? options.speed : null,
+    });
+    return new Blob([bytes], { type: 'audio/wav' });
+  };
+
   // 1. Data SDK. Frozen and non-writable so generated code can't clobber it.
   const api = Object.freeze({
     list: (filter = {}) => invoke('items_list', { filter }),
@@ -51,6 +74,11 @@
     attach,
     attachments: (itemId) => invoke('attachments_list', { itemId: String(itemId) }),
     openAttachment: (ref) => invoke('attachment_open', { id: attachmentId(ref) }),
+    // Speech to text with the user's own model: only while appStatus.get() says `voice` is not null.
+    transcribe,
+    // Reading aloud with the user's own voice model: only while appStatus.get() says `speech` is not null.
+    speak,
+    speechVoices: () => invoke('speech_voices'),
     // Not data, but what code needs when a link isn't an <a href>: see 6, below.
     openLink: (url) => invoke('link_open', { url: String(url ?? '') }),
   });
@@ -59,7 +87,9 @@
   // 1b. What the core knows that an interface may show (read-only): the AI's state,
   // the last change an AI made to the UI, and the name the user gave the app.
   // The status bar is built on this.
-  //   get() -> { ai: { state, agent, message }, last_ui_change: { summary, time } | null, app_name }
+  //   get() -> { ai: { state, agent, message }, last_ui_change: { summary, time } | null, app_name,
+  //              voice: { label } | null,   (voice: the speech-to-text model, for notesApi.transcribe)
+  //              speech: { label, voice } | null }   (speech: the read-aloud voice, for notesApi.speak)
   //   onChange(cb) calls cb now and whenever the status changes; returns a stop function.
   //   openCommandBar() opens the AI panel, or closes it if it is open (the status bar's AI item).
   //   onOpenNote(cb) registers what shows a note: the user clicked the name of a note in an answer in the AI

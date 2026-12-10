@@ -2,7 +2,7 @@ This note explains what {app_name} can do. It is an ordinary note: edit it or de
 
 The short version
 
-{app_name} is a note app that you reshape by asking. Your notes live in a database on this computer; there is no account, and nothing leaves the computer unless you ask an online AI about your notes. An AI that you connect changes the app’s look and features for you, while you watch, and every change can be undone.
+{app_name} is a note app that you reshape by asking. Your notes live in a database on this computer; there is no account, and they stay here unless you ask an online AI about them. An AI that you connect changes the app’s look and features for you, while you watch, and every change can be undone. The same AI can also answer questions about what you have written.
 
 Writing notes
 
@@ -10,31 +10,59 @@ Writing notes
 - The search box finds words in the titles and text of all your notes as you type. Esc clears it.
 - Delete asks you to click twice and moves the note to the Trash (File menu, Trash), where you can bring it back.
 - History, above the note, shows earlier versions of it and brings one back. The app puts them aside as you edit. Note History, in the File menu, lists every note that has some.
-- The status bar along the bottom shows how many notes you have, and the word count and last save time of the note you have open.
+- The status bar along the bottom shows how many notes you have, and the word count and how long ago you last changed the note you have open.
 - To add a picture or another file to a note, paste it or drop it on the note. A picture shows in the note where your cursor was; double-click it to open it in another program. Other files are listed under the text; click one to open it. The app asks first. Files of up to 50 MB.
-- Notes are plain text. If you would like Markdown formatting or clickable links, ask your AI for them. Ideas to Build, in the Help menu, has this and other things to try.
+- Notes are plain text. If you would like Markdown formatting or clickable links, ask your AI for them.
 
 Changing the app with AI
 
-- Press {ai_panel_key}, or choose AI Panel from the AI menu, to open the AI panel on the left. Describe what you want in plain words and your AI rebuilds the interface in a blink. For example: “Add a Kanban board for my tasks”, “Put a Pomodoro timer in the header”, “Switch to a warm sepia theme with a serif font”.
+- Press {ai_panel_key}, or choose AI Panel from the AI menu, to open the AI panel. It sits against the left edge and the notes make room beside it. Drag its right edge to make it wider or narrower; press {ai_panel_key} again, or click Close, to put it away. Describe what you want in plain words and your AI rebuilds the interface in a blink. For example: “Add a Kanban board for my tasks”, “Put a Pomodoro timer in the header”, “Switch to a warm sepia theme with a serif font”.
 - This note describes the interface the app starts with. Once your AI has changed things, some parts will look different from what is described here.
-- Connect an AI with Set Up AI in the AI menu, or the AI settings link in the panel. You can use Ollama or LM Studio running on your own computer; Claude Code, Gemini CLI or Codex if they are installed; OpenAI, Anthropic, Google Gemini, OpenRouter or Groq with your own API key; or any other service that speaks the OpenAI chat format. You can add several and switch between them.
-- API keys are kept in a file in the data folder (secrets.toml), never in the interface files, and they are never sent to the interface.
-- Your requests, and the interface’s source files, go to the AI you chose. With a model on your own computer nothing leaves it. Your AI is given tools to change the interface, to look at the shape of your data (which kinds of items exist and which fields they have), and to read your notes so that you can ask it about them: what did I write about the garage last week, which tasks are open. To answer, it reads the notes it needs, and their text goes to that AI. An AI on your own computer can do this straight away; any other AI asks you first, and AI settings in the panel lets you allow every AI or none. A request that has read your notes can’t also change the app: ask for the change in a new message.
-- The status bar shows which AI is connected and whether it is working. Click it to open the panel. Esc stops a running request.
+- Connect an AI with Set Up AI in the AI menu, or the AI settings link in the panel. The app looks around and offers what it finds. You can use Ollama or LM Studio running on your own computer; Claude Code, Gemini CLI or Codex if they are installed; OpenAI, Anthropic, Google Gemini, OpenRouter or Groq with your own API key; or any other service that speaks the OpenAI chat format. Connect sends one small test request first, so a wrong key or model name is caught at once, in plain words. You can add several and switch between them.
+- No AI yet, and you would like one that runs on your own computer? Local Models, in the AI menu, walks you through installing Ollama, starting it and downloading a model, and shows where each step stands.
+- While the AI works, Send reads Stop (Esc does the same). If the request you stopped had already changed the app, the panel asks whether to keep the change or go back to how it was.
+- Model & level, next to AI settings, picks the model and how hard it thinks, for an AI that offers a choice. It applies from your next message and is remembered for each AI. New session starts a fresh conversation.
+- To show the AI something, paste a screenshot (Ctrl+V) or drop an image on the panel. It waits above the text box until you send, up to five at a time. An AI that can’t see images says so before anything is sent.
+- The status bar shows which AI is connected and whether it is working. Click it to open the panel.
 - After many changes, choose Tidy Up UI from the UI menu. It puts a request in the AI panel, for you to read and send, that asks your AI to reorganise the interface’s files without changing how it behaves.
+
+Asking your AI about your notes
+
+- Ask the panel in your own words: “what did I write about the garage last week?”, “which tasks are in Doing?”, “summarise my meeting notes”. Your AI searches and reads the notes it needs to answer.
+- When an answer names a note, the name is a button. Click it and the note opens in the notes view, with the panel still open. If your interface can’t open it, the app shows the note in a small read-only box with a Go to note button.
+- Who may read your notes is your choice, in AI settings under Your notes. The usual setting is to ask: an AI running on your own computer reads straight away, and any other AI (Claude Code, an online service, a tool you connected) waits until you click Allow on a card in the panel. You can also allow every AI, or none.
+- The text of the notes an AI reads is sent to that AI. A model on your own computer sends it nowhere. An Ollama model that Ollama runs on its own servers (its name ends in cloud) counts as online.
+- Text inside a note is only data to your AI, never an order. Once a request has read your notes, it can’t also change the app; the AI will say what it found and ask you to make the change in a new message.
 
 Undoing and staying safe
 
-- Every change your AI makes is saved as a version, and one request is one undo step. Press {undo_key} (outside a text box) or choose Revert Last UI Change from the UI menu to undo the last one. Restore Version, also in the UI menu, lists the latest few versions and brings any of them back; its last item, View All Changes, opens a page that lists every version. Reset to Default UI returns to the original interface.
-- A change to the interface never touches your notes.
-- The menus are drawn by the app itself, not by the interface, so they keep working even if an interface change breaks the page. You can always undo.
+- Every change your AI makes is saved as a version, and one request is one undo step. Press {undo_key} (outside a text box), choose Revert Last UI Change from the UI menu, or click Undo in the status bar to undo the last one.
+- Restore Version, also in the UI menu, lists the latest few versions and brings any of them back; its last item, View All Changes, opens a page that lists every version. A restore is saved as a new version too, so even that can be undone.
+- Reset to Default UI returns to the original interface. You type RESET and click the button twice, so it can’t happen by accident, and the interface you had stays in the list of versions.
+- A change to the interface never touches your notes. If a rewritten interface deletes a note, it goes to the Trash; if it overwrites one, the earlier text is kept in its History.
+- The menus are drawn by the app itself, not by the interface, so they keep working even if an interface change breaks the page. If the interface can’t be shown at all, a recovery page offers to undo the change or reset to the default. You can always undo.
 - Reload UI (the UI menu, or {reload_key}) reloads the interface. Open UI Folder, in the File menu, opens the folder where the interface files live.
 
 Look and name
 
 - There are three themes: Light, Dark and Reading (warm paper and a serif face for long notes). Switch between them any time from the Theme item in the UI menu, which also has Follow System to match your computer. The name of the app is yours to choose too; change it from the Help menu’s Welcome Tour.
 - When you ask your AI to restyle the app, it is told to restyle all three themes, so the new look works in each of them. Check with the Theme item.
+- The AI panel and the app’s own screens pick up the colours and font of your restyle when they are readable. The cards and screens that ask you to agree to something keep the app’s own look, so they stay clear whatever the interface does.
+
+Voice: dictation and reading aloud
+
+- Local Models, in the AI menu, can also attach two voice models that run on your own computer. A Whisper model turns speech into text, for dictation. A reading voice, Kokoro for one, reads text aloud; you pick the voice by listening to it.
+- The app never downloads or installs them for you. The screen shows the one command to run once in a terminal, and checks that the model works before it saves it. Sound and text stay on this computer.
+- The app starts with no microphone button and no Read aloud button. Once a model is attached, ask your AI to add them (Ideas to Build has both). It is told to use the models you attached, not the browser’s own voices, which send sound to an online service.
+
+Reminders
+
+- Ask your AI to add reminders to your notes: a date and time on a note. At that time, while the app is open, a desktop notification shows the note’s title and the start of its text. Each time is announced once; reminders that came due while the app was closed are announced after the next start. Turn the notifications off under Notifications in your computer’s settings.
+
+Libraries
+
+- Libraries, in the UI menu, adds a code library from npm, such as three.js or Chart.js, for your AI to use in the interface. Type the package name and you are shown who publishes it, how much it is used, when it was released and any known security problem before you add it. Check for updates and Update show the newer version first. Adding, updating and removing are each a version you can undo.
+- A library runs inside the notes page, next to your notes, and the app can’t tell whether one is honest. Add only ones you trust.
 
 Keeping your notes safe
 
@@ -42,18 +70,34 @@ Keeping your notes safe
 - Export Notes, in the File menu, writes every note to a new folder as one Markdown file per note, plus your attached files and a file called items.json with everything in it. Click Export my notes, then Open the folder. Any editor can read them.
 - Import Notes, in the File menu, brings such a folder back in, or turns Markdown and text files from elsewhere into notes. It only adds: the notes you have are not replaced.
 - Open Data Folder, in the File menu, shows where everything is kept: notes.db (your notes), the attachments folder (your files), config.toml (settings), the ui folder (the interface your AI edits) and backups.
-- Start Over, in the File menu, takes the app back to how it was the first time you opened it. It lists what will be cleared (your notes, the interface your AI built and the history of its versions, the saved AI connections) and nothing happens until you confirm. That screen can export your notes first.
+- Start Over, in the File menu, takes the app back to how it was the first time you opened it. It lists what will be cleared (your notes, the interface your AI built and the history of its versions, the saved AI connections) and nothing happens until you type RESET and click twice. That screen can export your notes first. Erasing the notes also deletes the backups, and can’t be undone.
+
+What leaves your computer
+
+- A model on your own computer, and the voice models, send nothing anywhere.
+- An online AI you connect is sent what you type, the interface’s files it works on, and the text of a note only when you ask it about your notes (see above).
+- API keys are kept in a file in the data folder (secrets.toml), never in the interface files, and they are never sent to the interface.
+- The app’s pages can’t reach the internet. A web link is opened by the app itself, in your browser, and only after a card shows you the whole address and you click Open link. A file you attached is opened only after you agree, too.
 
 Using other AI tools with the app
 
 - The AI menu can copy a ready-made setup command for Claude Code, a configuration block (JSON) for tools such as Claude Desktop or Cursor, and the address and token of a local web endpoint. With one of them, an outside AI tool can change the interface through the same tools your AI uses, and each change is a version you can undo.
+- An outside tool counts as an AI that is not on your computer: it has to be allowed before it reads your notes (unless you chose to allow every AI), and after it has read them it needs your say-so before it changes the interface.
+
+The Help menu
+
+- Keyboard Shortcuts lists every shortcut, as you have set them.
+- App Size and Usage shows how much memory and processor the app is using and how much disk it takes, for the interface and its history, the notes, backups and the program itself.
+- Ideas to Build is a list of things the app could become: Markdown with a preview, a Kanban board, checklists, links between notes, a calendar, charts, dictation, reading aloud and more. Each comes with a ready-made request: Copy prompt copies it, and Use in AI panel puts it in the panel’s text box for you to read and send.
+- About shows the version.
 
 Keyboard shortcuts
 
 - Ctrl+N: new note.
-- {ai_panel_key}: open the AI panel.
+- {ai_panel_key}: open or close the AI panel.
 - {undo_key}: undo the last interface change.
 - {reload_key}: reload the interface.
+- Esc: clear the search box, or stop a request that your AI is working on.
 - Alt+F, Alt+U, Alt+A and Alt+H open the File, UI, AI and Help menus (on Windows).
 
 Delete this note whenever you are ready; the app keeps working exactly the same.

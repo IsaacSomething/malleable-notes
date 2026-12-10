@@ -10,7 +10,9 @@
 //! the AI panel): a solid `position: fixed; inset: 0` box, or `100vh` / `100vw` sizes. And it
 //! warns when a restyle would leave out one of the three themes (light, dark, reading): a token
 //! file without the reading theme or without dark values, hard-coded colours in a feature's CSS,
-//! or `prefers-color-scheme` in a feature.
+//! or `prefers-color-scheme` in a feature. And when a page reads aloud or listens with the browser's own
+//! engines (`speechSynthesis`, `SpeechRecognition`) instead of the models the user attached
+//! (`notesApi.speak`, `notesApi.transcribe`); that nudge says what is attached right now.
 //!
 //! They are advice, not errors: nothing is rejected.
 
@@ -222,8 +224,70 @@ fn notification_nudges(written: &str, text: &str) -> Vec<String> {
     )]
 }
 
-/// Nudges for a UI file that was just written (or deleted) at `written`.
+/// The speech models the user has attached on this computer (AI, Local Models), as far as a page's
+/// code has to know: what to call each, or `None` while there is none.
+#[derive(Debug, Clone, Default)]
+pub struct Attached {
+    /// The voice that reads aloud, such as "Kokoro, voice af_heart".
+    pub speech: Option<String>,
+    /// The speech-to-text model, such as "faster-whisper · medium".
+    pub voice: Option<String>,
+}
+
+impl Attached {
+    /// What is saved right now (the user can add or remove a model at any time, so this is read again for each use).
+    pub fn of(ai: &crate::ai::AiSettings) -> Self {
+        Attached {
+            speech: crate::speech::status(&ai.speech()).map(|s| match s.voice {
+                Some(voice) => format!("{}, voice {voice}", s.label),
+                None => s.label,
+            }),
+            voice: crate::voice::status(&ai.voice()).map(|v| v.label),
+        }
+    }
+}
+
+/// A page that speaks or listens with the browser's own engines instead of the models the app offers.
+///
+/// An AI that is asked for a "read aloud" button reaches for `speechSynthesis` unless it was told otherwise,
+/// and the rules that tell it (the guidelines' "Reading aloud" and "Speech to text") are far down a long
+/// document that some agents cut off after about 2,000 characters. So the check is made here, on what
+/// it wrote, and says what is attached right now. A file that also calls the app's own `notesApi.speak`
+/// or `notesApi.transcribe` is left alone.
+fn speech_nudges(written: &str, text: &str, attached: &Attached) -> Vec<String> {
+    if extension(written) == "css" {
+        return Vec::new();
+    }
+    let flat = squash(text);
+    let mut out = Vec::new();
+    if (flat.contains("speechsynthesis.speak(") || flat.contains("newspeechsynthesisutterance(")) && !flat.contains("notesapi.speak(") {
+        let now = match &attached.speech {
+            Some(what) => format!("The user has a voice attached on this computer ({what}): use it."),
+            None => "The user can attach a voice that runs on this computer (AI, Local Models), and has none yet: build for it.".to_string(),
+        };
+        out.push(format!(
+            "{written} reads aloud with the browser's own voice (speechSynthesis), the robotic system default. {now} Check `(await appStatus.get()).speech` when the page loads: when it is not null, speak with `notesApi.speak(text)`, which resolves to a WAV Blob to play with `new Audio(URL.createObjectURL(blob))` from the user's click (at most 5,000 characters a call: a paragraph at a time, the first one short, one call at a time). While it is null, draw the button disabled with a hint that a voice can be added under AI, Local Models, so it works as soon as one is added; don't fall back to speechSynthesis. Details: \"Reading aloud\" in the ui://guidelines resource."
+        ));
+    }
+    if (flat.contains("newspeechrecognition(") || flat.contains("newwebkitspeechrecognition(")) && !flat.contains("notesapi.transcribe(") {
+        let now = match &attached.voice {
+            Some(what) => format!("The user has a speech-to-text model attached on this computer ({what}): use it."),
+            None => "The user can attach a speech-to-text model that runs on this computer (AI, Local Models), and has none yet: build for it.".to_string(),
+        };
+        out.push(format!(
+            "{written} listens with the browser's own speech recognition, which sends sound to an online service and does not work in this app. {now} Check `(await appStatus.get()).voice` when the page loads: when it is not null, record with getUserMedia, make a WAV and call `notesApi.transcribe(wavBlob)`, which resolves to the text. While it is null, draw the button disabled with a hint that a model can be added under AI, Local Models. Details: \"Speech to text\" in the ui://guidelines resource."
+        ));
+    }
+    out
+}
+
+/// Nudges for a UI file that was just written (or deleted) at `written`, when no speech model is attached.
 pub fn check(ui_dir: &Path, written: &str) -> Vec<String> {
+    check_with(ui_dir, written, &Attached::default())
+}
+
+/// Nudges for a UI file that was just written (or deleted) at `written`, given what the user has attached.
+pub fn check_with(ui_dir: &Path, written: &str, attached: &Attached) -> Vec<String> {
     let mut out = Vec::new();
     let ext = extension(written);
     let is_code = matches!(ext.as_str(), "js" | "mjs" | "css" | "html" | "htm");
@@ -232,6 +296,7 @@ pub fn check(ui_dir: &Path, written: &str) -> Vec<String> {
     if is_code && !written.starts_with("vendor/") {
         if let Ok(text) = std::fs::read_to_string(ui_dir.join(written)) {
             out.extend(layout_nudges(written, &text));
+            out.extend(speech_nudges(written, &text, attached));
             out.extend(theme_nudges(written, &text));
             out.extend(notification_nudges(written, &text));
             let lines = text.lines().count();
@@ -525,6 +590,68 @@ mod tests {
         assert!(js("new Notification('hi')")[0].contains("meta.remind_at"));
         assert!(js("await Notification.requestPermission()")[0].contains("meta.remind_at"));
         assert!(js("const n = new NotificationBanner(); // notification").is_empty());
+    }
+
+    #[test]
+    fn reading_aloud_with_the_browsers_voice_points_at_the_voice_that_is_attached() {
+        let d = ui();
+        let js = |text: &str, attached: &Attached| {
+            std::fs::write(d.path().join("features/notes/speak.js"), text).unwrap();
+            check_with(d.path(), "features/notes/speak.js", attached)
+        };
+        let kokoro = Attached { speech: Some("Kokoro, voice af_heart".into()), voice: None };
+        let say = "const u = new SpeechSynthesisUtterance(text); window.speechSynthesis.speak(u);";
+
+        let n = js(say, &kokoro);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].contains("Kokoro, voice af_heart") && n[0].contains("notesApi.speak(text)"), "{n:?}");
+        assert!(n[0].contains("appStatus.get()).speech"), "the page must check at run time too: {n:?}");
+
+        // Nothing attached yet: the same fault, told so the button works once one is added.
+        let n = js(say, &Attached::default());
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].contains("has none yet") && n[0].contains("AI, Local Models"), "{n:?}");
+
+        // A file that calls the app's own voice, a comment that names the API, and a stylesheet are fine.
+        assert!(js("const blob = await notesApi.speak(text); new Audio(URL.createObjectURL(blob)).play();", &kokoro).is_empty());
+        assert!(js("// not speechSynthesis: that is the robotic one\nconst x = 1;", &kokoro).is_empty());
+        assert!(js("const u = new SpeechSynthesisUtterance(t); speechSynthesis.speak(u); notesApi.speak(t)", &kokoro).is_empty());
+        std::fs::write(d.path().join("features/notes/speak.css"), ".speechSynthesis.speak( {}").unwrap();
+        assert!(check_with(d.path(), "features/notes/speak.css", &kokoro).is_empty());
+        // `check` is the same with nothing attached.
+        std::fs::write(d.path().join("features/notes/speak.js"), say).unwrap();
+        assert!(check(d.path(), "features/notes/speak.js")[0].contains("has none yet"));
+    }
+
+    #[test]
+    fn listening_with_the_browsers_recognition_points_at_the_model_that_is_attached() {
+        let d = ui();
+        let js = |text: &str, attached: &Attached| {
+            std::fs::write(d.path().join("features/notes/dictate.js"), text).unwrap();
+            check_with(d.path(), "features/notes/dictate.js", attached)
+        };
+        let whisper = Attached { speech: None, voice: Some("faster-whisper · medium".into()) };
+        let n = js("const r = new webkitSpeechRecognition(); r.start();", &whisper);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].contains("faster-whisper · medium") && n[0].contains("notesApi.transcribe(wavBlob)"), "{n:?}");
+        let n = js("const r = new SpeechRecognition(); r.start();", &Attached::default());
+        assert!(n[0].contains("has none yet"), "{n:?}");
+        assert!(js("const text = await notesApi.transcribe(wav); // not SpeechRecognition()", &whisper).is_empty());
+        // Reading aloud is not dictation: a voice that reads does not hide a recogniser.
+        let both = Attached { speech: Some("Kokoro".into()), voice: None };
+        assert_eq!(js("new SpeechRecognition()", &both).len(), 1);
+    }
+
+    #[test]
+    fn the_voice_nudge_survives_the_cap_behind_layout_nudges_only() {
+        let d = ui();
+        std::fs::write(d.path().join(MAP_FILE), "nothing").unwrap();
+        for i in 0..10 {
+            feature(&d, &format!("f{i}"));
+        }
+        std::fs::write(d.path().join("features/notes/speak.js"), "speechSynthesis.speak(new SpeechSynthesisUtterance(t));").unwrap();
+        let n = check_with(d.path(), "features/notes/speak.js", &Attached::default());
+        assert!(n.len() <= MAX_NUDGES && n[0].contains("speechSynthesis"), "{n:?}");
     }
 
     #[test]

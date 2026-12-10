@@ -93,6 +93,7 @@ button.chip:hover { text-decoration: underline; text-decoration-color: var(--lin
 .row .detail { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .found .extra { margin-top: 12px; }
 .panel.found { margin-top: 18px; }
+#voice-model h3.sub, #speech-model h3.sub { margin: 30px 0 4px; }
 .panel.found > h3 + p { margin-bottom: 2px; }
 .panel.library > .status { margin-top: 8px; }
 form.inline > input { flex: 1; min-width: 0; }

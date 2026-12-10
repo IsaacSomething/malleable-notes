@@ -29,6 +29,8 @@ export interface AppOptions {
   notesAccess?: 'allow' | 'deny';
   /** Extra environment variables for the app. */
   env?: Record<string, string>;
+  /** Extra command-line arguments for the web view (for example a fake microphone). */
+  browserArgs?: string;
   /** Use this text as `config.toml` instead of one made from the options above. For a broken one:
    * the app is then expected to open on a setup screen. */
   config?: string;
@@ -118,7 +120,7 @@ export class App {
       ...process.env,
       ...options.env,
       MALLEABLE_NOTES_HOME: home,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort}`,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort} ${options.browserArgs ?? ''}`.trim(),
       WEBVIEW2_USER_DATA_FOLDER: path.join(dir, 'webview2'),
       RUST_LOG: 'info',
     };

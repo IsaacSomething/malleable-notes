@@ -222,6 +222,44 @@ async fn housekeeping_nudges_follow_the_agent_around() {
     assert!(text(&r).contains("still mentions features/board/"), "{}", text(&r));
 }
 
+/// An AI asked for a "read aloud" button reaches for the browser's own voice unless it is told what the
+/// user attached. The tools tell it: the shape lists the models, and a page that uses the browser's voice
+/// gets a nudge that names the one that is there (or says there is none yet).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_reads_with_the_browsers_voice_is_pointed_at_the_attached_voice() {
+    use malleable_notes_lib::config::{SpeechConfig, VoiceConfig};
+    let h = harness().await;
+    // The same page each time, with a number so that the write is a change.
+    async fn write(h: &Harness, n: u32) -> String {
+        let page = format!("// {n}\nconst u = new SpeechSynthesisUtterance(text); window.speechSynthesis.speak(u);\n");
+        text(&call(h, "ui_write_file", json!({"path": "features/notes/speak.js", "content": page, "summary": "Read aloud"})).await)
+    }
+
+    // Nothing attached: the shape says so, and the nudge tells the AI to build for a voice to be added.
+    let shape: Value = serde_json::from_str(&text(&call(&h, "data_inspect_shape", json!({})).await)).unwrap();
+    assert!(shape["speech_models"]["read_aloud"].is_null() && shape["speech_models"]["speech_to_text"].is_null(), "{shape}");
+    let t = write(&h, 1).await;
+    assert!(t.contains("speechSynthesis") && t.contains("has none yet") && t.contains("appStatus.get()).speech"), "{t}");
+
+    // A voice and a Whisper attached: the shape names them (never an address or path), and so does the nudge.
+    h.state
+        .ai
+        .set_speech(SpeechConfig { kind: "kokoro".into(), label: "Kokoro".into(), model: "kokoro-v1.0".into(), voice: "af_heart".into(), command: "python".into(), ..Default::default() })
+        .unwrap();
+    h.state.ai.set_voice(VoiceConfig { kind: "faster-whisper".into(), label: "faster-whisper".into(), model: "medium".into(), command: "python".into(), ..Default::default() }).unwrap();
+    let shape = text(&call(&h, "data_inspect_shape", json!({})).await);
+    assert!(shape.contains("Kokoro, voice af_heart") && shape.contains("faster-whisper · medium"), "{shape}");
+    assert!(!shape.contains("python"), "no program or path in the shape: {shape}");
+    let t = write(&h, 2).await;
+    assert!(t.contains("The user has a voice attached on this computer (Kokoro, voice af_heart)") && t.contains("notesApi.speak(text)"), "{t}");
+    assert!(t.starts_with("Success: UI reloaded cleanly."), "advice, not an error: {t}");
+
+    // Using the app's own voice clears it.
+    let own = "const blob = await notesApi.speak(text); new Audio(URL.createObjectURL(blob)).play();\n";
+    let r = call(&h, "ui_write_file", json!({"path": "features/notes/speak.js", "content": own, "summary": "Use the voice"})).await;
+    assert!(!text(&r).contains("speechSynthesis"), "{}", text(&r));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn jail_and_protection() {
     let h = harness().await;
