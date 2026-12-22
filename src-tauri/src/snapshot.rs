@@ -13,7 +13,9 @@ use serde::Serialize;
 use crate::paths::{self, ERRORS_LOG};
 
 mod pack;
+mod update;
 pub use pack::{start_housekeeping, Packed};
+pub use update::Updated;
 
 pub struct Snapshots {
     ui_dir: PathBuf,

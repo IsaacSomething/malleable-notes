@@ -690,7 +690,7 @@ function problemView() {
 // ---------------------------------------------------------------- all changes
 
 // The commit message of each version starts with a tag saying where it came from.
-const VERSION_KINDS = { agent: 'AI change', manual: 'Edited by hand', restore: 'Restored', reset: 'Reset', auto: 'Automatic snapshot', library: 'Library' };
+const VERSION_KINDS = { agent: 'AI change', manual: 'Edited by hand', restore: 'Restored', reset: 'Reset', auto: 'Automatic snapshot', library: 'Library', update: 'App update' };
 
 function describeVersion(v) {
   const m = /^\[([a-z]+)\]\s*(.*)$/.exec(v.summary || '');

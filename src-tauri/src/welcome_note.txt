@@ -38,6 +38,7 @@ Undoing and staying safe
 
 - Every change your AI makes is saved as a version, and one request is one undo step. Press {undo_key} (outside a text box), choose Revert Last UI Change from the UI menu, or click Undo in the status bar to undo the last one.
 - Restore Version, also in the UI menu, lists the latest few versions and brings any of them back; its last item, View All Changes, opens a page that lists every version. A restore is saved as a new version too, so even that can be undone.
+- When you install a newer version of the app, its fixes to the interface are added to yours as one version you can undo. If your AI changed the same part, the AI panel opens with a request asking your AI to add them, for you to read and send.
 - Reset to Default UI returns to the original interface. You type RESET and click the button twice, so it can’t happen by accident, and the interface you had stays in the list of versions.
 - A change to the interface never touches your notes. If a rewritten interface deletes a note, it goes to the Trash; if it overwrites one, the earlier text is kept in its History.
 - The menus are drawn by the app itself, not by the interface, so they keep working even if an interface change breaks the page. If the interface can’t be shown at all, a recovery page offers to undo the change or reset to the default. You can always undo.

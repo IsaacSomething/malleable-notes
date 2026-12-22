@@ -386,6 +386,7 @@ src-tauri/            Rust core
   src/watcher.rs      file watcher (auto-commits manual edits as "[manual] …")
   src/snapshot.rs     git2 commit / history / revert / restore / reset
   src/snapshot/pack.rs  writes the history's loose objects into one pack, now and then (libgit2 has no gc)
+  src/snapshot/update.rs  at start, merges a newer default interface's changes into the user's (UPDATE.md for the rest)
   src/nudges.rs       housekeeping advice appended to UI write results
   src/mcp/            MCP tools + guidelines, local socket and HTTP transports
   src/ai/             provider settings, setup probes (probe.rs), built-in API agent (chat.rs)
@@ -466,9 +467,9 @@ features/<name>/        one folder per feature: its script and its stylesheet
   that runs in a browser as it comes can be added: no build step, and no other packages to fetch.
 * **Which default it started from.** `ui/.default-ui.json` holds the release and a SHA-256 of the files of the
   default the interface was written out from (first run, reset; `paths.rs`). It is part of every version, so undo
-  and restore carry it with the files it describes, and the dot keeps it from the AI's file tools. Nothing reads it
-  yet. A later release can compare it with `paths::default_ui_stamp()`, and the version that brought the value in
-  holds the untouched default, to merge against. No file means the interface is from before 0.1.0 was released.
+  and restore carry it with the files it describes, and the dot keeps it from the AI's file tools. The update at
+  start reads it (*Updating an interface the AI has changed*, below). No file means the interface is from before
+  0.1.0 was released.
 * **Map file.** Agents are told (server instructions, guidelines and the first prompt) to read
   `FEATURES.md` first and update it with every change.
 * **Housekeeping nudges.** Every `ui_write_file` / `ui_write_files` / `ui_patch_file` / `ui_delete_file` result may end with
@@ -481,6 +482,49 @@ features/<name>/        one folder per feature: its script and its stylesheet
 * **UI → Tidy Up UI** puts a "restructure without changing behaviour" request in the AI panel for
   you to review and send. On an older UI it first installs `core/features.js` (as its own undoable
   commit) so the request can rely on it. Run it after many changes to keep the files tidy.
+
+## Updating an interface the AI has changed
+
+The default interface is copied into `ui/` once, so on its own a fix to `default-ui/` would reach only new and reset
+interfaces. At every start, `Snapshots::update_default` (`src/snapshot/update.rs`, called in `lib.rs` before the
+watcher starts and the window is made) compares the stamp in `ui/.default-ui.json` with this build's default
+(`paths::DefaultUi`). When they differ it brings the change in as **one version** (`[update] …`, "App update" on the
+All changes screen), so one undo takes it back.
+
+* **A three-way merge, file by file.** The base is the default the interface started from: `refs/defaults/<fingerprint>`
+  (kept by an earlier update), or else the oldest version whose stamp names that fingerprint *and* whose files hash to
+  it (the first version, a reset), so a version the AI changed is never taken for the default. An interface with no
+  stamp (from before 0.1.0) uses its newest reset or its first version, unchecked; a wrong base makes the merge keep
+  more of the interface, not less. Then, for each file of the old or the new default:
+  * the default didn't change it, or the interface already has the new text: left alone;
+  * the interface has it as it came: it takes the new default's version (a new file is added);
+  * both changed it: `git2::merge_file`, written if the two changes don't touch;
+  * a file the default removed goes only if the interface has it as it came and no file that stays names it;
+  * anything else (a clash, a file the AI deleted or renamed, a new default file whose name the AI already used, a
+    removed file still named somewhere) is left as it is and described, with the default's change as a diff, in
+    `ui/UPDATE.md`. An earlier update's notes stay below the new ones.
+  Line endings don't count as changes (the embedded default has CRLF where git checked it out that way), and each
+  file written keeps the line endings it had.
+* **Then** the AI panel opens with a request to read `UPDATE.md`, bring each change in and delete the file, in its
+  box and not sent (`Updated::prompt`, like Tidy Up), unless a setup screen is showing. When everything fitted,
+  nothing is said. `guidelines.md` ("Files and tools") tells the AI what the file is and not to act on it unasked.
+* **Once.** The new default is kept untouched as a commit under `refs/defaults/<fingerprint>` (not listed among the
+  versions). That reference means the update was made, so an update the user undid, or left behind by restoring an
+  older version, is not made again at the next start. A build of an older release than the stamp's leaves the
+  interface alone; two builds of one release (development) do update. Edits made while the app was closed are saved
+  first, as `[auto] snapshot before update`. If a write or the commit fails, every file is put back.
+* **Without a base** (a history made again by hand) nothing is brought in: the stamp moves on, the version says so,
+  and the next update starts from this build's default.
+* **What it can't do.** A merge that is clean as text can still be wrong as code (git has the same limit): the reload
+  reports the page's errors, and the update is one undo. A default file the AI moved is reported as gone, not
+  followed. So prefer a fix in the core (`bootstrap.js`, a Rust command) when the behaviour is not the interface's own
+  choice: that reaches everyone with no merge at all.
+* **Your own interface** (`~/.malleable-notes/ui`) gets a `default-ui/` change the same way, at the first start of a
+  rebuilt app, as one version you can undo. Nothing needs copying by hand any more.
+* **Tested** in `snapshot/update.rs` (each case above) and `e2e/tests/default-update.spec.ts` (an earlier default made
+  from this build's, with its history, before the app starts: what fits is merged, the panel opens with the request,
+  and an update that was undone stays undone across a restart). **Not tried:** a real release-to-release update of an
+  interface a real AI built.
 
 ## Run
 
@@ -531,8 +575,12 @@ these:
 
 - **Saving before leaving** (`src/leaving.rs`). A reload delivers what a page sends from `pagehide`; closing the
   window (Alt+F4, the title bar's X, Quit) and one of the app's screens taking the page's place do not. For those the
-  core dispatches a `pagehide` itself first and waits (150 ms before a screen; 600 ms before closing, so an
-  interface's own 400 ms timer fires too, then for a write under way). The default UI saves after a 400 ms pause, at
+  core dispatches a `pagehide` itself first and waits (150 ms before a screen; 1200 ms before closing, so an
+  interface's own 400 ms timer fires too even when a hidden page's timers are held to one a second, then for a write
+  under way). **On closing the window is hidden at once** (right after the `pagehide` is sent), so the wait and the web
+  views' shutdown happen out of sight and the close button feels instant (it was 0.6 to 1 s of a frozen window). A second
+  launch during that wait reaches this copy through the single-instance plugin, and `leaving::cancel` keeps the app
+  open: the window comes back and the page is reloaded (it had been told it was going). The default UI saves after a 400 ms pause, at
   least every 2 s and on `pagehide`, and keeps a note open while it can't be saved (`features/notes/save.js`).
   Shutting Windows down or logging off is not covered.
 - **Daily backup.** At startup, and then every 5 minutes while the app is open, the core makes sure today's

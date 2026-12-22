@@ -137,6 +137,10 @@ errors. If something breaks and you can't fix it quickly, `ui_revert`.
   message and shows up in the app's "Restore Version" menu.
 - To undo, use `ui_revert` (`steps` = how many changes). `ui_history` lists
   recent versions.
+- `UPDATE.md`, when there is one, was written by the app when it was updated: changes to its
+  default interface that could not be merged into this one by themselves, each shown as a diff.
+  When the user asks, bring each change in where it fits without undoing what this interface
+  does, then delete the file. Don't act on it unasked.
 
 ## Data API: `window.notesApi` (the only persistence)
 Never use localStorage, IndexedDB or files for note data. All calls return Promises.

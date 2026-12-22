@@ -17,9 +17,9 @@ From a read-only diagnostic on 8 December 2026. The code behind each item was re
 Close, but not ready to hand out: two security holes, a few ways to lose work, and no license,
 installer or logs.
 
-The default interface is copied out once, so a fix in `default-ui/` never reaches people who installed
-before it. **B1, B2 and B4 must be in before the first release.** Your own interface will not receive the
-`default-ui/` fixes by itself either: ask before copying them in.
+The default interface is copied out once. Since E7, a newer default's changes are merged into it at the
+next start, and what clashes with the AI's changes is left to the AI. **B1, B2 and B4 must be in before the
+first release.** Your own interface gets `default-ui/` fixes the same way, the first time a rebuilt app starts.
 
 **Don't make the repository public before A1 and A2 are fixed:** this file describes both holes.
 
@@ -70,10 +70,11 @@ one-line note; commit that item alone (never push); then stop and wait.
 
 - [x] ~~**E1. License.** There isn't one, so others have no clear right to use or change the code. Your choice; MIT or Apache-2.0 allow reuse.~~ Done: GPL-3.0-or-later, in `LICENSE` (it was MIT until 10 December 2026).
 - [x] ~~**E2. Say it is Windows only at first.** macOS and Linux have never run, including the network block.~~ Done: the README's install steps and the release notes say so.
-- [x] ~~**E3. Stamp the default interface's version into each installation,** so a later release knows what a user started from. Today later improvements don't reach existing users unless they reset and lose their changes.~~ Done: `ui/.default-ui.json`, kept with each version (`paths.rs`). Nothing reads it yet, so improvements still don't reach existing users.
+- [x] ~~**E3. Stamp the default interface's version into each installation,** so a later release knows what a user started from. Today later improvements don't reach existing users unless they reset and lose their changes.~~ Done: `ui/.default-ui.json`, kept with each version (`paths.rs`). Read at start since E7.
 - [ ] **E4. Build a new installer and try it on a clean Windows account.** The one in `target/release` is from 15 November; don't publish it. The README asks users to install Rust and build the app. Unsigned, Windows will warn people. *So far:* new installer built and the README now points to it; installed, used, updated and uninstalled on your own account with a fresh data folder; needs no Visual C++ runtime. Rebuilt on 9 December with G1 and G2 fixed and Start Over able to forget the interface history; the 8 December build installed, started and uninstalled. **Left:** a clean account, the SmartScreen warning on a downloaded copy, and uploading it.
 - [ ] **E5. Automated tests and installer on GitHub.** Also a cheap way to find out whether the app builds on macOS and Linux. Don't require `cargo fmt`: it would change 837 places.
 - [x] ~~**E6. Version number, release notes, README screenshot, and commit `.claude/CLAUDE.md`** (ignored by git today). A version number lets a bug report say which build it is about, and a screenshot or short clip makes the app easier to believe.~~ Done: 0.1.0, now set in `Cargo.toml` alone; `RELEASE_NOTES.md`; `docs/screenshot.png`; CLAUDE.md is committed.
+- [x] ~~**E7. Bring a newer default's fixes into an interface the AI has changed.** Without it, a user who updates keeps the old screens, or resets and loses what the AI built.~~ Done (19 December): at start, a three-way merge from the default the interface started from, as one version that can be undone; what clashes is described in `UPDATE.md` and the AI panel opens with a request to bring it in (`snapshot/update.rs`, `e2e/tests/default-update.spec.ts`). Not yet tried on a real release-to-release update.
 
 ### F. By hand, with the real thing
 

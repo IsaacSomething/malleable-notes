@@ -95,8 +95,58 @@ pub fn extract_default_ui(dest: &Path) -> Result<()> {
 pub fn default_ui_stamp() -> String {
     let mut files = Vec::new();
     collect_files(&DEFAULT_UI, &mut files);
-    let stamp = serde_json::json!({ "release": env!("CARGO_PKG_VERSION"), "files": fingerprint(files) });
+    stamp_text(env!("CARGO_PKG_VERSION"), &fingerprint(files))
+}
+
+fn stamp_text(release: &str, files: &str) -> String {
+    let stamp = serde_json::json!({ "release": release, "files": files });
     format!("{stamp}\n")
+}
+
+/// What a [`DEFAULT_UI_STAMP`] file says, read back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stamp {
+    pub release: String,
+    /// The fingerprint of the default's files.
+    pub files: String,
+}
+
+impl Stamp {
+    /// `None` for anything that is not a stamp the app wrote.
+    pub fn parse(text: &[u8]) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_slice(text).ok()?;
+        let release = value.get("release")?.as_str()?.to_string();
+        let files = value.get("files")?.as_str()?.to_string();
+        (files.len() == 64 && files.bytes().all(|b| b.is_ascii_hexdigit())).then_some(Self { release, files })
+    }
+}
+
+/// A default interface: the one in this build, or (in tests) any other.
+pub struct DefaultUi {
+    pub release: String,
+    /// What [`DEFAULT_UI_STAMP`] calls `files`.
+    pub fingerprint: String,
+    /// Each file's path (with `/`) and contents.
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+impl DefaultUi {
+    /// The default interface compiled into this build.
+    pub fn embedded() -> Self {
+        let mut files = Vec::new();
+        collect_files(&DEFAULT_UI, &mut files);
+        Self::new(env!("CARGO_PKG_VERSION"), files.into_iter().map(|(path, text)| (path, text.to_vec())).collect())
+    }
+
+    pub fn new(release: &str, files: Vec<(String, Vec<u8>)>) -> Self {
+        let fingerprint = fingerprint(files.iter().map(|(path, text)| (path.clone(), text.as_slice())).collect());
+        Self { release: release.to_string(), fingerprint, files }
+    }
+
+    /// The text of its [`DEFAULT_UI_STAMP`].
+    pub fn stamp(&self) -> String {
+        stamp_text(&self.release, &self.fingerprint)
+    }
 }
 
 fn collect_files<'a>(dir: &Dir<'a>, out: &mut Vec<(String, &'a [u8])>) {
@@ -110,7 +160,7 @@ fn collect_files<'a>(dir: &Dir<'a>, out: &mut Vec<(String, &'a [u8])>) {
 
 /// SHA-256 of the names and contents, whatever order they come in. CRLF counts as LF: which of the
 /// two a file has depends on how git checked it out on the machine that built the app.
-fn fingerprint(mut files: Vec<(String, &[u8])>) -> String {
+pub(crate) fn fingerprint(mut files: Vec<(String, &[u8])>) -> String {
     files.sort();
     let mut hash = Sha256::new();
     for (path, contents) in files {

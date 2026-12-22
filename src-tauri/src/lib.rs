@@ -294,6 +294,9 @@ fn try_run() -> anyhow::Result<()> {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // `get_window`, not `get_webview_window`: the main window also hosts the AI panel's
             // web view, and Tauri then no longer counts it as a webview window.
+            // A second launch while the app is closing keeps it open instead of showing a window
+            // that is about to go.
+            leaving::cancel(app);
             if let Some(w) = app.get_window("main") {
                 let _ = w.unminimize();
                 let _ = w.show();
@@ -418,6 +421,27 @@ fn set_up(
     // A damaged database is set aside rather than stopping the app (backup.rs).
     let (db, damaged) = backup::open_notes(&paths.home, &paths.db_path).context("opening notes.db")?;
     let snapshots = Arc::new(Snapshots::open_or_init(&paths.ui_dir)?);
+    // After the app was updated: what changed in its default interface, brought into this one as one
+    // version (snapshot/update.rs). What clashed with the AI's changes is left for it, in UPDATE.md.
+    let update_prompt = match snapshots.update_default(&crate::paths::DefaultUi::embedded()) {
+        Ok(Some(done)) => {
+            tracing::info!(
+                "default interface {}: {} replaced, {} merged, {} added, {} removed, {} left for the AI",
+                done.release,
+                done.replaced.len(),
+                done.merged.len(),
+                done.added.len(),
+                done.removed.len(),
+                done.left.len()
+            );
+            done.prompt()
+        }
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!("could not bring in the new default interface: {e:#}");
+            None
+        }
+    };
 
     let reload_handle = handle.clone();
     let reload = ReloadBus::new(
@@ -519,7 +543,8 @@ fn set_up(
         });
     }
 
-    let start = if setup_mode.is_active() {
+    let in_setup = setup_mode.is_active();
+    let start = if in_setup {
         WebviewUrl::External(setup_mode.url())
     } else {
         WebviewUrl::CustomProtocol(Url::parse(ui_base_url())?.join("index.html")?)
@@ -560,6 +585,18 @@ fn set_up(
         menu::refresh_history(&handle);
     }
     main.build()?;
+
+    // An update left changes for the AI: the panel opens with the request in its box, not sent. Not
+    // over a setup screen; the request is also in UPDATE.md, which the AI sees among the files.
+    if let Some(prompt) = update_prompt.filter(|_| !in_setup) {
+        let app = handle.clone();
+        // Not on this thread: opening the panel for the first time creates its web view.
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(e) = command_bar::show_with(&app, Some(prompt)) {
+                tracing::warn!("could not open the AI panel after the update: {e:#}");
+            }
+        });
+    }
     Ok(())
 }
 

@@ -15,10 +15,12 @@ and there is no account.
 - **Undo any change** the AI made to the app. The menus keep working even if a change breaks the screen.
 - **Ask about your notes.** An AI that isn't running on your computer asks before it reads them.
 - **Safety net:** Trash, earlier versions of each note, daily backups, export and import.
+- **Updates keep your changes.** A later version's fixes to the app's own screens are added to yours. If
+  your AI changed the same part, the AI panel opens with a request asking your AI to add them.
 
 ### Installing
 
-See [Install](README.md#install). The installer isn't signed yet, so Windows may warn you about it.
+See [Installing it](README.md#installing-it). The installer isn't signed yet, so Windows may warn you about it.
 
 ### Known limits
 
@@ -27,8 +29,6 @@ See [Install](README.md#install). The installer isn't signed yet, so Windows may
 - Reminders appear only while the app is open.
 - API keys are saved as plain text on your computer.
 - The app doesn't check for updates.
-- A later release's improvements to the starting screens won't reach an app you already have, unless
-  you use **UI → Reset to Default UI**, which sets your changes aside.
 
 ### Reporting a problem
 
