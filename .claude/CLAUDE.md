@@ -561,8 +561,8 @@ and the GPL needs no acceptance to run a program (section 9). Showing one with a
 bundler's `installer.nsi` (`bundle.windows.nsis.template`). `docs/screenshot.png` is the picture in the README.
 The release profile (`Cargo.toml`) is `lto = "thin"`, `codegen-units = 1`, `strip = true`; **never `panic = "abort"`**: the
 database and snapshot code take back a lock that a panic poisoned (`unwrap_or_else(|e| e.into_inner())`), which needs
-unwinding. With the default profile the exe was 36 MB and the installer 11 MB. What the new profile gives has not been
-measured yet: compare the next `cargo tauri build` with those two figures and write the result here.
+unwinding. With the default profile the exe was 36 MB and the installer 11 MB; with this one they are 33.7 MB and 9.1 MB
+(28 December 2026, a little more code than before), and a release build takes about 6 minutes.
 **Attach the installer to the GitHub release as `Malleable-Notes-setup.exe`** (copy the built file under that name; its
 own name has the version in it, and GitHub turns its spaces into dots). The website's Download button links to
 `<repo>/releases/latest/download/Malleable-Notes-setup.exe` (`DOWNLOAD_URL` in `note-ai-site/src/content.ts`), which GitHub
