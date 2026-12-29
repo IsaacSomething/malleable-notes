@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- seo/plugin.ts fills this in: title, description, social cards, structured data. -->
+  <!--head-->
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#2b2b2b" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <script>
+    // Before the first paint, so a saved theme never flashes the wrong one.
+    const root = document.documentElement;
+    const theme = localStorage.getItem('theme');
+    if (theme && theme !== 'system') root.dataset.appearance = theme;
+    // The page is already written out below: hold back what the entrance animation brings in,
+    // and let go again if the script never arrives.
+    root.classList.add('js');
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      root.classList.add('intro');
+      setTimeout(() => root.classList.remove('intro'), 3000);
+    }
+  </script>
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <div id="app"><!--shell--></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- The page colour and text colour of the dark theme, so the icon is the title bar's logo
+       (LOGO in src-tauri/src/titlebar.js, drawn on a 16 x 16 grid) on a tile. The tile fills the
+       whole square, as other taskbar icons do, and has no border. -->
+  <rect width="1024" height="1024" rx="232" fill="#2b2b2b"/>
+  <g transform="translate(512 512) scale(57) translate(-8 -8)" fill="none" stroke="#f2f2f2" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 1.8h7.4L13 4.4v9.8H3z"/>
+    <path d="M5.2 7.2h5.6M5.2 9.4h5.6M5.2 11.6h3.4"/>
+  </g>
+</svg>

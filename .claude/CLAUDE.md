@@ -398,6 +398,7 @@ src-tauri/            Rust core
   src/bin/malleable-notes-mcp.rs   stdio ↔ app bridge for MCP clients
 default-ui/           seed UI embedded in the binary (extracted on first run)
 shell/                immutable bundled pages (AI panel, welcome/setup screen, link card)
+site/                 the website (Vite, TypeScript, anime.js); no part of the app
 ```
 
 ## A UI that stays easy for an AI to change
@@ -563,10 +564,15 @@ The release profile (`Cargo.toml`) is `lto = "thin"`, `codegen-units = 1`, `stri
 database and snapshot code take back a lock that a panic poisoned (`unwrap_or_else(|e| e.into_inner())`), which needs
 unwinding. With the default profile the exe was 36 MB and the installer 11 MB; with this one they are 33.7 MB and 9.1 MB
 (28 December 2026, a little more code than before), and a release build takes about 6 minutes.
-**The website serves the installer itself**, so its download works while this repository is private: for each version copy the
-built file over `note-ai-site/public/Malleable-Notes-setup.exe` (exactly that name: `DOWNLOAD_FILE` in the site's
-`src/content.ts`), then build and publish the site. The README still sends people to the GitHub Releases page, so attach the
-same file to the GitHub release too.
+**Attach the installer to the GitHub release as `Malleable-Notes-setup.exe`**, exactly that name, and don't mark it a
+pre-release: the website's Download buttons lead to `releases/latest/download/` and that name (`DOWNLOAD_URL` in
+`site/src/content.ts`). The site then needs no change for a new version.
+
+**The website** is `site/` (`npm ci`, then `npm run dev` or `npm run build` there). `.github/workflows/site.yml` builds it and
+publishes it on GitHub Pages at each push to `main` that changes it, or by hand from the Actions tab. It needs *Settings,
+Pages, Source: GitHub Actions*, and it stops before publishing if the installer can't be downloaded. The site's address comes
+from the Pages settings, so a custom domain set there needs only a new run; search engine codes are repository variables (`site/.env.example`).
+Its words are in `site/src/content.ts` alone: keep them in step with the app.
 
 ## Your notes are safe
 

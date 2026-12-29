@@ -1,0 +1,9 @@
+node_modules/
+dist/
+
+# Your settings, tokens and private notes: never committed.
+.env
+.env.*
+!.env.example
+*.local
+*.local.md
