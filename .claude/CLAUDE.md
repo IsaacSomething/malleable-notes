@@ -563,10 +563,10 @@ The release profile (`Cargo.toml`) is `lto = "thin"`, `codegen-units = 1`, `stri
 database and snapshot code take back a lock that a panic poisoned (`unwrap_or_else(|e| e.into_inner())`), which needs
 unwinding. With the default profile the exe was 36 MB and the installer 11 MB; with this one they are 33.7 MB and 9.1 MB
 (28 December 2026, a little more code than before), and a release build takes about 6 minutes.
-**Attach the installer to the GitHub release as `Malleable-Notes-setup.exe`** (copy the built file under that name; its
-own name has the version in it, and GitHub turns its spaces into dots). The website's Download button links to
-`<repo>/releases/latest/download/Malleable-Notes-setup.exe` (`DOWNLOAD_URL` in `note-ai-site/src/content.ts`), which GitHub
-sends to that file of the newest release, so the link needs no change per version, and breaks if the name differs.
+**The website serves the installer itself**, so its download works while this repository is private: for each version copy the
+built file over `note-ai-site/public/Malleable-Notes-setup.exe` (exactly that name: `DOWNLOAD_FILE` in the site's
+`src/content.ts`), then build and publish the site. The README still sends people to the GitHub Releases page, so attach the
+same file to the GitHub release too.
 
 ## Your notes are safe
 
