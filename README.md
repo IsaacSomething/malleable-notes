@@ -1,5 +1,7 @@
 # Malleable Notes
 
+[skip reading check the site](https://isaacsomething.github.io/malleable-notes/)
+
 A note app that rewrites its own interface when you ask it to.
 
 Tell your AI "add a Kanban board for my tasks" or "give it a warm sepia theme," and the app changes
